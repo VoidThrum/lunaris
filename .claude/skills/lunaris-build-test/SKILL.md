@@ -27,7 +27,7 @@ There is no `npm test`. A release server embeds `web/dist`: run `npm run build` 
 
 `scripts/packaging/linux/build-packages.sh` is the authoritative list (Debian, Fedora, Arch). "Package alsa was not found" is `libasound2-dev`; more may follow, so install the whole list. Installing needs sudo: give the user the command, do not run it.
 
-FFmpeg 8 is not in Ubuntu 24.04 / Mint 22. `bash scripts/packaging/build-ffmpeg-static.sh ~/.cache/lunaris-ffmpeg` builds it without sudo (it downloads sources); then `export PKG_CONFIG_PATH=~/.cache/lunaris-ffmpeg/lib/pkgconfig` and add `--features static-ffmpeg` for `-p agent`. Agent build and tests with it: not verified yet. Read what a test opens first (clipboard, input devices) and set `LUNARIS_TEST_NO_LOCAL_INPUT=1`.
+FFmpeg 8 is not in Ubuntu 24.04 / Mint 22. `bash scripts/packaging/build-ffmpeg-static.sh ~/.cache/lunaris-ffmpeg` builds it without sudo (it downloads sources); then `export PKG_CONFIG_PATH=~/.cache/lunaris-ffmpeg/lib/pkgconfig` and add `--features static-ffmpeg` for `-p agent`. Verified on Mint 22.3 with rustc 1.97.1 (agent tests; `cargo check -p client-qml -p approval-helper` with `QMAKE=/usr/bin/qmake6`). A real Lunaris may run on this computer: build with `--no-run`, then run the test program with `env -i PATH="$PATH" HOME=<temp> XDG_RUNTIME_DIR=<temp> LUNARIS_TEST_NO_LOCAL_INPUT=1`, so it has no display, no D-Bus and no real config.
 
 ## Reporting
 

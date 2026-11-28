@@ -704,18 +704,6 @@ pub async fn run_listener(
     serve_listener(listener, config, hub, inbound_tx, asker, process_limits()).await
 }
 
-/// As `run_listener`, on a listener the caller bound (the bridge-only
-/// agent's, on 127.0.0.1).
-pub(crate) async fn run_listener_on(
-    listener: TcpListener,
-    config: DirectConfig,
-    hub: Arc<Hub>,
-    inbound_tx: mpsc::UnboundedSender<SignalingMessage>,
-) -> anyhow::Result<()> {
-    let asker: Asker = Arc::new(|requester, kind| Box::pin(async move { approval::ask(&requester, kind).await }));
-    serve_listener(listener, config, hub, inbound_tx, asker, process_limits()).await
-}
-
 /// Asks the person here (approval::ask; replaced in tests).
 type Asker = Arc<dyn Fn(String, Kind) -> std::pin::Pin<Box<dyn std::future::Future<Output = Decision> + Send>> + Send + Sync>;
 
@@ -1166,9 +1154,7 @@ async fn serve_link(ws: Ws, config: Arc<DirectConfig>, conn: Conn) {
     // computer's own addresses): until the person here accepts a client,
     // it is anyone who knows this address.
     refresh_local_addresses().await;
-    let _ = tx.send(crate::connector::sources::announcement_with(conn.trusted, conn.trusted));
-    // Again when a set-up (a pairing) has added one, whoever still asks about it.
-    let _announcing = crate::connector::sources::announce_changes_with(tx.clone(), conn.trusted, conn.trusted);
+    let _ = tx.send(crate::settings::announcement(conn.trusted));
     let conn = Arc::new(conn);
     // Client connections (on that server) the person here accepted, per kind.
     let accepted: Arc<Mutex<HashMap<String, Kinds>>> = Arc::default();
@@ -1188,17 +1174,8 @@ async fn serve_link(ws: Ws, config: Arc<DirectConfig>, conn: Conn) {
         let sig = match serde_json::from_str::<ServerToAgentMessage>(&text) {
             Ok(ServerToAgentMessage::Signaling(sig)) => sig,
             Ok(ServerToAgentMessage::Registered { .. }) => continue,
-            Ok(ServerToAgentMessage::ChangeSource { request_id, change, requester }) => {
-                // Only a server that proved the password may change the
-                // sources; one whose connections are accepted here one by
-                // one may not. Adding can wait a few seconds for a set-up's
-                // first step, so not on this loop.
-                let (tx, trusted, via) = (tx.clone(), conn.trusted, format!("server link {}", link_id));
-                tokio::task::spawn_blocking(move || {
-                    for message in crate::connector::sources::reply(request_id, &change, requester.as_deref(), &via, trusted) {
-                        let _ = tx.send(message);
-                    }
-                });
+            Ok(ServerToAgentMessage::ChangeSource { request_id, .. }) => {
+                let _ = tx.send(crate::settings::no_sources(request_id));
                 continue;
             }
             Ok(ServerToAgentMessage::Settings { request_id, request, requester }) => {
@@ -1986,7 +1963,7 @@ mod tests {
         match link_message(&mut link.ws, |m| matches!(m, AgentMessage::Sources { .. })).await {
             AgentMessage::Sources { sources, addresses, manageable, .. } => {
                 assert!(addresses.is_empty() && !manageable);
-                assert!(sources.iter().all(|s| s.values.is_none()));
+                assert!(sources.is_empty());
             }
             _ => unreachable!(),
         }

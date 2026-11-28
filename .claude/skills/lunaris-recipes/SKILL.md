@@ -51,7 +51,7 @@ client-qml src/input.rs (InputSenders)
    -> crate::game_mouse (agent/src/game_mouse/, called from handle_inbound_packet) and lunaris_media InputInjector -> OS
 ```
 
-A source (RDP, VNC, ...) leaves in bridge.rs to `connector::media::ViewerInput`; a RustDesk viewer uses `agent/src/rustdesk/input.rs`. Neither is the native path. The byte layout is a contract of three places: web, client-qml, `InboundPacket::deserialize`. Keys are let go when a session ends (`HeldKeys`); mouse buttons are not tracked. `LUNARIS_HIDE_HOST_CURSOR` is process-wide: one viewer changes it for all.
+The byte layout is a contract of three places: web, client-qml, `InboundPacket::deserialize`. Keys are let go when a session ends (`HeldKeys`); mouse buttons are not tracked. `LUNARIS_HIDE_HOST_CURSOR` is process-wide: one viewer changes it for all.
 
 ## Route
 

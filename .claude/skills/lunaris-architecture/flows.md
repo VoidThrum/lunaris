@@ -19,7 +19,6 @@ A settings change drops and restarts `run_session_logic` and the listeners (sess
 ## Picture, sound, input
 
 - `media_hub::join`: one pipeline per display id. A joining viewer gets the RUNNING size, rate and codec, not what it asked for; if it cannot decode them, a pipeline of its own. Bitrate, rate and limit: the lowest any viewer asks for.
-- A connector's source is shown alone: it ends the other sessions, and they end it (its state is process-wide statics in `connector/media.rs`).
 - Codec fallbacks in `setup_bridge_session`: no hardware H.265/AV1 -> H.264; 4:4:4 is H.264 only. Only the chosen codec is offered.
 - Pipeline -> `media_event_task` -> channel of 4 frames -> packager -> "rtp-writer" thread (pacing). A dropped frame must ask for a key frame.
 - REMB changes the bitrate slowly on purpose; PLI gives at most one key frame per second. FlexFEC only with `LUNARIS_FEC=1`.

@@ -19,12 +19,6 @@ pub enum SettingKey {
     Direct,
     /// Port of direct connections (1024-65535)
     DirectPort,
-    /// RustDesk clients may connect: on|off
-    Rustdesk,
-    /// Port for RustDesk clients (turns it on)
-    RustdeskPort,
-    /// RustDesk's file manager: on|off
-    RustdeskFileTransfer,
     /// How connections without the server are let in: password|click|password-click
     ApproveMode,
     /// Sessions through the server: trusted|ask
@@ -95,12 +89,6 @@ fn apply(config: &mut AgentConfig, key: SettingKey, value: &str, stdin: impl FnO
     match key {
         SettingKey::Direct => change.direct_enabled = Some(on_off(value)?),
         SettingKey::DirectPort => change.direct_port = Some(port(value)?),
-        SettingKey::Rustdesk => change.rustdesk_enabled = Some(on_off(value)?),
-        SettingKey::RustdeskPort => {
-            change.rustdesk_enabled = Some(true);
-            change.rustdesk_port = Some(port(value)?);
-        }
-        SettingKey::RustdeskFileTransfer => change.rustdesk_file_transfer = Some(on_off(value)?),
         SettingKey::ApproveMode => change.approve_mode = Some(word()),
         SettingKey::ServerSessions => change.server_sessions = Some(word()),
         SettingKey::Clipboard => change.allow_clipboard = Some(on_off(value)?),
@@ -258,13 +246,9 @@ pub async fn status(config_path: &str, show_password: bool) -> Res<()> {
     } else {
         println!("Direct access:   off");
     }
-    match config.rustdesk_port {
-        Some(p) => println!("RustDesk:        on, port {p}, file manager {}", yes(config.rustdesk_file_transfer)),
-        None => println!("RustDesk:        off"),
-    }
     if show_password {
         if config.direct_password.is_empty() {
-            println!("Access password: none yet (made when direct access or RustDesk is turned on)");
+            println!("Access password: none yet (made when direct access is turned on)");
         } else {
             println!("Access password: {}", config.direct_password);
         }
@@ -287,9 +271,6 @@ pub async fn status(config_path: &str, show_password: bool) -> Res<()> {
         "Server updates:  {}",
         if config.allow_server_update { "allowed (the server's administrators may update this agent to a signed release; `set server-update deny`)" } else { "not allowed (`set server-update allow`)" }
     );
-    if !config.sources.is_empty() {
-        println!("Sources:         {} computer(s) of other types reached through this one", config.sources.len());
-    }
     Ok(())
 }
 
@@ -311,11 +292,6 @@ mod tests {
         apply(&mut c, SettingKey::DirectPort, "9000", no_stdin).unwrap();
         assert_eq!(c.direct_port, 9000);
         assert!(apply(&mut c, SettingKey::DirectPort, "80", no_stdin).is_err());
-        apply(&mut c, SettingKey::RustdeskPort, "21200", no_stdin).unwrap();
-        assert_eq!(c.rustdesk_port, Some(21200));
-        assert!(apply(&mut c, SettingKey::RustdeskPort, "9000", no_stdin).is_err(), "the direct port");
-        apply(&mut c, SettingKey::Rustdesk, "off", no_stdin).unwrap();
-        assert_eq!(c.rustdesk_port, None);
         apply(&mut c, SettingKey::WaylandCapture, "Portal", no_stdin).unwrap();
         assert_eq!(c.wayland_capture, "portal");
         assert!(apply(&mut c, SettingKey::WaylandCapture, "kms", no_stdin).is_err());

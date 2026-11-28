@@ -8,9 +8,9 @@ description: Use when fetching, merging or cherry-picking from the original Luna
 Work is on `main`. `upstream` is the original (its push address is disabled); `origin` is the fork. Nothing is sent upstream.
 
 1. Clean tree. `git fetch upstream`, then `git log --oneline main..upstream/main`.
-2. One fix: `git cherry-pick -x <commit>`. Everything: `git merge --no-commit --no-ff upstream/main`.
+2. One fix: `git cherry-pick -x <commit>`. NEVER merge upstream (user decision, 2026-11-29): the code has gone its own way. Pick single fixes only.
 3. Conflicts: `codegraph explore` the symbols of both sides. Keep Mini's side of the list below.
-4. `codegraph sync -q .`, tests of lunaris-build-test, the check below, then commit if the user asked (the hook lets merge commits through: the review is yours).
+4. `codegraph sync -q .`, tests of lunaris-build-test, the check below, then commit if the user asked .
 5. Push only when the user asked.
 
 ## Mini's side always wins

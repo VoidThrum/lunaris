@@ -18,7 +18,6 @@ mod chat;
 mod autostart;
 mod cli;
 mod bridge;
-pub mod bridge_agent;
 mod buffer;
 mod build_info;
 pub mod direct;
@@ -31,8 +30,7 @@ mod input;
 pub mod pairing;
 mod remote_update;
 mod rtcp_forward;
-pub mod connector;
-pub mod rustdesk;
+pub mod keys;
 pub mod settings;
 mod share;
 mod single;
@@ -179,11 +177,6 @@ struct Args {
     /// approval helper (lunaris-mini-helper) answers, when one runs.
     #[arg(long, hide = true)]
     approval_stdio: bool,
-
-    /// The Lunaris server's gateway (see bridge_agent.rs): listens on
-    /// 127.0.0.1 only and shows sources only, never this computer.
-    #[arg(long, hide = true)]
-    bridge_only: bool,
 
     /// Windows: started by the Service Control Manager (see win_service.rs)
     #[cfg(target_os = "windows")]
@@ -394,7 +387,7 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
                 "info,agent=info,webrtc_sctp=off,dtls=error,rtc_sctp=off,rtc_dtls=error".into()
             }),
         ))
-        .with(tracing_subscriber::fmt::layer().with_writer(if args.approval_stdio || args.bridge_only {
+        .with(tracing_subscriber::fmt::layer().with_writer(if args.approval_stdio {
             tracing_subscriber::fmt::writer::BoxMakeWriter::new(std::io::stderr)
         } else {
             tracing_subscriber::fmt::writer::BoxMakeWriter::new(std::io::stdout)
@@ -407,7 +400,7 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
     // second one beside the systemd service is fixed for the next login.
     crate::single::hold(&config_path).await;
     #[cfg(target_os = "linux")]
-    if !args.system && !args.bridge_only {
+    if !args.system {
         autostart::repair_login_entry();
     }
 
@@ -427,13 +420,6 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
     if args.pair {
         info!("lunaris-media is the streaming backend.");
         return Ok(());
-    }
-
-    if args.bridge_only {
-        // Its own config file, made on the first start (the id it is known
-        // by stays the same, and the sources added through it are kept there).
-        let config = bridge_agent::load_or_make_config(&config_path)?;
-        return bridge_agent::run(config, name).await;
     }
 
     // Load the config; a first start without one makes a new one (no
@@ -771,9 +757,6 @@ pub async fn run_agent(
     let (agent_tx, router) = hub::spawn_router(hub.clone());
     let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel::<SignalingMessage>();
     let mut tasks = AbortOnDrop(vec![router]);
-    // A set-up of a computer being added (a pairing that waits for its PIN)
-    // does not outlive the agent that started it.
-    let _setups = crate::connector::sources::StopSetupsOnDrop(crate::pairing::config_path().to_string());
     // The config as the local parts run with it, for the server connection
     // (which stays when they start again after a change from the server).
     let (config_tx, config_rx) = tokio::sync::watch::channel(config.clone());
@@ -953,35 +936,6 @@ fn start_local_services(
         }));
     }
 
-    if let Some(port) = config.rustdesk_port {
-        // The RustDesk client logs in with the access password.
-        if crate::pairing::ensure_direct_password(config) {
-            if let Err(e) = crate::pairing::save_config(config, crate::pairing::config_path()) {
-                warn!("Could not save the new access password: {}", e);
-            }
-        }
-        let rustdesk_config = rustdesk::RustdeskConfig {
-            port,
-            password: config.direct_password.clone(),
-            approve_mode: approval::ApproveMode::parse(&config.approve_mode),
-            allow_clipboard: config.allow_clipboard,
-            agent_id: config.client_unique_id.clone(),
-            name: name.to_string(),
-            // RustDesk's file manager: its own switch, and never when file
-            // transfer is off on this computer; held to `file_access`.
-            file_transfer: config.rustdesk_file_transfer && config.allow_file_transfer,
-            file_access: file_access(config),
-            // Resolved again for each file manager: for the Windows
-            // service's agent, whoever is logged on at the screen then.
-            file_access_setting: Some(file_access_setting(config)),
-            file_home: None,
-        };
-        tasks.push(tokio::spawn(async move {
-            if let Err(e) = rustdesk::run_listener(rustdesk_config).await {
-                error!("RustDesk compatibility unavailable: cannot listen on port {}: {}", port, e);
-            }
-        }));
-    }
     LocalServices(tasks)
 }
 
@@ -1232,12 +1186,9 @@ async fn connect_server_once(
     // `server_sessions` as the agent's local parts run with it now (a
     // change from the server applies here too, without a new connection).
     let mut ask = settings.borrow_and_update().server_sessions.trim() == "ask";
-    let mut manageable = !ask;
     let server_tx_for_sources = server_tx.clone();
-    // Again when a set-up (a pairing) has added one, whoever still asks about it.
-    let mut _announcing = crate::connector::sources::announce_changes(server_tx.clone(), manageable);
     crate::direct::refresh_local_addresses().await;
-    let _ = server_tx.send(crate::connector::sources::announcement(manageable));
+    let _ = server_tx.send(crate::settings::announcement(true));
     let mut gate = ServerGate::new(ask, server_tx.clone(), inbound_tx.clone());
 
     // Outbound: the hub routes the session logic's replies for server clients here.
@@ -1278,10 +1229,7 @@ async fn connect_server_once(
                     // The sessions ended with the change: what the person
                     // here granted before goes with them.
                     ask = now_ask;
-                    manageable = !ask;
                     gate = ServerGate::new(ask, server_tx.clone(), inbound_tx.clone());
-                    _announcing = crate::connector::sources::announce_changes(server_tx.clone(), manageable);
-                    let _ = server_tx.send(crate::connector::sources::announcement(manageable));
                 }
                 continue;
             }
@@ -1305,17 +1253,8 @@ async fn connect_server_once(
                 }
             }
             Ok(ServerToAgentMessage::Signaling(sig)) => gate.pass(sig),
-            Ok(ServerToAgentMessage::ChangeSource { request_id, change, requester }) => {
-                // A computer that asks at its screen before each connection
-                // is not changed from the server: its sources are added in
-                // the Lunaris app on it. Adding can wait a few seconds for a
-                // set-up's first step, so not on this loop.
-                let tx = server_tx_for_sources.clone();
-                tokio::task::spawn_blocking(move || {
-                    for message in crate::connector::sources::reply(request_id, &change, requester.as_deref(), "the server", manageable) {
-                        let _ = tx.send(message);
-                    }
-                });
+            Ok(ServerToAgentMessage::ChangeSource { request_id, .. }) => {
+                let _ = server_tx.send(crate::settings::no_sources(request_id));
             }
             Ok(ServerToAgentMessage::Settings { request_id, request, requester }) => {
                 let tx = server_tx_for_sources.clone();
@@ -1853,6 +1792,12 @@ fn clamp_stream_request(
     )
 }
 
+/// Whether a request is for another computer shown through this one (a
+/// "source" of the original Lunaris, which Mini does not have).
+fn names_source(source_id: Option<&str>) -> bool {
+    source_id.is_some_and(|id| !id.is_empty())
+}
+
 /// Ends client `client`'s stream session, if it has one.
 async fn close_stream(sessions: &mut std::collections::HashMap<String, Arc<BridgeSession>>, client: &str) -> bool {
     let Some(session) = sessions.remove(client) else { return false };
@@ -1882,8 +1827,6 @@ async fn run_session_logic(
 ) {
     // Stream sessions, by client connection.
     let mut sessions: std::collections::HashMap<String, Arc<BridgeSession>> = std::collections::HashMap::new();
-    // The client whose session shows a connector's source.
-    let mut source_client: Option<String> = None;
     // File-transfer connections (files.rs), by client connection; any number,
     // beside the stream.
     let mut file_sessions: std::collections::HashMap<String, Arc<dyn PeerConnection>> =
@@ -1892,31 +1835,21 @@ async fn run_session_logic(
     while let Some(sig) = inbound.recv().await {
         // Answers, candidates and ends of file sessions go to them.
         let sig = match sig {
-            SignalingMessage::IncomingFileSession { client_id, ref source_id, .. }
-                if bridge_agent::is_bridge_only() && source_id.as_deref().unwrap_or("").is_empty() =>
-            {
-                // The bridge-only agent has no files of its own to give
-                // (the files of a source it shows are that computer's).
-                warn!("File transfer asked of the bridge-only agent by {}: refused", client_id);
+            SignalingMessage::IncomingFileSession { client_id, ref source_id, .. } if names_source(source_id.as_deref()) => {
+                warn!("File session for another computer asked by {}: refused", client_id);
+                let _ = agent_tx.send(AgentMessage::Signaling(SignalingMessage::EndSession { target_id: client_id }));
                 continue;
             }
-            SignalingMessage::IncomingFileSession { client_id, ice_servers, source_id, .. } => {
+            SignalingMessage::IncomingFileSession { client_id, ice_servers, .. } => {
                 info!("File transfer session requested by {}", client_id);
                 if let Some(old) = file_sessions.remove(&client_id) {
                     let _ = old.close().await;
                 }
-                // The files of a source are served from its connector, never
-                // from this computer; a source that is not there is an error.
-                let started = match files::source_target(source_id.as_deref(), crate::connector::configured_sources) {
-                    Some(target) => files::start_for_source(client_id.clone(), agent_tx.clone(), ice_servers, target).await,
-                    None => {
-                        let access = file_access(&config);
-                        if let files::Access::Denied(reason) = &access {
-                            warn!("{}", reason);
-                        }
-                        files::start(client_id.clone(), agent_tx.clone(), ice_servers, config.allow_file_transfer, access).await
-                    }
-                };
+                let access = file_access(&config);
+                if let files::Access::Denied(reason) = &access {
+                    warn!("{}", reason);
+                }
+                let started = files::start(client_id.clone(), agent_tx.clone(), ice_servers, config.allow_file_transfer, access).await;
                 match started {
                     Ok((pc, sdp)) => {
                         file_sessions.insert(client_id.clone(), pc);
@@ -1992,36 +1925,17 @@ async fn run_session_logic(
                 ..
             } => {
                 let (width, height, fps, bitrate) = clamp_stream_request(width, height, fps, bitrate);
-                // A source asked for must be one this computer has: its own
-                // screen is never shown in place of one that is not there.
-                let source = match source_id.as_deref().filter(|id| !id.is_empty()) {
-                    // The bridge-only agent shows other computers, never this one.
-                    None if bridge_agent::is_bridge_only() => {
-                        warn!("Session without a source asked of the bridge-only agent: refused");
-                        let _ = agent_tx.send(AgentMessage::Signaling(SignalingMessage::SourceStatus {
-                            target_id: client_id.clone(),
-                            status: "failed".into(),
-                            reason: Some("This is a gateway with no screen of its own: connect to a computer added through it".into()),
-                        }));
-                        continue;
-                    }
-                    None => None,
-                    Some(id) => match crate::connector::configured_sources().into_iter().find(|s| s.id == id) {
-                        Some(found) => {
-                            info!("Session for source \"{}\" ({}) through connector {}", found.name, found.id, found.target.connector);
-                            Some(found.target)
-                        }
-                        None => {
-                            warn!("Session asked for a source this computer does not have");
-                            let _ = agent_tx.send(AgentMessage::Signaling(SignalingMessage::SourceStatus {
-                                target_id: client_id.clone(),
-                                status: "failed".into(),
-                                reason: Some("This computer no longer has that source".into()),
-                            }));
-                            continue;
-                        }
-                    },
-                };
+                // Another computer's picture was asked for: this one's screen
+                // is never shown in its place.
+                if names_source(source_id.as_deref()) {
+                    warn!("Session for another computer asked by {}: refused", client_id);
+                    let _ = agent_tx.send(AgentMessage::Signaling(SignalingMessage::SourceStatus {
+                        target_id: client_id.clone(),
+                        status: "failed".into(),
+                        reason: Some("This computer no longer has that source".into()),
+                    }));
+                    continue;
+                }
                 info!(
                     "Incoming session request from client: {} codec={:?} encoder={:?} res={:?}x{:?} fps={:?} bitrate={:?} display={:?} chroma={:?} encoder_csc_mode={:?} microphone={:?}",
                     client_id, codec, encoder, width, height, fps, bitrate, display_id, chroma, encoder_csc_mode, microphone
@@ -2032,22 +1946,6 @@ async fn run_session_logic(
                 if close_stream(&mut sessions, &client_id).await {
                     info!("Replacing the previous session of {}", client_id);
                 }
-                let alone: Vec<String> = if source.is_some() {
-                    sessions.keys().cloned().collect()
-                } else {
-                    source_client.iter().cloned().collect()
-                };
-                for other in alone {
-                    if close_stream(&mut sessions, &other).await {
-                        info!("Session of {} replaced by {}'s (a connector's source is shown alone)", other, client_id);
-                        let _ = agent_tx.send(AgentMessage::Signaling(SignalingMessage::EndSession { target_id: other }));
-                    }
-                }
-                if source_client.as_deref().is_some_and(|c| !sessions.contains_key(c)) {
-                    source_client = None;
-                }
-                let shows_source = source.is_some();
-
                 // Wait if the stream was stopped very recently (let encoder release resources)
                 let last_stop = LAST_STREAM_STOP_TIME_MS.load(std::sync::atomic::Ordering::SeqCst);
                 if last_stop > 0 {
@@ -2076,24 +1974,12 @@ async fn run_session_logic(
                     encoder_csc_mode,
                     microphone.unwrap_or(false),
                     ice_servers,
-                    source,
                     decode_codecs,
                 )
                 .await
                 {
                     Ok(s) => s,
                     Err(e) => {
-                        // A source that could not be shown: the viewer is
-                        // told why, in the connector's words.
-                        if let Some(source_error) = e.downcast_ref::<crate::connector::SourceError>() {
-                            warn!("The source could not be shown: {}", source_error);
-                            let _ = agent_tx.send(AgentMessage::Signaling(SignalingMessage::SourceStatus {
-                                target_id: client_id.clone(),
-                                status: "failed".into(),
-                                reason: Some(source_error.to_string()),
-                            }));
-                            continue;
-                        }
                         error!("Failed to setup WebRTC bridge session: {:?}", e);
                         let _ = agent_tx.send(AgentMessage::Signaling(
                             SignalingMessage::Error {
@@ -2143,9 +2029,6 @@ async fn run_session_logic(
                 // is stored, causing it to be silently dropped (=> no ICE candidate
                 // pairs => connection timeout after ~7s).
                 sessions.insert(client_id.clone(), session);
-                if shows_source {
-                    source_client = Some(client_id.clone());
-                }
                 info!("{} stream session(s) now", sessions.len());
 
                 let _ = agent_tx.send(sdp_msg);
@@ -2217,9 +2100,6 @@ async fn run_session_logic(
                     continue;
                 }
                 info!("Session ended by client: {}", target_id);
-                if source_client.as_deref() == Some(target_id.as_str()) {
-                    source_client = None;
-                }
             }
             SignalingMessage::GetAppList { target_id } => {
                 info!("Received GetAppList request from target: {}", target_id);
@@ -2246,13 +2126,7 @@ async fn run_session_logic(
                 // (NvFBC status only, no CUDA context) so opening the
                 // client settings no longer allocates/leaks GPU memory.
                 let mut displays = Vec::new();
-                // The bridge-only agent has nothing of this computer to tell:
-                // no displays, no encoders; only its sources.
-                // Nor while another computer is being shown: the viewer asks
-                // about what it sees, and that computer's displays reach it
-                // with the picture.
-                let own_screen = !bridge_agent::is_bridge_only() && !crate::connector::media::source_active();
-                match if own_screen { lunaris_media::capture::list_displays_for_capabilities().await } else { Ok(Vec::new()) } {
+                match lunaris_media::capture::list_displays_for_capabilities().await {
                     Ok(display_list) => {
                         info!("[GetCapabilities] Discovered {} display(s)", display_list.len());
                         for d in &display_list {
@@ -2275,7 +2149,7 @@ async fn run_session_logic(
                 let mut encoders = Vec::new();
                 encoders.push("native".to_string());
                 encoders.push("ffmpeg".to_string());
-                let encoder_list = if own_screen { lunaris_media::encode::list_available_encoders() } else { Vec::new() };
+                let encoder_list = lunaris_media::encode::list_available_encoders();
                 for enc in encoder_list {
                     if !encoders.contains(&enc.name) {
                         encoders.push(enc.name.clone());
@@ -2296,16 +2170,9 @@ async fn run_session_logic(
                         target_id,
                         displays,
                         encoders,
-                        gpu_info: if own_screen { lunaris_media::encode::describe_host_gpu(None) } else { None },
-                        // While another computer is shown, the viewer treats the
-                        // pointer by what that computer is.
-                        host_os: Some(crate::connector::media::source_os().unwrap_or_else(|| std::env::consts::OS.to_string())),
-                        // The other computers this one shows: id and name only.
-                        // (Not their groups: a viewer picks one by its name.)
-                        sources: crate::connector::configured_sources()
-                            .into_iter()
-                            .map(|s| common::SourceInfoMsg { id: s.id, name: s.name, connector: s.target.connector, group: None, online: None, values: None })
-                            .collect(),
+                        gpu_info: lunaris_media::encode::describe_host_gpu(None),
+                        host_os: Some(std::env::consts::OS.to_string()),
+                        sources: Vec::new(),
                     },
                 );
                 if let Err(e) = agent_tx_clone.send(resp) {
@@ -2326,7 +2193,6 @@ async fn run_session_logic(
                     close_stream(&mut sessions, &client).await;
                     let _ = agent_tx.send(AgentMessage::Signaling(SignalingMessage::EndSession { target_id: client }));
                 }
-                source_client = None;
                 let resp = AgentMessage::Signaling(
                     SignalingMessage::StopActiveStreamResponse {
                         target_id,
@@ -2522,7 +2388,6 @@ mod enroll_tests {
         assert_eq!(file_access_setting(&c), "full", "an explicit \"full\" stays");
         assert_eq!(server_ws_url(&c.server_url), "ws://192.168.1.10:8090", "an existing ws:// server is kept");
         assert!(c.allow_legacy_plain_direct, "older apps keep working after the upgrade");
-        assert_eq!(c.sources.len(), 2);
 
         // A change from the server that is refused now leaves the file as it was.
         let server = crate::settings::Channel::server();
@@ -2539,6 +2404,10 @@ mod enroll_tests {
         let after: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let mut expected = before.clone();
         expected["allow_clipboard"] = serde_json::Value::Bool(true);
+        // What Mini does not have any more is read over and not written back.
+        for gone in ["rustdesk_port", "rustdesk_file_transfer", "sources"] {
+            expected.as_object_mut().unwrap().remove(gone);
+        }
         // The new fields, at their defaults.
         expected["allow_legacy_plain_direct"] = serde_json::Value::Bool(true);
         expected["allow_server_update"] = serde_json::Value::Bool(true);
@@ -2550,6 +2419,12 @@ mod enroll_tests {
         let again: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert_eq!(again, expected);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn another_computers_session_is_told_from_this_ones() {
+        assert!(names_source(Some("den-pc")));
+        assert!(!names_source(Some("")) && !names_source(None));
     }
 
     #[test]
@@ -2683,14 +2558,11 @@ mod local_services_tests {
         config.direct_enabled = true;
         config.direct_password = "a-password".into();
         config.direct_port = free_port();
-        config.rustdesk_port = Some(free_port());
-        let (direct_port, rustdesk_port) = (config.direct_port, config.rustdesk_port.unwrap());
+        let direct_port = config.direct_port;
         let services = start_local_services(&mut config, "Test", &hub, &inbound_tx, &links);
         until(direct_port, true).await;
-        until(rustdesk_port, true).await;
         drop(services);
         until(direct_port, false).await;
-        until(rustdesk_port, false).await;
         // Taken again by the next start.
         let services = start_local_services(&mut config, "Test", &hub, &inbound_tx, &links);
         until(direct_port, true).await;

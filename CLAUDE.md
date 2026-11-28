@@ -18,7 +18,7 @@ Full tool + CLI tables, citation/decay rules, and save discipline → `.claude/p
 
 # Lunaris Mini
 
-Independent, smaller fork of `collyn/lunaris` (GPL-3.0-or-later). Work on `main`; nothing goes upstream. Keep credits.
+Independent, smaller fork of `collyn/lunaris` (GPL-3.0-or-later). Work on `main`; nothing goes upstream, and upstream is never merged (single fixes are picked). Keep credits. One install, viewed from a browser on LAN/VPN at `https://<ip>:6868`; the design is in `docs/superpowers/specs`.
 
 - **Every code change goes through CodeGraph.** Load the `lunaris-change-workflow` skill before the first edit. A hook refuses edits and commits of code CodeGraph has not shown in this session; run the command it prints. Turning it off is the user's decision.
 - Skills: `lunaris-architecture` (where things are), `lunaris-recipes` (settings, messages, input, routes), `lunaris-build-test`, `lunaris-release-security` (read before touching updates, installers, keys), `lunaris-upstream-sync`, `lunaris-media`, `lunaris-server`, `lunaris-clients`, `lunaris-platforms`, `lunaris-known-issues`.

@@ -36,8 +36,6 @@ Every code change starts from CodeGraph: it shows callers, callees and routes th
 - String contracts: JSON keys, data channel labels, i18n keys, setting names. Also `git grep` the string.
 - `cfg(target_os)` code: indexed, but this machine compiles only its own.
 
-Same names exist on several paths: a search for mouse or input code finds `agent/src/rustdesk` and `agent/src/connector` first. Check the file path before editing.
-
 ## When refused
 
 Run the command the message prints, read it, retry. Do not write the file through a script instead: the commit is checked too. Turning the hook off (`LUNARIS_SKIP_CODEGRAPH=1`) is the user's decision. If `codegraph` is missing, tell the user; do not work around it.

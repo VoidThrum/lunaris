@@ -95,7 +95,7 @@ pub struct InputSenders {
 /// (xcb and Wayland) that is the kernel's key code plus 8, so the position
 /// is known whatever layout this computer has, which is what the web client
 /// sends from `KeyboardEvent.code`. The table is the agent's own
-/// (`connector/keys.rs`, turned round by `connector/sunshine/keymap.rs`):
+/// (`agent::keys`):
 /// Shift, Control and Alt come with their side, the keypad's Enter is Return.
 /// 0 when the position is not known (other systems: Qt's code is used then).
 ///
@@ -109,7 +109,7 @@ pub fn map_native_scan_to_vk(native_scan_code: u32) -> u16 {
         if native_scan_code < 9 {
             return 0;
         }
-        match agent::connector::sunshine::keymap::vk_of_position(native_scan_code - 8) {
+        match agent::keys::vk_of_position(native_scan_code - 8) {
             Some(0xAD..=0xAF) | None => 0,
             Some(vk) => vk as u16,
         }

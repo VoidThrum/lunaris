@@ -5,13 +5,16 @@ description: Use when finding where something lives in Lunaris Mini, understandi
 
 # Lunaris Mini architecture
 
+Direction (docs/superpowers/specs/2026-11-29-lunaris-mini-design.md): one install, the agent itself serves the web page on HTTPS port 6868, LAN/VPN only. `server`, `client-qml`, `client-desktop` and most of `web` still exist but are DELETED in plan 5: do not extend them. Connectors (Sunshine, RDP, VNC, RustDesk) and the RustDesk host are gone.
+
+Identity is `lunaris-mini` everywhere (program, services, folders, sockets, pipe): a real Lunaris may run on the same computer. Test: `nothing_is_shared_with_the_original`.
+
 Remote desktop. The server signals and manages; picture, sound and input go over WebRTC between viewer and agent (through TURN when needed), never through the server's API.
 
 ```
 web (React) / client-qml  --WebSocket /ws/client--> server <--/ws/agent-- agent
           \______________ WebRTC: media + data channels ______________/
 server --links.rs--> agent direct.rs /ws/server    (computer added by address)
-server --gateway.rs--> child agent --bridge-only    (computers of other types)
 approval-helper <--approval-channel (local)--> agent
 ```
 
@@ -20,8 +23,6 @@ approval-helper <--approval-channel (local)--> agent
 | `common` | `src/lib.rs` | Every message: `SignalingMessage`, `AgentMessage`, `ServerToAgentMessage`, `ClientMessage` |
 | `server` | `src/lib.rs` | All routes. `signaling.rs` sessions, `links.rs` by address, `host_settings.rs`, `sources.rs`, `gateway.rs`, `security.rs`, `install.rs` |
 | `agent` | `src/lib.rs` | `run_agent`. `bridge.rs` one viewer's WebRTC session, `media_hub.rs` shared capture/encoder, `direct.rs` no-server access, `files.rs`, `settings.rs`, `pairing.rs` (`AgentConfig`), `cli.rs` |
-| agent as a *client* of other types | `agent/src/connector/` | `sunshine/`, `rustdesk.rs`, `rdp/`, `vnc/`; `media.rs` and `sources.rs` are shared by all of them |
-| agent as a RustDesk *host* | `agent/src/rustdesk/` | A listener, separate from the connector; says it is ported from AGPL-3.0 code |
 | `web` | `src/App.tsx` | `components/StreamPlayer.tsx` is the viewer; plain `.ts` modules hold the tested logic |
 | `client-qml` | `src/bridge.rs`, `qml/main.qml` | Native viewer; `client-desktop` is its program. Depends on `agent` |
 | `approval-helper` | `src/helper.rs` | Optional tray; channel in `approval-channel` |
@@ -39,4 +40,4 @@ approval-helper <--approval-channel (local)--> agent
 
 ## Deeper
 
-Read before working there: [flows.md](flows.md) (connection, media, access, locks), [connectors.md](connectors.md) (connectors, and what removing one breaks).
+Read before working there: [flows.md](flows.md) (connection, media, access, locks).

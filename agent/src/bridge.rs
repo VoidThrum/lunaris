@@ -401,9 +401,6 @@ pub async fn setup_bridge_session(
     encoder_csc_mode: Option<i32>,
     microphone: bool,
     ice_servers: Option<Vec<common::RtcIceServer>>,
-    // The computer to show instead of this one's screen (a source of the
-    // agent's config, through its connector).
-    source: Option<crate::connector::Target>,
     // The codecs the client says it decodes; None from older clients.
     decode_codecs: Option<Vec<String>>,
 ) -> Result<Arc<BridgeSession>> {
@@ -454,30 +451,18 @@ pub async fn setup_bridge_session(
     // Resolve codec settings before registering WebRTC codecs. The SDP offer
     // must only advertise the codec the host can actually encode; otherwise
     // the answer can select H.265 while the RTP track is configured for H.264.
-    // A source: the picture and the sound come from another computer,
-    // through a connector, as it encodes them. Nothing is encoded here
-    // then, and no encoder is tried. (LUNARIS_CONNECTOR_TEST_TARGET names
-    // one for tests; see connector/media.rs.) A source that cannot be shown
-    // is an error of the session: this computer's own screen is never shown
-    // in its place.
-    let connector_target = match crate::connector::media::test_target().map_err(|e| crate::connector::SourceError(e.to_string()))? {
-        Some(target) => Some(target),
-        None => source,
-    };
-    let encoders = if connector_target.is_some() { Vec::new() } else { lunaris_media::encode::list_available_encoders() };
+    let encoders = lunaris_media::encode::list_available_encoders();
     // Listed encoders are only candidates: H.265 and AV1 are supported when
     // a hardware encoder for them really opens (cached per codec and size).
     let hevc_supported = codec_supported_for_realtime(
         &encoders,
         lunaris_media::VideoCodec::H265,
-        connector_target.is_none()
-            && hardware_encoder_opens(lunaris_media::VideoCodec::H265, resolution_width, resolution_height, stream_fps).await,
+        hardware_encoder_opens(lunaris_media::VideoCodec::H265, resolution_width, resolution_height, stream_fps).await,
     );
     let av1_supported = codec_supported_for_realtime(
         &encoders,
         lunaris_media::VideoCodec::AV1,
-        connector_target.is_none()
-            && hardware_encoder_opens(lunaris_media::VideoCodec::AV1, resolution_width, resolution_height, stream_fps).await,
+        hardware_encoder_opens(lunaris_media::VideoCodec::AV1, resolution_width, resolution_height, stream_fps).await,
     );
     if codec_str == "av1" && !av1_supported {
         info!("AV1 requested but host doesn't support it, falling back to H.264");
@@ -490,7 +475,7 @@ pub async fn setup_bridge_session(
     // 4:4:4 needs an encoder that makes it (NVENC, or x264 where FFmpeg has
     // it): asked of an AMD or Intel Windows computer the pipeline failed and
     // the viewer saw nothing (2026-11-25, RX 6600 XT). Then 4:2:0.
-    if yuv444 && connector_target.is_none() && !yuv444_encodable(&encoders) {
+    if yuv444 && !yuv444_encodable(&encoders) {
         info!("YUV 4:4:4 requested but no encoder here makes it (it needs NVENC, or x264); encoding 4:2:0");
         yuv444 = false;
     }
@@ -500,34 +485,11 @@ pub async fn setup_bridge_session(
         info!("YUV 4:4:4 requested with {} — switching to H.264 High 4:4:4", codec_str);
         codec_str = "h264".to_string();
     }
-    // The other computer is logged in to first: the codec offered to the
-    // viewer is the one it sends.
-    let connector_source = match connector_target {
-        Some(target) => {
-            // What the viewer itself asked for (not this function's defaults).
-            let source = crate::connector::media::open(
-                &target,
-                &requested_codec,
-                decode_codecs.as_deref(),
-                stream_fps,
-                (width.unwrap_or(0), height.unwrap_or(0)),
-                bitrate.unwrap_or(0),
-            )
-            .await?;
-            codec_str = crate::connector::media::codec_name(source.codec).to_string();
-            Some(source)
-        }
-        None => None,
-    };
-    let from_connector = connector_source.is_some();
-
     // This computer's screen: one capture and encoder per display, shared by
     // its viewers (media_hub.rs). A viewer that can decode what a display's
     // running stream encodes joins it, and that stream's size, frame rate
     // and codec are then this session's.
-    let media = if from_connector {
-        None
-    } else {
+    let joined = {
         let wanted = lunaris_media::types::StreamConfig {
             width: resolution_width,
             height: resolution_height,
@@ -556,7 +518,7 @@ pub async fn setup_bridge_session(
                 screen, resolution_width, resolution_height, stream_fps, stream_bitrate, codec_str, yuv444
             );
         }
-        Some(joined)
+        joined
     };
     // Level 4.2 (0x2a) covers 1080p60; 0xf4 = High 4:4:4 Predictive.
     let h264_fmtp = if yuv444 {
@@ -1041,48 +1003,13 @@ pub async fn setup_bridge_session(
         .await?;
 
     // Clipboard sharing (share.rs); files have their own connection (files.rs).
-    // With a source, the viewer's clipboard text and input are for the
-    // computer shown: they go to the connector (connector/media.rs), and
-    // this computer's clipboard, pointer, keyboard and controllers are left
-    // alone.
-    let (viewer_input_tx, viewer_input_rx) = tokio::sync::mpsc::unbounded_channel::<crate::connector::media::ViewerInput>();
-    let (source_clipboard_tx, source_clipboard_rx) = tokio::sync::mpsc::unbounded_channel::<crate::share::ClipboardOut>();
-    if from_connector {
-        let (set_tx, set_rx) = std::sync::mpsc::channel::<String>();
-        let to_source = viewer_input_tx.clone();
-        std::thread::Builder::new()
-            .name("lunaris-source-clipboard".into())
-            .spawn(move || {
-                while let Ok(text) = set_rx.recv() {
-                    if to_source.send(crate::connector::media::ViewerInput::Clipboard(text)).is_err() {
-                        break;
-                    }
-                }
-            })
-            .expect("spawn the clipboard forwarder");
-        match crate::share::attach_link(&peer_connection, set_tx, source_clipboard_rx).await {
-            Ok(tasks) => spawned_tasks.extend(tasks),
-            Err(e) => warn!("Clipboard channel unavailable: {}", e),
-        }
-        // Game controllers go to the other computer (a connector that has
-        // none, VNC or RDP, leaves them).
-        let to_source = viewer_input_tx.clone();
-        let sink = move |message| {
-            let _ = to_source.send(crate::connector::media::ViewerInput::Gamepad(message));
-        };
-        if let Err(e) = crate::gamepad::attach_forward(&peer_connection, sink).await {
-            warn!("Controller channel unavailable: {}", e);
-        }
-    } else {
-        drop(source_clipboard_rx);
-        match crate::share::attach(&peer_connection, agent_config.allow_clipboard).await {
-            Ok(tasks) => spawned_tasks.extend(tasks),
-            Err(e) => warn!("Clipboard channel unavailable: {}", e),
-        }
-        // Game controllers (gamepad.rs).
-        if let Err(e) = crate::gamepad::attach(&peer_connection).await {
-            warn!("Controller channel unavailable: {}", e);
-        }
+    match crate::share::attach(&peer_connection, agent_config.allow_clipboard).await {
+        Ok(tasks) => spawned_tasks.extend(tasks),
+        Err(e) => warn!("Clipboard channel unavailable: {}", e),
+    }
+    // Game controllers (gamepad.rs).
+    if let Err(e) = crate::gamepad::attach(&peer_connection).await {
+        warn!("Controller channel unavailable: {}", e);
     }
 
     // Handle messages on Data Channels
@@ -1155,70 +1082,15 @@ pub async fn setup_bridge_session(
     spawned_tasks.push(audio_writer_task);
 
     // The display's shared pipeline (media_hub.rs): its events for this
-    // viewer, and this viewer's commands to it. A connector replaces both
-    // below.
-    #[allow(unused_mut)]
-    let (mut media_event_rx, media_membership) = match media {
-        Some(joined) => {
-            *pipeline_cmd_tx_shared.lock().unwrap() = Some(joined.commands);
-            (joined.events, Some(joined.membership))
-        }
-        None => (tokio::sync::mpsc::channel(1).1, None),
-    };
+    // viewer, and this viewer's commands to it.
+    *pipeline_cmd_tx_shared.lock().unwrap() = Some(joined.commands);
+    let (mut media_event_rx, media_membership) = (joined.events, Some(joined.membership));
 
     let video_frame_tx_clone = video_frame_tx.clone();
     let audio_tx_clone = audio_tx.clone();
 
-    // With a connector as the source the pipeline is never run (nothing is
-    // captured or encoded here) and what the session asks of it (key frame,
-    // frame rate, stop) goes to the connector.
-    if let Some(source) = connector_source {
-        let (connector_cmd_tx, connector_cmd_rx) = tokio::sync::mpsc::channel(16);
-        *pipeline_cmd_tx_shared.lock().unwrap() = Some(connector_cmd_tx);
-        // The source's cursor goes the way the pipeline's does.
-        let (source_events_tx, source_events_rx) = tokio::sync::mpsc::channel(64);
-        media_event_rx = source_events_rx;
-        // The viewer's pointer and keys: to the connector, in the order
-        // they came (the two channels are read by one task each).
-        for mut packets in [std::mem::replace(&mut input_rx, tokio::sync::mpsc::unbounded_channel().1), std::mem::replace(&mut key_input_rx, tokio::sync::mpsc::unbounded_channel().1)] {
-            let to_source = viewer_input_tx.clone();
-            spawned_tasks.push(tokio::spawn(async move {
-                while let Some((packet, _)) = packets.recv().await {
-                    if to_source.send(crate::connector::media::ViewerInput::Packet(packet)).is_err() {
-                        break;
-                    }
-                }
-            }));
-        }
-        spawned_tasks.push(tokio::spawn(crate::connector::media::run(
-            source,
-            crate::connector::media::ViewerLink {
-                video: video_frame_tx.clone(),
-                audio: audio_tx.clone(),
-                media_events: source_events_tx,
-                pipeline_commands: connector_cmd_rx,
-                input: viewer_input_rx,
-                clipboard: source_clipboard_tx,
-                general: general_channel_for_cursor.clone(),
-                signaling: ws_tx.clone(),
-                client_id: client_id.clone(),
-                peer_connection: peer_connection.clone(),
-                connected: webrtc_connected.clone(),
-                fps: stream_fps,
-                bitrate_kbps: stream_bitrate,
-                display: display_id.as_deref().and_then(|id| id.parse::<usize>().ok()),
-            },
-        )));
-    } else {
-        drop((viewer_input_rx, source_clipboard_tx));
-    }
-    drop(viewer_input_tx);
-
-
-    // The viewer's input is for the computer shown: with a connector as the
-    // source it must never reach this one (the connectors do not take input
-    // yet, so it is dropped).
-    let no_local_input = from_connector || std::env::var_os(crate::connector::media::TEST_NO_LOCAL_INPUT_ENV).is_some();
+    // Tests set this so that nothing they do moves the user's pointer.
+    let no_local_input = std::env::var_os("LUNARIS_TEST_NO_LOCAL_INPUT").is_some();
     let local_injector = if no_local_input { None } else { lunaris_media::input::InputInjector::new() };
     if let Some(injector) = local_injector {
         // Absolute moves land on the screen this viewer watches (the id its
@@ -1272,8 +1144,6 @@ pub async fn setup_bridge_session(
                 info!("InputInjector: stopped keyboard input processing thread");
             })
             .expect("Failed to spawn keyboard input thread");
-    } else if from_connector {
-        info!("Showing another computer through a connector: the viewer's input is not injected here");
     } else {
         error!(
             "InputInjector: no input backend available — remote mouse/keyboard disabled. \
@@ -1416,14 +1286,10 @@ pub async fn setup_bridge_session(
                         }
                         latest_cursor_image = Some(image_json.clone());
                     }
-                    // What a source says of its pointer and its picture
-                    // (connector/media.rs).
-                    let maybe_in_picture = crate::connector::media::pointer_maybe_in_picture();
-                    let in_picture = crate::connector::media::pointer_in_picture();
                     cursor_seq += 1;
                     let watched = cfg!(target_os = "windows");
-                    let realtime_payload = with_seq(host_cursor_message(&cursor, image.as_ref(), maybe_in_picture, in_picture), cursor_seq, watched);
-                    let cached_payload = with_seq(host_cursor_message(&cursor, latest_cursor_image.as_ref(), maybe_in_picture, in_picture), cursor_seq, watched);
+                    let realtime_payload = with_seq(host_cursor_message(&cursor, image.as_ref(), false, None), cursor_seq, watched);
+                    let cached_payload = with_seq(host_cursor_message(&cursor, latest_cursor_image.as_ref(), false, None), cursor_seq, watched);
                     *latest_host_cursor_for_media.lock().await = Some(cached_payload.clone());
 
                     if image.is_some()
@@ -1491,15 +1357,8 @@ pub async fn setup_bridge_session(
         // WireGuard tunnel at 15 Mbit/s: about 9 retransmission requests per
         // second from Chrome, late frames every few seconds.
         const RTP_PACKET_BYTES: u64 = 1200;
-        // A source's bitrate is its own, not the one asked for here: its
-        // frames are only spread over their share of the frame interval.
-        // Its ordinary frames (a few packets) leave at once; only a large one
-        // (a key frame) is spread, at 12 packets a millisecond.
-        let pacing_packets_in_1ms: u64 = if from_connector {
-            12
-        } else {
-            ((stream_bitrate as u64 * 1000 * 25 / 10) / 8 / RTP_PACKET_BYTES / 1000).max(1)
-        };
+        let pacing_packets_in_1ms: u64 =
+            ((stream_bitrate as u64 * 1000 * 25 / 10) / 8 / RTP_PACKET_BYTES / 1000).max(1);
         let pacing_frame_interval_ms: u64 = (1000 / stream_fps.max(1) as u64).max(1);
         // A frame leaves within a quarter of the frame interval. The desktop
         // client shows a frame when it arrives (no jitter buffer, like
@@ -1557,7 +1416,6 @@ pub async fn setup_bridge_session(
                 let mut writer_sleeps = 0u32;
                 let mut writer_write_max = Duration::ZERO;
                 let packet_count = packets.len() as u64;
-                let frame_rtp_time = packets.first().map(|packet| packet.header.timestamp);
                 trace!(
                     "Writer task sending {} RTP packets (first seq={})",
                     packets.len(),
@@ -1622,9 +1480,6 @@ pub async fn setup_bridge_session(
                     writer_write_max = writer_write_max.max(write_started.elapsed());
                     ratecontrol_group_packets_sent += 1;
                     ratecontrol_frame_packets_sent += 1;
-                }
-                if let Some(rtp_time) = frame_rtp_time {
-                    crate::connector::media::frame_sent(rtp_time);
                 }
                 if writer_frame_started.elapsed() > Duration::from_millis(9) {
                     debug!(
@@ -2340,14 +2195,14 @@ impl HeldKeys {
 /// (lunaris-media `vk_to_linux_keycode` and `vk_to_keysym`: Pause, Caps
 /// Lock, Print Screen, the menu key, F13 to F24, the key beside the left
 /// Shift of ISO keyboards, the volume keys), as the kernel's key code from
-/// `connector/keys.rs`. They are pressed by position instead
+/// `keys.rs`. They are pressed by position instead
 /// (`InputInjector::key_position`); before, they were dropped on a Linux
 /// host. None for every other key.
 #[cfg(any(target_os = "linux", test))]
 fn linux_position_of_unmapped_vk(key: u16) -> Option<u32> {
     match key {
         0x13 | 0x14 | 0x2C | 0x5D | 0x7C..=0x87 | 0xE2 | 0xAD..=0xAF => {
-            crate::connector::keys::position_of_vk(key)
+            crate::keys::position_of_vk(key)
         }
         _ => None,
     }

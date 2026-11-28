@@ -1,6 +1,6 @@
 # Mini 1: cut connectors and RustDesk - Implementation Plan
 
-> **For agentic workers:** execute inline with superpowers:executing-plans. Steps use checkbox (`- [ ]`) syntax.
+> **For agentic workers:** execute inline with superpowers:executing-plans. Steps use checkbox (`- [x]`) syntax.
 
 **Goal:** the agent builds and streams its own screen without any connector or RustDesk code.
 
@@ -29,17 +29,17 @@ Later plans, each written when the one before is done: 2 web listener and access
 
 ### Task 1: Baseline
 
-- [ ] Build the agent's tests; run them isolated; write the counts and every failure into `docs/superpowers/plans/baseline.md`.
+- [x] Build the agent's tests; run them isolated; write the counts and every failure into `docs/superpowers/plans/baseline.md`.
 
 ### Task 2: Move `connector/keys.rs` to `agent/src/keys.rs`
 
-- [ ] `git mv`; `pub mod keys;` in lib.rs; callers (`bridge.rs`, connectors) use `crate::keys`. Build, test, commit.
+- [x] `git mv`; `pub mod keys;` in lib.rs; callers (`bridge.rs`, connectors) use `crate::keys`. Build, test, commit.
 
 ### Task 3: Core without sources
 
 **Files:** `bridge.rs`, `files.rs`, `lib.rs`, `direct.rs`, `settings.rs`, `pairing.rs`, `cli.rs`; delete `connector/`, `rustdesk.rs`, `rustdesk/`, `bridge_agent.rs`, `proto/`, `connectors/template`, `tests/connector_template.rs`.
 
-- [ ] Tests first, in lib.rs and files.rs:
+- [x] Tests first, in lib.rs and files.rs:
 
 ```rust
 assert!(names_source(Some("den-pc")));
@@ -52,17 +52,17 @@ let c: AgentConfig = serde_json::from_str(OLD_WITH_SOURCES_AND_RUSTDESK).unwrap(
 assert_eq!(c.direct_port, 8091);
 ```
 
-- [ ] `SettingsRequest::Change` with a `rustdesk_*` field answers `SETTINGS_INVALID`.
-- [ ] `AgentMessage::Sources` still announces addresses and build, with no sources and no connectors (the server's update page reads them).
-- [ ] Build, all tests, `cargo test -p server`, commit.
+- [x] `SettingsRequest::Change` with a `rustdesk_*` field answers `SETTINGS_INVALID`.
+- [x] `AgentMessage::Sources` still announces addresses and build, with no sources and no connectors (the server's update page reads them).
+- [x] Build, all tests, `cargo test -p server`, commit.
 
 ### Task 4: Drop dependencies
 
-- [ ] Remove from `agent/Cargo.toml` what no longer compiles in: prost, protox, prost-build, regex, zstd, xxhash-rust, rsa, aes, aes-gcm, cbc, rusty_enet, ironrdp-*, x509-cert, des, flate2, socket2 where unused. `cargo build` updates the lock; `git diff Cargo.lock` shows only removals. Build, test, commit.
+- [x] Remove from `agent/Cargo.toml` what no longer compiles in: prost, protox, prost-build, regex, zstd, xxhash-rust, rsa, aes, aes-gcm, cbc, rusty_enet, ironrdp-*, x509-cert, des, flate2, socket2 where unused. `cargo build` updates the lock; `git diff Cargo.lock` shows only removals. Build, test, commit.
 
 ### Task 5: Docs
 
-- [ ] Skills, CLAUDE.md and THIRD-PARTY-NOTICES match what is left. Commit.
+- [x] Skills, CLAUDE.md and THIRD-PARTY-NOTICES match what is left. Commit.
 
 ### Task 1b: Own identity (user's request, 2026-11-29)
 

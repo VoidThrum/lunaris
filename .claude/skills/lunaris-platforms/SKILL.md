@@ -9,11 +9,10 @@ description: Use when working on the Windows service, systemd units, Wayland cap
 
 | Where | Runs as | Config |
 |---|---|---|
-| Linux desktop | systemd user service (or login entry), the desktop user | `~/.config/lunaris-agent/agent_config.json` |
-| Linux headless | `lunaris-agent-system`, user lunaris-agent, hardened | `/var/lib/lunaris-agent` |
-| Linux capture | `lunaris-capture`, root, no network, never encodes | none |
-| Windows | `LunarisAgentService`, a SYSTEM child in the console session | `%ProgramData%\Lunaris` |
-| Server gateway | child of the server, `--bridge-only` | `<data>/gateway` |
+| Linux desktop | systemd user service (or login entry), the desktop user | `~/.config/lunaris-mini/agent_config.json` |
+| Linux headless | `lunaris-mini-system`, user lunaris-mini, hardened | `/var/lib/lunaris-mini` |
+| Linux capture | `lunaris-mini-capture`, root, no network, never encodes | none |
+| Windows | `LunarisMiniService`, a SYSTEM child in the console session | `%ProgramData%\LunarisMini` |
 
 `main_async` (agent lib.rs) picks the mode. One agent for each config file (`single.rs`): two push each other off the server.
 
@@ -21,11 +20,11 @@ Units run with `ProtectSystem=strict` and more: a new file, device, socket famil
 
 ## Config file
 
-`AgentConfig` (pairing.rs) holds passwords and keys: mode 0600, written through a new file and renamed (`write_private`). Change one value with `update_config_file` (it reads the file again); `save_config` of a running config overwrites what others changed. Settings and sources take `CONFIG_WRITES`. A config that exists but cannot be read is left alone.
+`AgentConfig` (pairing.rs) holds passwords and keys: mode 0600, written through a new file and renamed (`write_private`). Change one value with `update_config_file` (it reads the file again); `save_config` of a running config overwrites what others changed. Settings take `CONFIG_WRITES`. A config that exists but cannot be read is left alone.
 
 ## File access (agent files.rs)
 
-Every path from a peer: `resolve`, or `resolve_entry` for remove and rename (the link itself, not its target). Then open with `open_inside`, which checks what was really opened (links swapped in between). Names through `safe_name`. Uploads go to `.lunaris-part`, checked again in `finish_upload`. RustDesk's file manager uses the same checks. "home" of the Windows service is the logged-on user's profile, not SYSTEM's. A new file operation without these is a hole: the Windows agent is SYSTEM.
+Every path from a peer: `resolve`, or `resolve_entry` for remove and rename (the link itself, not its target). Then open with `open_inside`, which checks what was really opened (links swapped in between). Names through `safe_name`. Uploads go to `.lunaris-part`, checked again in `finish_upload`. "home" of the Windows service is the logged-on user's profile, not SYSTEM's. A new file operation without these is a hole: the Windows agent is SYSTEM.
 
 ## Windows
 
@@ -38,7 +37,7 @@ Every path from a peer: `resolve`, or `resolve_entry` for remove and rename (the
 
 ## Linux
 
-- `lunaris-capture`: clients are checked by SO_PEERCRED, logind session and executable. `--allow-appimage` is weak, by design documented so. Read docs/linux-capture-service.md first.
+- `lunaris-mini-capture`: clients are checked by SO_PEERCRED, logind session and executable. `--allow-appimage` is weak, by design documented so. Read docs/linux-capture-service.md first.
 - Replacing the program file restarts the agent (`watch_executable`).
 
 ## Approval

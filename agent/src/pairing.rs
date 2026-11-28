@@ -88,29 +88,6 @@ pub struct AgentConfig {
     /// name. `--name` on the command line wins.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
-    /// RustDesk compatibility (rustdesk.rs): when set, RustDesk clients can
-    /// connect to this port by IP address and see and control this computer
-    /// (unencrypted, as RustDesk's direct IP access is: for a LAN or a VPN),
-    /// logging in with `direct_password` or accepted here, as `approve_mode`
-    /// says. Absent (the default): off. Turned on without a port: 21128
-    /// (`rustdesk::DEFAULT_PORT`; RustDesk's own 21118 is often taken by
-    /// RustDesk itself).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rustdesk_port: Option<u16>,
-    /// RustDesk clients may also use their file manager on this computer
-    /// (rustdesk/files.rs), within what `file_access` allows, when
-    /// `allow_file_transfer` is on too. Off by default: without it a
-    /// file-transfer connection is refused as a RustDesk host with "Enable
-    /// file transfer" off refuses it.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub rustdesk_file_transfer: bool,
-    /// Other computers this one shows to its viewers, through connectors
-    /// (connector/mod.rs): `[{"id", "name", "connector", and the connector's
-    /// fields (address, password, ...)}]`. Whoever may use this computer may
-    /// use them. The fields stay in this file; viewers and the server see
-    /// the id and the name.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub sources: Vec<crate::connector::SourceConfig>,
     /// Screen capture on a Linux Wayland session: "auto" (the default: the
     /// capture service without a prompt when installed, else KMS, else the
     /// portal) or "portal" (always the XDG portal: the person here approves

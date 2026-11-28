@@ -102,14 +102,39 @@ pub fn view(config: &AgentConfig, channel: &Channel) -> AgentSettingsMsg {
         allow_clipboard: config.allow_clipboard,
         allow_file_transfer: config.allow_file_transfer,
         file_access: crate::file_access_setting(config),
-        rustdesk_enabled: config.rustdesk_port.is_some(),
-        rustdesk_port: config.rustdesk_port.unwrap_or(crate::rustdesk::DEFAULT_PORT),
-        rustdesk_file_transfer: config.rustdesk_file_transfer,
+        rustdesk_enabled: false,
+        rustdesk_port: 0,
+        rustdesk_file_transfer: false,
         wayland_capture: crate::pairing::wayland_capture_preference(&config.wayland_capture).0.as_str().to_string(),
         input_ready: input_ready(),
         version: env!("CARGO_PKG_VERSION").to_string(),
         os: std::env::consts::OS.to_string(),
         linked_by_address: channel.link,
+    }
+}
+
+/// Held while the config file is read, changed and saved.
+static CONFIG_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// What a server is told when the agent connects: what this agent is and,
+/// when the server is trusted, this computer's own addresses.
+pub fn announcement(detailed: bool) -> AgentMessage {
+    AgentMessage::Sources {
+        sources: Vec::new(),
+        connectors: Vec::new(),
+        manageable: false,
+        addresses: if detailed { crate::direct::known_local_addresses() } else { Vec::new() },
+        build: Some(crate::build_info::current()),
+    }
+}
+
+/// The answer to a server that wants to add or change a source.
+pub fn no_sources(request_id: String) -> AgentMessage {
+    AgentMessage::SourceChanged {
+        request_id,
+        id: None,
+        error: Some("This computer shows only its own screen".into()),
+        setup: None,
     }
 }
 
@@ -160,21 +185,15 @@ pub fn apply_change(config: &mut AgentConfig, change: &AgentSettingsChange, chan
     {
         return Err(invalid(LINKED));
     }
-    // The RustDesk port against the direct port as they will be.
-    let direct_port = change.direct_port.unwrap_or(config.direct_port);
-    let rustdesk_port = match change.rustdesk_enabled {
-        Some(false) => None,
-        Some(true) => Some(change.rustdesk_port.or(config.rustdesk_port).unwrap_or(crate::rustdesk::DEFAULT_PORT)),
-        None => config.rustdesk_port.map(|port| change.rustdesk_port.unwrap_or(port)),
-    };
-    if rustdesk_port == Some(direct_port) {
-        return Err(invalid("That port is the one for direct connections"));
+    if change.rustdesk_enabled == Some(true) || change.rustdesk_port.is_some() || change.rustdesk_file_transfer == Some(true) {
+        return Err(invalid("This computer has no RustDesk compatibility"));
     }
     if let Some(on) = change.direct_enabled {
         config.direct_enabled = on;
     }
-    config.direct_port = direct_port;
-    config.rustdesk_port = rustdesk_port;
+    if let Some(port) = change.direct_port {
+        config.direct_port = port;
+    }
     if let Some(mode) = &change.approve_mode {
         config.approve_mode = mode.clone();
     }
@@ -190,14 +209,11 @@ pub fn apply_change(config: &mut AgentConfig, change: &AgentSettingsChange, chan
     if let Some(access) = &change.file_access {
         config.file_access = access.clone();
     }
-    if let Some(on) = change.rustdesk_file_transfer {
-        config.rustdesk_file_transfer = on;
-    }
     if let Some(mode) = &change.wayland_capture {
         config.wayland_capture = mode.clone();
     }
-    // Direct and RustDesk clients log in with the access password.
-    if config.direct_enabled || config.rustdesk_port.is_some() {
+    // Direct clients log in with the access password.
+    if config.direct_enabled {
         crate::pairing::ensure_direct_password(config);
     }
     Ok(())
@@ -249,9 +265,8 @@ pub fn reply(request_id: String, request: &SettingsRequest, requester: Option<&s
             Some((common::SETTINGS_NOT_ALLOWED, "This computer's settings are shown only to a server that has its access password".into())),
         );
     }
-    // Read, change and save under the lock sources.rs writes the same file
-    // with, so a source change at the same moment is not lost.
-    let _writing = crate::connector::sources::CONFIG_WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    // Read, change and save as one, so a change at the same moment is not lost.
+    let _writing = CONFIG_WRITES.lock().unwrap_or_else(|e| e.into_inner());
     let mut config = match crate::pairing::load_config(path) {
         Ok(config) => config,
         Err(e) => {
@@ -355,8 +370,6 @@ mod tests {
             server_sessions: Some("ask".into()),
             allow_clipboard: Some(false),
             file_access: Some("home".into()),
-            rustdesk_enabled: Some(true),
-            rustdesk_port: Some(21120),
             wayland_capture: Some("portal".into()),
             ..Default::default()
         };
@@ -364,11 +377,11 @@ mod tests {
         let settings = settings.unwrap();
         assert!(code.is_none() && password.is_none());
         assert!(settings.remote_changes && settings.direct_enabled && !settings.allow_clipboard);
-        assert_eq!((settings.direct_port, settings.rustdesk_port), (9100, 21120));
+        assert_eq!((settings.direct_port, settings.rustdesk_enabled), (9100, false));
         assert_eq!((settings.approve_mode.as_str(), settings.server_sessions.as_str()), ("click", "ask"));
         assert_eq!((settings.file_access.as_str(), settings.wayland_capture.as_str()), ("home", "portal"));
         let saved = crate::pairing::load_config(&path).unwrap();
-        assert_eq!((saved.direct_port, saved.rustdesk_port, saved.file_access.as_str()), (9100, Some(21120), "home"));
+        assert_eq!((saved.direct_port, saved.file_access.as_str()), (9100, "home"));
         // The switch itself stays as the person set it.
         assert!(saved.allow_server_settings);
 
@@ -395,15 +408,13 @@ mod tests {
         for change in [
             AgentSettingsChange { direct_port: Some(80), ..Default::default() },
             AgentSettingsChange { approve_mode: Some("always".into()), ..Default::default() },
-            AgentSettingsChange { rustdesk_enabled: Some(true), rustdesk_port: Some(c.direct_port), ..Default::default() },
+            AgentSettingsChange { rustdesk_enabled: Some(true), ..Default::default() },
+            AgentSettingsChange { rustdesk_port: Some(21118), ..Default::default() },
+            AgentSettingsChange { rustdesk_file_transfer: Some(true), ..Default::default() },
             AgentSettingsChange { file_access: Some("/".into()), ..Default::default() },
         ] {
             assert_eq!(apply_change(&mut c, &change, &Channel::server()).unwrap_err().0, common::SETTINGS_INVALID, "{:?}", change);
         }
-        // Moving the direct port onto RustDesk's.
-        c.rustdesk_port = Some(21118);
-        let onto = AgentSettingsChange { direct_port: Some(21118), ..Default::default() };
-        assert!(apply_change(&mut c, &onto, &Channel::server()).is_err());
         assert_eq!(c.direct_port, crate::pairing::default_direct_port());
     }
 

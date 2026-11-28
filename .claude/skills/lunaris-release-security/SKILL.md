@@ -41,4 +41,4 @@ release.yml signs SHA256SUMS (Ed25519, secret LUNARIS_RELEASE_SIGNING_KEY)
 
 ## License
 
-GPL-3.0-or-later; keep LICENSE, copyrights, credits and THIRD-PARTY-NOTICES. `agent/src/rustdesk.rs` says it is ported from AGPL-3.0 code: ask the user before a release that contains it or any other port of it.
+GPL-3.0-or-later; keep LICENSE, copyrights, credits and THIRD-PARTY-NOTICES. The AGPL-3.0 RustDesk port is removed. Before a release check what is left for ports of it: `git grep -in "rustdesk/src\|AGPL"`.

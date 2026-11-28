@@ -198,3 +198,73 @@ mod tests {
         }
     }
 }
+
+/// `KEY_KPENTER`: Windows has no code of its own for it; it goes as Return.
+const KEY_KPENTER: u32 = 96;
+const VK_RETURN: u8 = 0x0D;
+
+fn table() -> &'static [u8; 256] {
+    static TABLE: std::sync::OnceLock<[u8; 256]> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = [0u8; 256];
+        for vk in 1..=0xFFu16 {
+            // The side-less Shift, Control and Alt are the left ones in
+            // the table above; the codes with a side are the ones to send.
+            if matches!(vk, 0x10..=0x12) {
+                continue;
+            }
+            if let Some(position) = position_of_vk(vk) {
+                if position < 256 && table[position as usize] == 0 {
+                    table[position as usize] = vk as u8;
+                }
+            }
+        }
+        table[KEY_KPENTER as usize] = VK_RETURN;
+        table
+    })
+}
+
+/// The Windows virtual-key code of the key at `position` (Shift, Control
+/// and Alt with their side): [`position_of_vk`] turned round.
+pub fn vk_of_position(position: u32) -> Option<u8> {
+    match table().get(position as usize) {
+        Some(0) | None => None,
+        Some(vk) => Some(*vk),
+    }
+}
+
+#[cfg(test)]
+mod position_tests {
+    use super::*;
+
+    #[test]
+    fn positions_to_virtual_keys() {
+        assert_eq!(vk_of_position(30), Some(0x41)); // KEY_A
+        assert_eq!(vk_of_position(16), Some(0x51)); // KEY_Q: the key, not the letter of some layout
+        assert_eq!(vk_of_position(42), Some(0xA0));
+        assert_eq!(vk_of_position(54), Some(0xA1));
+        assert_eq!(vk_of_position(29), Some(0xA2));
+        assert_eq!(vk_of_position(97), Some(0xA3));
+        assert_eq!(vk_of_position(56), Some(0xA4));
+        assert_eq!(vk_of_position(100), Some(0xA5));
+        assert_eq!(vk_of_position(125), Some(0x5B));
+        assert_eq!(vk_of_position(28), Some(0x0D));
+        assert_eq!(vk_of_position(96), Some(0x0D));
+        assert_eq!(vk_of_position(103), Some(0x26)); // KEY_UP
+        assert_eq!(vk_of_position(86), Some(0xE2)); // KEY_102ND
+        assert_eq!(vk_of_position(0), None);
+        assert_eq!(vk_of_position(255), None);
+        assert_eq!(vk_of_position(4000), None);
+    }
+
+    #[test]
+    fn every_key_of_the_table_goes_there_and_back() {
+        for position in 1..256u32 {
+            if let Some(vk) = vk_of_position(position) {
+                if position != KEY_KPENTER {
+                    assert_eq!(position_of_vk(vk as u16), Some(position), "position {position}");
+                }
+            }
+        }
+    }
+}

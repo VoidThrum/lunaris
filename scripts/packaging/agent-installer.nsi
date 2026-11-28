@@ -207,11 +207,6 @@ Section "Lunaris Mini (service)" SecAgent
     Abort "Could not restrict access to $INSTDIR"
   WriteRegStr HKLM "Software\${APP}" "InstallDir" "$INSTDIR"
 
-  ; The agent window is gone: its shortcuts and its "Start at login" entry
-  ; (HKCU Run `--minimized`, this user's) of earlier versions go too.
-  Delete "$SMPROGRAMS\${APP}\${APP}.lnk"
-  Delete "$DESKTOP\${APP}.lnk"
-  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "LunarisAgent"
   CreateDirectory "$SMPROGRAMS\${APP}"
   CreateShortcut "$SMPROGRAMS\${APP}\Uninstall ${APP}.lnk" "$INSTDIR\uninstall.exe"
   ; Set again by the helper component when it is chosen.
@@ -257,44 +252,10 @@ Section "-Service and records"
   ; an upgrade only started again when it was running (an administrator may
   ; have stopped it on purpose).
   StrCmp $ServiceExisted 1 svc_upgrade
-    ; The settings of the agent window of earlier versions (this user's
-    ; %APPDATA%) become the service's, when it has none yet.
-    StrCpy $1 0
-    ReadEnvStr $2 ProgramData
-    IfFileExists "$2\Lunaris\agent_config.json" +3
-    IfFileExists "$APPDATA\lunaris-mini\agent_config.json" 0 +2
-      StrCpy $1 1
     nsExec::ExecToLog '"$INSTDIR\${EXE}" --install-service'
     Pop $0
     StrCmp $0 0 +2
       MessageBox MB_OK|MB_ICONEXCLAMATION "The Lunaris Mini service could not be installed (exit code $0). Run $\"$INSTDIR\${EXE}$\" --install-service from an elevated prompt." /SD IDOK
-    StrCmp $1 1 0 svc_done
-      ; That file is the user's own and any program of the user could have
-      ; written it (another server address for the SYSTEM service): it is
-      ; taken only when it is a plain file owned by this user (or by
-      ; Administrators: earlier agents ran elevated), the server it names is
-      ; shown in the details, and an interactive install asks first. The
-      ; path goes through the environment (no quoting problems).
-      System::Call 'Kernel32::SetEnvironmentVariable(t "LUNARIS_IMPORT_CONFIG", t "$APPDATA\lunaris-mini\agent_config.json")i'
-      nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$ErrorActionPreference = $\'Stop$\'; $$p = $$env:LUNARIS_IMPORT_CONFIG; if ((Get-Item -LiteralPath $$p -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { $\'a link$\'; exit 2 }; $$o = (Get-Acl -LiteralPath $$p).GetOwner([Security.Principal.SecurityIdentifier]).Value; $$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; if ($$o -ne $$me -and $$o -ne $\'S-1-5-32-544$\') { $\'owned by $\' + $$o; exit 3 }; $$u = (Get-Content -LiteralPath $$p -Raw | ConvertFrom-Json).server_url; if (-not $$u) { $$u = $\'(none)$\' }; [string]$$u"'
-      Pop $0
-      Pop $3
-      StrCmp $0 0 imp_check_ok
-        DetailPrint "Not importing $APPDATA\lunaris-mini\agent_config.json: $3"
-        Goto svc_done
-      imp_check_ok:
-      DetailPrint "Settings of this user's earlier Lunaris Mini: $APPDATA\lunaris-mini\agent_config.json, server $3"
-      IfSilent imp_do
-      MessageBox MB_YESNO|MB_ICONQUESTION "This user ran an earlier Lunaris Mini. Use its settings for the agent service?$\r$\n$\r$\nServer: $3$\r$\n$\r$\nChoose No unless you know this server. The agent can join a server later from the server's web page." /SD IDYES IDYES imp_do
-        DetailPrint "Earlier settings not imported (declined)"
-        Goto svc_done
-      imp_do:
-      nsExec::ExecToLog '"$INSTDIR\${EXE}" --system --import-config "$APPDATA\lunaris-mini\agent_config.json" status'
-      Pop $0
-      nsExec::Exec 'net stop LunarisMiniService'
-      Pop $0
-      nsExec::Exec 'net start LunarisMiniService'
-      Pop $0
     Goto svc_done
   svc_upgrade:
   StrCmp $ServiceWasRunning 1 0 svc_done

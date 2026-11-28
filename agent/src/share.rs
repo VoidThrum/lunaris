@@ -37,20 +37,6 @@ pub async fn attach(pc: &Arc<dyn PeerConnection>, allow_clipboard: bool) -> anyh
 
 // ---------------------------------------------------------------- clipboard
 
-/// Opens the `clipboard` channel of a session that shows another computer
-/// (a connector's source): the viewer's text goes to `set`, and what comes
-/// from `changed` to the viewer. This computer's own clipboard is not
-/// touched.
-pub async fn attach_link(
-    pc: &Arc<dyn PeerConnection>,
-    set: std_mpsc::Sender<String>,
-    changed: tokio::sync::mpsc::UnboundedReceiver<ClipboardOut>,
-) -> anyhow::Result<Vec<tokio::task::JoinHandle<()>>> {
-    let reliable = RTCDataChannelInit { ordered: true, ..Default::default() };
-    let clipboard = pc.create_data_channel("clipboard", Some(reliable)).await?;
-    Ok(link_clipboard(clipboard, set, changed))
-}
-
 fn setup_clipboard(channel: Arc<dyn DataChannel>, allowed: bool) -> Vec<tokio::task::JoinHandle<()>> {
     if !allowed {
         // webrtc 0.21: events are polled, not delivered to callbacks.
@@ -76,35 +62,15 @@ fn setup_clipboard(channel: Arc<dyn DataChannel>, allowed: bool) -> Vec<tokio::t
     {
         return Vec::new();
     }
-    // This computer's clipboard thread sends its text as it is.
-    let (out_tx, out_rx) = tokio::sync::mpsc::unbounded_channel::<ClipboardOut>();
-    let mut changed_rx = changed_rx;
-    let adapter = tokio::spawn(async move {
-        while let Some(text) = changed_rx.recv().await {
-            if out_tx.send(ClipboardOut::Text(text)).is_err() {
-                break;
-            }
-        }
-    });
-    let mut tasks = link_clipboard(channel, set_tx, out_rx);
-    tasks.push(adapter);
-    tasks
+    link_clipboard(channel, set_tx, changed_rx)
 }
 
 /// The `clipboard` channel's two directions: text from the client goes to
 /// `set_tx`, text from `changed_rx` to the client.
-/// What goes to the client on the `clipboard` channel.
-pub enum ClipboardOut {
-    /// The text of the computer shown.
-    Text(String),
-    /// Why the clipboard is not shared (shown to the person).
-    Error(String),
-}
-
 fn link_clipboard(
     channel: Arc<dyn DataChannel>,
     set_tx: std_mpsc::Sender<String>,
-    mut changed_rx: tokio::sync::mpsc::UnboundedReceiver<ClipboardOut>,
+    mut changed_rx: tokio::sync::mpsc::UnboundedReceiver<String>,
 ) -> Vec<tokio::task::JoinHandle<()>> {
     let set_tx = Mutex::new(set_tx);
     let reader = channel.clone();
@@ -135,10 +101,7 @@ fn link_clipboard(
             if !matches!(ch.ready_state().await, Ok(RTCDataChannelState::Open)) {
                 continue;
             }
-            let payload = match out {
-                ClipboardOut::Text(text) => json!({"type": "clipboard", "text": text}).to_string(),
-                ClipboardOut::Error(message) => json!({"type": "clipboard_error", "message": message}).to_string(),
-            };
+            let payload = json!({"type": "clipboard", "text": out}).to_string();
             if let Err(e) = ch.send_text(&payload).await {
                 warn!("Could not send the clipboard to the client: {}", e);
             }
