@@ -246,7 +246,16 @@ fn restart_agent() {
 
 impl approval_channel::Answerer for HelperQuestions {
     fn info(&self) -> approval_channel::AgentInfo {
-        approval_channel::AgentInfo { web_url: WEB_URL.lock().unwrap().clone() }
+        approval_channel::AgentInfo { web_url: WEB_URL.lock().unwrap().clone(), chat: true }
+    }
+    fn chat_attach(&self, sink: Box<dyn Fn(approval_channel::ChatEntry) + Send + Sync>) -> u64 {
+        crate::chat::attach(sink)
+    }
+    fn chat_detach(&self, token: u64) {
+        crate::chat::detach(token)
+    }
+    fn chat_send(&self, send: approval_channel::ChatSend) {
+        crate::chat::send(send)
     }
     fn restart(&self) {
         restart_agent();

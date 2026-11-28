@@ -30,6 +30,21 @@ export const setLang = (next: Lang) => {
 };
 
 const vi: Record<string, string> = {
+  // ---- Chat of a computer's sessions (ChatPanel.tsx) ----
+  'Chat with %1': 'Trò chuyện với %1',
+  'Chat and files': 'Trò chuyện và file',
+  'Chat and files, %1 new': 'Trò chuyện và file, %1 tin mới',
+  'Chat and files (or drop files on the stream)': 'Trò chuyện và file (hoặc thả file vào màn hình)',
+  'Browse the files of the remote computer': 'Duyệt file trên máy được điều khiển',
+  'Write to the person at this computer and to everyone else watching it. Drop a file here to send it to the computer (Downloads/Lunaris).': 'Nhắn cho người đang ngồi tại máy này và những người khác đang xem máy. Thả file vào đây để gửi sang máy (Downloads/Lunaris).',
+  'You': 'Bạn',
+  'Someone': 'Ai đó',
+  '%1 (at the computer)': '%1 (tại máy)',
+  'Send': 'Gửi',
+  'Write a message': 'Nhập tin nhắn',
+  'Send files to the remote computer (Downloads/Lunaris)': 'Gửi file sang máy được điều khiển (Downloads/Lunaris)',
+  'This message is too long.': 'Tin nhắn quá dài.',
+  'Not connected: the message was not sent.': 'Chưa kết nối: tin nhắn chưa được gửi.',
   // ---- Finding a computer: search, type, grid or list ----
   'All': 'Tất cả',
   'Grid': 'Lưới',

@@ -762,10 +762,95 @@ pub enum SignalingMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
+    /// A line of the chat of a computer's sessions: the people watching it
+    /// and the person at it write to each other, and name the files they
+    /// sent (the files themselves go over a file-transfer connection,
+    /// agent/src/files.rs). A client or the agent sends `host_id`, `id`,
+    /// `text` and `file`; the server says who wrote it and when (`from`,
+    /// `from_host`, `sender`, `sent_at`: never taken from a client) and
+    /// passes it to the host's agent and to every connection with a session
+    /// there, the writer's own too. Peers from before this message drop it.
+    ChatMessage {
+        /// The computer whose chat this is.
+        host_id: String,
+        /// Made by the writer, to tell its own lines when they come back.
+        id: String,
+        #[serde(default)]
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<ChatFile>,
+        /// The writer's name: the user's, or what the agent calls the
+        /// person at the computer.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+        /// Written at the computer itself.
+        #[serde(default)]
+        from_host: bool,
+        /// The writer's connection (None from the computer).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sender: Option<String>,
+        /// Milliseconds since 1970, by the server's clock.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sent_at: Option<i64>,
+    },
     // Errors
     Error {
         message: String,
     },
+}
+
+/// A file named in a chat line (`SignalingMessage::ChatMessage`): it is on
+/// the computer at `path` (sent there, or offered from there), and whoever
+/// may open the computer's files fetches it over a file-transfer connection.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct ChatFile {
+    pub name: String,
+    pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+/// Longest chat text (bytes), file name and file path the server passes on.
+pub const CHAT_MAX_TEXT: usize = 4000;
+pub const CHAT_MAX_FILE_NAME: usize = 255;
+pub const CHAT_MAX_FILE_PATH: usize = 1024;
+/// Longest chat line id and writer name.
+pub const CHAT_MAX_ID: usize = 64;
+pub const CHAT_MAX_NAME: usize = 64;
+
+/// A chat line as it may be passed on: no control characters besides line
+/// breaks in the text (none at all in names and paths), nothing over its
+/// limit, and something to say. None: the line is dropped.
+pub fn chat_clean(id: &str, text: &str, file: Option<&ChatFile>) -> Option<(String, Option<ChatFile>)> {
+    let plain = |s: &str| !s.chars().any(char::is_control);
+    if id.is_empty() || id.len() > CHAT_MAX_ID || !plain(id) {
+        return None;
+    }
+    if text.len() > CHAT_MAX_TEXT {
+        return None;
+    }
+    let text: String = text.chars().filter(|c| *c == '\n' || !c.is_control()).collect();
+    let text = text.trim().to_string();
+    let file = match file {
+        Some(f) => {
+            let path_ok = f.path.as_deref().is_none_or(|p| !p.is_empty() && p.len() <= CHAT_MAX_FILE_PATH && plain(p));
+            if f.name.is_empty() || f.name.len() > CHAT_MAX_FILE_NAME || !plain(&f.name) || !path_ok {
+                return None;
+            }
+            Some(f.clone())
+        }
+        None => None,
+    };
+    (!text.is_empty() || file.is_some()).then_some((text, file))
+}
+
+/// A writer's name for a chat line: one line, at most `CHAT_MAX_NAME` bytes.
+pub fn chat_name(name: &str) -> String {
+    let mut out: String = name.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string();
+    while out.len() > CHAT_MAX_NAME {
+        out.pop();
+    }
+    out
 }
 
 /// An agent's version and how it was installed, so the server can show it

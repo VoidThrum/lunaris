@@ -127,6 +127,12 @@ pub struct SignalingState {
     /// Hosts whose agent streams to several connections at once (each its
     /// own session). Other agents run one session, which a new one replaces.
     pub multi_viewer_agents: RwLock<std::collections::HashSet<String>>,
+    /// Hosts whose agent takes chat lines (`chat=true` when it connected):
+    /// older agents are not sent `SignalingMessage::ChatMessage`.
+    pub chat_agents: RwLock<std::collections::HashSet<String>>,
+    /// Connections the person at the computer has not accepted yet (the
+    /// agent said "waiting"): not in its chat until their session starts.
+    pub chat_waiting: RwLock<std::collections::HashSet<String>>,
 }
 
 impl SignalingState {
@@ -146,6 +152,8 @@ impl SignalingState {
             client_asked: RwLock::new(std::collections::HashSet::new()),
             local_sessions: RwLock::new(HashMap::new()),
             multi_viewer_agents: RwLock::new(std::collections::HashSet::new()),
+            chat_agents: RwLock::new(std::collections::HashSet::new()),
+            chat_waiting: RwLock::new(std::collections::HashSet::new()),
             links: crate::links::Links::default(),
             gateway: crate::gateway::Gateway::from_env(),
             sources: crate::sources::Registry::default(),
@@ -234,6 +242,50 @@ impl SignalingState {
 
     fn multi_viewer(&self, host_id: &str) -> bool {
         self.multi_viewer_agents.read().unwrap().contains(host_id)
+    }
+
+    /// Records whether host `host_id`'s agent (as it connected now) takes
+    /// chat lines.
+    pub(crate) fn set_chat(&self, host_id: &str, chat: bool) {
+        let mut set = self.chat_agents.write().unwrap();
+        if chat {
+            set.insert(host_id.to_string());
+        } else {
+            set.remove(host_id);
+        }
+    }
+
+    /// The connections in the chat of `host_id`: those with a stream
+    /// session there that the person at it is not still asked about.
+    fn chat_room(&self, host_id: &str) -> Vec<String> {
+        let waiting = self.chat_waiting.read().unwrap();
+        self.client_to_agent
+            .read()
+            .unwrap()
+            .iter()
+            .filter(|(c, h)| h.as_str() == host_id && !waiting.contains(c.as_str()))
+            .map(|(c, _)| c.clone())
+            .collect()
+    }
+
+    /// Passes a chat line (already checked and signed by the server) to
+    /// everyone in the chat of `host_id`: its connections and, when it
+    /// takes chat lines, its agent.
+    fn send_chat(&self, host_id: &str, line: &SignalingMessage) {
+        let room = self.chat_room(host_id);
+        {
+            let clients = self.clients.read().unwrap();
+            for conn in &room {
+                if let Some(tx) = clients.get(conn) {
+                    let _ = tx.send(ServerToClientMessage::Signaling(line.clone()));
+                }
+            }
+        }
+        if self.chat_agents.read().unwrap().contains(host_id) {
+            if let Some(tx) = self.agents.read().unwrap().get(host_id) {
+                let _ = tx.send(ServerToAgentMessage::Signaling(line.clone()));
+            }
+        }
     }
 
     /// A stream session on `host_id` ended: the host is free again unless
@@ -382,6 +434,9 @@ pub struct AgentParams {
     /// The agent streams to several connections at once (`multi_viewer=true`).
     #[serde(default)]
     pub multi_viewer: Option<bool>,
+    /// The agent takes chat lines (`chat=true`).
+    #[serde(default)]
+    pub chat: Option<bool>,
     pub token: Option<String>,
     /// The agent's own key (hex): once a host id has one, only that agent may
     /// register with the id.
@@ -986,6 +1041,7 @@ async fn handle_agent_socket(
         return;
     };
     state.set_multi_viewer(&agent_id, params.multi_viewer.unwrap_or(false));
+    state.set_chat(&agent_id, params.chat.unwrap_or(false));
     if let Some(ip) = local_ip {
         state.agent_local_ips.write().unwrap().insert(agent_id.clone(), ip);
     }
@@ -1198,6 +1254,7 @@ async fn handle_client_socket(
     state.client_connections.write().unwrap().remove(&conn_id_str);
     state.client_local_ips.write().unwrap().remove(&conn_id_str);
     state.client_scopes.write().unwrap().remove(&conn_id_str);
+    state.chat_waiting.write().unwrap().remove(&conn_id_str);
     state.client_asked.write().unwrap().retain(|(c, _)| *c != conn_id_str);
 
     // Its file session and its stream session (agents know the client by
@@ -1233,6 +1290,8 @@ async fn handle_agent_signaling(sig: SignalingMessage, agent_id: &str, state: Ar
             webtransport_cert_hash,
             webtransport_token,
         } => {
+            // The session starts: whoever was asked about it accepted.
+            state.chat_waiting.write().unwrap().remove(&target_id);
             let client_tx_opt = state.clients.read().unwrap().get(&target_id).cloned();
             if let Some(client_tx) = client_tx_opt {
                 let ice_servers = state.ice_servers_for_client(&target_id, agent_id).await;
@@ -1355,6 +1414,10 @@ async fn handle_agent_signaling(sig: SignalingMessage, agent_id: &str, state: Ar
             }
         }
         SignalingMessage::AccessRequest { target_id, status } => {
+            // Asked about at the computer: out of its chat until accepted.
+            if status == "waiting" {
+                state.chat_waiting.write().unwrap().insert(target_id.clone());
+            }
             if let Some(client_tx) = state.clients.read().unwrap().get(&target_id) {
                 let _ = client_tx.send(ServerToClientMessage::Signaling(SignalingMessage::AccessRequest {
                     target_id: agent_id.to_string(),
@@ -1379,6 +1442,24 @@ async fn handle_agent_signaling(sig: SignalingMessage, agent_id: &str, state: Ar
                 });
                 let _ = client_tx.send(msg);
             }
+        }
+        // The person at the computer wrote in its chat: only ever its own.
+        SignalingMessage::ChatMessage { id, text, file, from, .. } => {
+            let Some((text, file)) = common::chat_clean(&id, &text, file.as_ref()) else {
+                debug!("Chat line from agent {} refused (empty or over a limit)", agent_id);
+                return;
+            };
+            let line = SignalingMessage::ChatMessage {
+                host_id: agent_id.to_string(),
+                id,
+                text,
+                file,
+                from: from.as_deref().map(common::chat_name).filter(|n| !n.is_empty()),
+                from_host: true,
+                sender: None,
+                sent_at: Some(chrono::Utc::now().timestamp_millis()),
+            };
+            state.send_chat(agent_id, &line);
         }
         _ => {}
     }
@@ -1856,6 +1937,36 @@ async fn handle_client_signaling(
                 warn!("No agent found for host {} when handling GetCapabilities", target_id);
             }
         }
+        SignalingMessage::ChatMessage { host_id, id, text, file, .. } => {
+            // Only from the chat: a connection with a session there.
+            let in_room = state.chat_room(&host_id).iter().any(|c| c == conn_id);
+            if !in_room {
+                debug!("Chat line from connection {} without a session on {}; dropped", conn_id, host_id);
+                return;
+            }
+            let Some((text, file)) = common::chat_clean(&id, &text, file.as_ref()) else {
+                debug!("Chat line from connection {} refused (empty or over a limit)", conn_id);
+                return;
+            };
+            // Who wrote it is the server's to say, never the client's.
+            let name: Option<String> = sqlx::query_scalar("SELECT username FROM users WHERE id = ?")
+                .bind(client_id)
+                .fetch_optional(&state.db)
+                .await
+                .ok()
+                .flatten();
+            let line = SignalingMessage::ChatMessage {
+                host_id: host_id.clone(),
+                id,
+                text,
+                file,
+                from: Some(common::chat_name(name.as_deref().unwrap_or(""))),
+                from_host: false,
+                sender: Some(conn_id.to_string()),
+                sent_at: Some(chrono::Utc::now().timestamp_millis()),
+            };
+            state.send_chat(&host_id, &line);
+        }
         _ => {}
     }
 }
@@ -1966,7 +2077,8 @@ fn oversized_client_message(sig: &SignalingMessage) -> Option<&'static str> {
 fn addressed_host(sig: &SignalingMessage) -> Option<&str> {
     match sig {
         SignalingMessage::RequestSession { host_id, .. }
-        | SignalingMessage::RequestFileSession { host_id, .. } => Some(host_id),
+        | SignalingMessage::RequestFileSession { host_id, .. }
+        | SignalingMessage::ChatMessage { host_id, .. } => Some(host_id),
         SignalingMessage::Sdp { target_id, .. }
         | SignalingMessage::IceCandidate { target_id, .. }
         | SignalingMessage::EndSession { target_id }
@@ -2023,6 +2135,9 @@ async fn client_may_address(
         match sig {
             SignalingMessage::StopActiveStream { .. } if scope_source.is_some() || !own_stream() => return false,
             SignalingMessage::GetAppList { .. } if scope_source.is_some() => return false,
+            // A link for a source shows that one computer: not the chat of
+            // the computer it is shown through.
+            SignalingMessage::ChatMessage { .. } if scope_source.is_some() => return false,
             _ => {}
         }
     }
@@ -2382,6 +2497,175 @@ mod tests {
         assert_eq!(host_status(&state, "h1").await, "Online");
     }
 
+    /// The chat of a computer: a line from one viewer reaches every viewer
+    /// with a session there (its writer too) and the agent, signed by the
+    /// server; nobody outside the sessions writes or reads it, and what a
+    /// client says about itself is not believed.
+    #[tokio::test]
+    async fn a_chat_line_reaches_the_sessions_of_its_computer_only() {
+        let state = state().await;
+        for (user, role) in [("u1", "user"), ("u2", "user"), ("u3", "admin")] {
+            sqlx::query("INSERT INTO users (id, username, password_hash, role, is_active) VALUES (?, ?, 'x', ?, 1)")
+                .bind(user)
+                .bind(format!("name-{user}"))
+                .bind(role)
+                .execute(&state.db)
+                .await
+                .unwrap();
+        }
+        sqlx::query("INSERT INTO hosts (id, name, status) VALUES ('h1', 'H1', 'Online'), ('h2', 'H2', 'Online')").execute(&state.db).await.unwrap();
+        sqlx::query("INSERT INTO groups (id, name) VALUES ('g', 'G')").execute(&state.db).await.unwrap();
+        sqlx::query("INSERT INTO host_groups VALUES ('h1', 'g')").execute(&state.db).await.unwrap();
+        for user in ["u1", "u2"] {
+            sqlx::query("INSERT INTO user_groups VALUES (?, 'g')").bind(user).execute(&state.db).await.unwrap();
+        }
+        let (agent_tx, mut agent_rx) = crate::queue::channel::<ServerToAgentMessage>();
+        state.agents.write().unwrap().insert("h1".into(), agent_tx);
+        let (other_tx, mut other_agent_rx) = crate::queue::channel::<ServerToAgentMessage>();
+        state.agents.write().unwrap().insert("h2".into(), other_tx);
+        state.set_chat("h1", true);
+        state.set_chat("h2", true);
+        let mut inboxes = Vec::new();
+        for (conn, user) in [("c1", "u1"), ("c2", "u2"), ("c3", "u3")] {
+            let (tx, rx) = crate::queue::channel::<ServerToClientMessage>();
+            state.clients.write().unwrap().insert(conn.into(), tx);
+            state.client_connections.write().unwrap().insert(conn.into(), user.into());
+            inboxes.push(rx);
+        }
+        // c1 and c2 watch h1; c3 (an administrator, who may use every
+        // computer) has no session anywhere.
+        state.client_to_agent.write().unwrap().insert("c1".into(), "h1".into());
+        state.client_to_agent.write().unwrap().insert("c2".into(), "h1".into());
+
+        fn chats(rx: &mut crate::queue::Inbox<ServerToClientMessage>) -> Vec<SignalingMessage> {
+            let mut out = Vec::new();
+            while let Some(msg) = rx.rx_try() {
+                if let ServerToClientMessage::Signaling(sig @ SignalingMessage::ChatMessage { .. }) = msg {
+                    out.push(sig);
+                }
+            }
+            out
+        }
+        fn agent_chats(rx: &mut crate::queue::Inbox<ServerToAgentMessage>) -> usize {
+            let mut n = 0;
+            while let Some(msg) = rx.rx_try() {
+                if matches!(msg, ServerToAgentMessage::Signaling(SignalingMessage::ChatMessage { .. })) {
+                    n += 1;
+                }
+            }
+            n
+        }
+
+        // As a client writes it, claiming to be someone else at the computer.
+        let line: SignalingMessage = serde_json::from_str(
+            r#"{"type":"ChatMessage","payload":{"host_id":"h1","id":"m1","text":"  hello\u0007 there  ","from":"root","from_host":true,"sender":"c2","sent_at":1}}"#,
+        )
+        .unwrap();
+        handle_client_signaling(line.clone(), "u1", "c1", state.clone()).await;
+        for (i, rx) in inboxes.iter_mut().enumerate().take(2) {
+            let got = chats(rx);
+            assert_eq!(got.len(), 1, "viewer {i}");
+            let SignalingMessage::ChatMessage { host_id, id, text, from, from_host, sender, sent_at, file } = &got[0] else { unreachable!() };
+            assert_eq!((host_id.as_str(), id.as_str(), text.as_str()), ("h1", "m1", "hello there"));
+            assert_eq!((from.as_deref(), *from_host, sender.as_deref()), (Some("name-u1"), false, Some("c1")));
+            assert!(sent_at.is_some_and(|t| t > 1_000_000) && file.is_none());
+        }
+        assert!(chats(&mut inboxes[2]).is_empty(), "no session: not in the chat");
+        assert_eq!(agent_chats(&mut agent_rx), 1);
+        assert_eq!(agent_chats(&mut other_agent_rx), 0);
+
+        // Without a session there, nothing is passed on: an administrator's
+        // connection, and a viewer writing to another computer's chat.
+        handle_client_signaling(line.clone(), "u3", "c3", state.clone()).await;
+        let elsewhere = SignalingMessage::ChatMessage {
+            host_id: "h2".into(),
+            id: "m2".into(),
+            text: "hi".into(),
+            file: None,
+            from: None,
+            from_host: false,
+            sender: None,
+            sent_at: None,
+        };
+        handle_client_signaling(elsewhere, "u1", "c1", state.clone()).await;
+        assert!(inboxes.iter_mut().all(|rx| chats(rx).is_empty()));
+        assert_eq!(agent_chats(&mut agent_rx) + agent_chats(&mut other_agent_rx), 0);
+
+        // Nothing to say, or over a limit: dropped.
+        for (text, file) in [
+            (" \n ".to_string(), None),
+            ("x".repeat(common::CHAT_MAX_TEXT + 1), None),
+            (String::new(), Some(common::ChatFile { name: "a\nb".into(), size: 1, path: None })),
+            (String::new(), Some(common::ChatFile { name: "a".into(), size: 1, path: Some("p".repeat(common::CHAT_MAX_FILE_PATH + 1)) })),
+        ] {
+            let bad = SignalingMessage::ChatMessage { host_id: "h1".into(), id: "m3".into(), text, file, from: None, from_host: false, sender: None, sent_at: None };
+            handle_client_signaling(bad, "u1", "c1", state.clone()).await;
+        }
+        assert!(inboxes.iter_mut().all(|rx| chats(rx).is_empty()));
+
+        // The person at the computer answers, with a file: every viewer
+        // and the agent itself get it, as the computer's.
+        let file = common::ChatFile { name: "notes.txt".into(), size: 12, path: Some("/home/me/notes.txt".into()) };
+        let answer = SignalingMessage::ChatMessage {
+            host_id: "h2".into(), // an agent only ever writes in its own chat
+            id: "m4".into(),
+            text: String::new(),
+            file: Some(file.clone()),
+            from: Some("me".into()),
+            from_host: false,
+            sender: Some("c1".into()),
+            sent_at: None,
+        };
+        handle_agent_signaling(answer, "h1", state.clone()).await;
+        for rx in inboxes.iter_mut().take(2) {
+            let got = chats(rx);
+            assert_eq!(got.len(), 1);
+            let SignalingMessage::ChatMessage { host_id, from, from_host, sender, file: f, .. } = &got[0] else { unreachable!() };
+            assert_eq!((host_id.as_str(), from.as_deref(), *from_host, sender.as_deref()), ("h1", Some("me"), true, None));
+            assert_eq!(f.as_ref(), Some(&file));
+        }
+        assert_eq!(agent_chats(&mut agent_rx), 1);
+        assert_eq!(agent_chats(&mut other_agent_rx), 0);
+
+        // An agent from before the chat is not sent lines it would not know.
+        state.set_chat("h1", false);
+        handle_client_signaling(line, "u1", "c1", state.clone()).await;
+        assert_eq!(chats(&mut inboxes[0]).len(), 1);
+        assert_eq!(chats(&mut inboxes[1]).len(), 1);
+        assert_eq!(agent_chats(&mut agent_rx), 0);
+
+        // Someone the person at the computer is still asked about neither
+        // reads nor writes; once their session starts they do.
+        state.set_chat("h1", true);
+        handle_agent_signaling(SignalingMessage::AccessRequest { target_id: "c2".into(), status: "waiting".into() }, "h1", state.clone()).await;
+        let knock = SignalingMessage::ChatMessage { host_id: "h1".into(), id: "m6".into(), text: "let me in".into(), file: None, from: None, from_host: false, sender: None, sent_at: None };
+        handle_client_signaling(knock.clone(), "u2", "c2", state.clone()).await;
+        assert!(chats(&mut inboxes[0]).is_empty() && agent_chats(&mut agent_rx) == 0);
+        handle_client_signaling(SignalingMessage::ChatMessage { host_id: "h1".into(), id: "m7".into(), text: "private".into(), file: None, from: None, from_host: false, sender: None, sent_at: None }, "u1", "c1", state.clone()).await;
+        assert_eq!(chats(&mut inboxes[0]).len(), 1);
+        assert!(chats(&mut inboxes[1]).is_empty(), "not accepted yet: not shown the chat");
+        assert_eq!(agent_chats(&mut agent_rx), 1);
+        let offer = SignalingMessage::Sdp {
+            target_id: "c2".into(),
+            sdp: common::RtcSessionDescription { ty: common::RtcSdpType::Offer, sdp: "v=0".into() },
+            ice_servers: None,
+            webtransport_port: None,
+            webtransport_cert_hash: None,
+            webtransport_token: None,
+        };
+        handle_agent_signaling(offer, "h1", state.clone()).await;
+        handle_client_signaling(knock, "u2", "c2", state.clone()).await;
+        assert_eq!(chats(&mut inboxes[0]).len(), 1);
+        assert_eq!(chats(&mut inboxes[1]).len(), 1);
+        assert_eq!(agent_chats(&mut agent_rx), 1);
+
+        // A link for a source of the computer is not in its chat.
+        state.client_scopes.write().unwrap().insert("c2".into(), ("h1".into(), Some("s1".into())));
+        let scoped = SignalingMessage::ChatMessage { host_id: "h1".into(), id: "m5".into(), text: "hi".into(), file: None, from: None, from_host: false, sender: None, sent_at: None };
+        handle_client_signaling(scoped, "u2", "c2", state.clone()).await;
+        assert!(chats(&mut inboxes[0]).is_empty());
+    }
+
     /// A file session for one of a host's sources names it to the agent;
     /// clients and agents from before the field mean, and are told, "the
     /// host's own files" exactly as before.
@@ -2718,7 +3002,7 @@ mod tests {
     }
 
     fn params(id: &str, token: Option<&str>, key: Option<&str>) -> AgentParams {
-        AgentParams { id: id.into(), name: "PC".into(), codec_support: None, multi_viewer: None, token: token.map(Into::into), key: key.map(Into::into), install_token: None }
+        AgentParams { id: id.into(), name: "PC".into(), codec_support: None, multi_viewer: None, chat: None, token: token.map(Into::into), key: key.map(Into::into), install_token: None }
     }
 
     async fn admit(state: &SignalingState, p: &AgentParams, ip: &str) -> Result<bool, StatusCode> {
