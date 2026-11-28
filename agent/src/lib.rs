@@ -37,6 +37,7 @@ mod single;
 mod status;
 mod stream_priority;
 mod video;
+pub mod web;
 mod window_drag;
 #[cfg(target_os = "windows")]
 pub mod win_service;
@@ -204,6 +205,22 @@ struct Args {
 
 #[derive(clap::Subcommand, Debug)]
 enum Command {
+    /// Add a device (a browser): shows the code to type there, then asks
+    /// whether to let it in
+    Pair,
+    /// The devices that may connect
+    Devices,
+    /// Remove a device; what it has open ends at once
+    Revoke {
+        /// Its id, as `devices` shows it
+        id: String,
+    },
+    /// Set the password asked for at sign-in (read from stdin), or make one
+    Password {
+        /// Make a strong one and show it
+        #[arg(long)]
+        random: bool,
+    },
     /// Show the server, whether the agent runs and is connected, the
     /// addresses for direct connections and the settings (the access
     /// password only with --show-password)
@@ -372,6 +389,10 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
 
     match &args.command {
         Some(Command::Status { show_password }) => return cli::status(&config_path, *show_password).await,
+        Some(Command::Pair) => return cli::pair(&config_path),
+        Some(Command::Devices) => return cli::devices(&config_path),
+        Some(Command::Revoke { id }) => return cli::revoke(&config_path, id),
+        Some(Command::Password { random }) => return cli::password(&config_path, *random),
         Some(Command::Set { key, value }) => return cli::set(&config_path, *key, value),
         None => {}
     }
@@ -453,31 +474,12 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
         }
     }
 
-    if args.direct || args.direct_port.is_some() {
-        config.direct_enabled = true;
-        if let Some(port) = args.direct_port {
-            config.direct_port = port;
-        }
-        if crate::pairing::ensure_direct_password(&mut config) {
-            if let Err(e) = crate::pairing::save_config(&config, &config_path) {
-                warn!("Could not save the direct-access password to {}: {}", config_path, e);
-            }
-        }
+    if let Some(port) = args.direct_port {
+        config.direct_port = port;
     }
-    if config.direct_enabled {
-        println!("Direct connections — connect a client to one of:");
-        for addr in direct::local_addresses().await {
-            println!("    {}:{}", addr, config.direct_port);
-        }
-        // Printed, not logged, and only to a terminal: when stdout is a file
-        // or a pipe (the Windows service's log, the journal) it would be
-        // stored. `lunaris-mini status --show-password` shows it later.
-        use std::io::IsTerminal;
-        if std::io::stdout().is_terminal() {
-            println!("Access password: {}", config.direct_password);
-        } else {
-            println!("Access password: not shown here (output is not a terminal); see `lunaris-mini status --show-password`");
-        }
+    println!("Lunaris Mini: open one of these in a browser (`lunaris-mini pair` adds one):");
+    for addr in direct::local_addresses().await {
+        println!("    https://{}:{}", addr, config.direct_port);
     }
 
     // A daemon: the person here answers through the approval helper, if
@@ -764,11 +766,28 @@ pub async fn run_agent(
     // local parts start again, and end with this agent.
     let links = direct::Links::default();
     let _links_end = CloseLinksOnDrop(links.clone());
+    // Kept while the local parts start again: nobody signed in is thrown
+    // out, and a device that was revoked stays revoked. (Not the user's own
+    // folder in unit tests.)
+    let dir = (!cfg!(test)).then(config_dir);
+    let site = match web::open(dir.as_deref()) {
+        Ok(site) => Some(site),
+        Err(e) => {
+            // Never with an empty list instead: see web/access.rs.
+            report_error(format!("The web page is not served: {e}"));
+            None
+        }
+    };
+    if let (Some(site), Some(dir)) = (&site, &dir) {
+        tasks.0.push(tokio::spawn(web::control::serve(dir.join(web::control::SOCKET), site.web.clone())));
+    }
     // Changes from the server saved from now on.
     let mut settings_changes = crate::settings::changes();
 
     if config.server_url.trim().is_empty() {
-        info!("No Lunaris server configured: direct connections only.");
+        info!("Served on this computer's own port only.");
+    } else if !SERVER_CONNECTION {
+        warn!("The config names a server; Lunaris Mini connects to none (it is reached by its own web page)");
     } else {
         if crate::pairing::ensure_agent_key(&mut config) {
             let key = config.agent_key.clone();
@@ -799,11 +818,11 @@ pub async fn run_agent(
         // `lunaris-mini set`, the service is restarted); a change from the
         // server (settings.rs) starts these local parts again.
         apply_wayland_capture(&config);
-        let local = start_local_services(&mut config, &name, &hub, &inbound_tx, &links);
+        let local = start_local_services(&config, site.as_ref(), &hub, &inbound_tx);
         // `inbound_tx` stays alive here, so the session logic runs until
         // this future is dropped (GUI stop) even when nothing is connected.
         let restart = tokio::select! {
-            _ = run_session_logic(config.clone(), agent_tx.clone(), &mut inbound_rx) => false,
+            _ = run_session_logic(for_browsers(config.clone()), agent_tx.clone(), &mut inbound_rx) => false,
             _ = settings_changes.changed() => true,
         };
         local.stop().await;
@@ -829,7 +848,7 @@ pub async fn run_agent(
             Err(e) => warn!("The changed settings could not be read again ({}); going on with the ones before", e),
         }
         config_tx.send_replace(config.clone());
-        info!("Settings changed: direct connections, RustDesk compatibility and sessions start again with them");
+        info!("Settings changed: the web page and sessions start again with them");
     }
     drop(inbound_tx);
     drop(tasks);
@@ -852,8 +871,7 @@ fn with_saved_settings(running: AgentConfig, saved: AgentConfig) -> AgentConfig 
     }
 }
 
-/// The agent's local listeners (direct connections, RustDesk
-/// compatibility), started again when the settings change. Dropped (the
+/// The agent's local listener (the web page), started again when the settings change. Dropped (the
 /// GUI drops `run_agent` to stop the agent), they are aborted: they must
 /// not go on with the old settings and keep their ports.
 struct LocalServices(Vec<tokio::task::JoinHandle<()>>);
@@ -897,46 +915,36 @@ fn config_dir() -> std::path::PathBuf {
     }
 }
 
+/// Lunaris Mini is reached by its own web page only: nothing it could be
+/// controlled through but that listener is started. (The code of the
+/// server connection goes once its replacement is complete.)
+const SERVER_CONNECTION: bool = false;
+
+/// Logged, and shown by `status`.
+fn report_error(msg: String) {
+    error!("{}", msg);
+    if let Ok(mut last) = LAST_ERROR.lock() {
+        *last = Some(msg);
+    }
+}
+
 fn start_local_services(
-    config: &mut AgentConfig,
-    name: &str,
+    config: &AgentConfig,
+    site: Option<&web::Site>,
     hub: &Arc<hub::Hub>,
     inbound_tx: &mpsc::UnboundedSender<SignalingMessage>,
-    links: &direct::Links,
 ) -> LocalServices {
-    let mut tasks = Vec::new();
-    if config.direct_enabled {
-        if crate::pairing::ensure_direct_password(config) {
-            if let Err(e) = crate::pairing::save_config(config, crate::pairing::config_path()) {
-                warn!("Could not save the new direct-access password: {}", e);
+    let Some(site) = site else { return LocalServices(Vec::new()) };
+    let (port, web, tls, hub, inbound_tx) = (config.direct_port, site.web.clone(), site.tls.clone(), hub.clone(), inbound_tx.clone());
+    LocalServices(vec![tokio::spawn(async move {
+        match web::bind(port).await {
+            Ok(listener) => {
+                info!("Web page: https://<address of this computer>:{port}");
+                web::listener::serve(listener, tls, web, hub, inbound_tx).await
             }
+            Err(e) => report_error(format!("The web page is not served: cannot listen on port {port}: {e}")),
         }
-        let port = config.direct_port;
-        let direct_config = direct::DirectConfig {
-            port,
-            password: config.direct_password.clone(),
-            approve_mode: approval::ApproveMode::parse(&config.approve_mode),
-            name: name.to_string(),
-            links: links.clone(),
-            allow_legacy_plain: config.allow_legacy_plain_direct,
-            // Next to the config: servers pin the certificate. Not in unit
-            // tests, whose config path is the real user's.
-            tls_dir: (!cfg!(test)).then(config_dir),
-        };
-        let hub = hub.clone();
-        let inbound_tx = inbound_tx.clone();
-        tasks.push(tokio::spawn(async move {
-            if let Err(e) = direct::run_listener(direct_config, hub, inbound_tx).await {
-                let msg = format!("Direct connections unavailable: cannot listen on port {}: {}", port, e);
-                error!("{}", msg);
-                if let Ok(mut last) = LAST_ERROR.lock() {
-                    *last = Some(msg);
-                }
-            }
-        }));
-    }
-
-    LocalServices(tasks)
+    })])
 }
 
 /// Hands the config's `wayland_capture` to lunaris-media, which reads it
@@ -1820,6 +1828,12 @@ async fn close_stream(sessions: &mut std::collections::HashMap<String, Arc<Bridg
 /// exception: what is known of it is the agent's (connector/media.rs), so
 /// its session is alone; it replaces the others, and another session
 /// replaces it.
+/// What sessions from a browser run with: no file transfer, whatever the
+/// config says.
+fn for_browsers(config: AgentConfig) -> AgentConfig {
+    AgentConfig { allow_file_transfer: false, ..config }
+}
+
 async fn run_session_logic(
     config: AgentConfig,
     agent_tx: mpsc::UnboundedSender<AgentMessage>,
@@ -2522,27 +2536,25 @@ mod local_services_tests {
     async fn the_listeners_start_again_with_new_settings() {
         let hub = hub::Hub::new("AGENT".into());
         let (inbound_tx, _inbound_rx) = mpsc::unbounded_channel::<SignalingMessage>();
-        let links = direct::Links::default();
+        let site = web::open(None).unwrap();
         let mut config = crate::pairing::new_config();
-        config.direct_enabled = true;
         config.direct_port = free_port();
         let first = config.direct_port;
-        let services = start_local_services(&mut config, "Test", &hub, &inbound_tx, &links);
+        let services = start_local_services(&config, Some(&site), &hub, &inbound_tx);
         until(first, true).await;
         services.stop().await;
         assert!(!listening(first).await, "stopped means the port is free");
         // The same port again (a change that kept it), then another one.
-        let services = start_local_services(&mut config, "Test", &hub, &inbound_tx, &links);
+        let services = start_local_services(&config, Some(&site), &hub, &inbound_tx);
         until(first, true).await;
         services.stop().await;
         config.direct_port = free_port();
-        let services = start_local_services(&mut config, "Test", &hub, &inbound_tx, &links);
+        let services = start_local_services(&config, Some(&site), &hub, &inbound_tx);
         until(config.direct_port, true).await;
         assert!(!listening(first).await);
         services.stop().await;
-        // Direct access off: nothing listens.
-        config.direct_enabled = false;
-        let services = start_local_services(&mut config, "Test", &hub, &inbound_tx, &links);
+        // No list of devices that can be trusted: nothing listens.
+        let services = start_local_services(&config, None, &hub, &inbound_tx);
         assert!(services.0.is_empty());
     }
 
@@ -2553,20 +2565,46 @@ mod local_services_tests {
     async fn dropped_listeners_free_their_ports() {
         let hub = hub::Hub::new("AGENT".into());
         let (inbound_tx, _inbound_rx) = mpsc::unbounded_channel::<SignalingMessage>();
-        let links = direct::Links::default();
+        let site = web::open(None).unwrap();
         let mut config = crate::pairing::new_config();
-        config.direct_enabled = true;
-        config.direct_password = "a-password".into();
         config.direct_port = free_port();
         let direct_port = config.direct_port;
-        let services = start_local_services(&mut config, "Test", &hub, &inbound_tx, &links);
+        let services = start_local_services(&config, Some(&site), &hub, &inbound_tx);
         until(direct_port, true).await;
         drop(services);
         until(direct_port, false).await;
         // Taken again by the next start.
-        let services = start_local_services(&mut config, "Test", &hub, &inbound_tx, &links);
+        let services = start_local_services(&config, Some(&site), &hub, &inbound_tx);
         until(direct_port, true).await;
         services.stop().await;
+    }
+
+    /// The old way in (`/ws/client` with the password, also over plain
+    /// `ws://`) is gone from the port.
+    #[tokio::test]
+    async fn the_port_speaks_tls_only_whatever_the_config_allows() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let hub = hub::Hub::new("AGENT".into());
+        let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel::<SignalingMessage>();
+        let site = web::open(None).unwrap();
+        let mut config = crate::pairing::new_config();
+        config.direct_port = free_port();
+        config.direct_enabled = true;
+        config.allow_legacy_plain_direct = true;
+        let port = config.direct_port;
+        let _services = start_local_services(&config, Some(&site), &hub, &inbound_tx);
+        until(port, true).await;
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let request = format!(
+            "GET /ws/client?password={} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+            config.direct_password
+        );
+        s.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = Vec::new();
+        let _ = s.read_to_end(&mut answer).await;
+        assert!(!String::from_utf8_lossy(&answer).contains("HTTP/1.1"));
+        assert!(inbound_rx.try_recv().is_err());
+        assert!(!for_browsers(config).allow_file_transfer);
     }
 
     #[test]

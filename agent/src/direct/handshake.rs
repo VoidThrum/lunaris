@@ -499,7 +499,7 @@ impl ServerCertVerifier for AcceptAnyCert {
     }
 }
 
-fn client_tls_config() -> Result<Arc<rustls::ClientConfig>, rustls::Error> {
+pub(crate) fn client_tls_config() -> Result<Arc<rustls::ClientConfig>, rustls::Error> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()?

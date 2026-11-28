@@ -72,6 +72,11 @@ dirs = "7"
 # Clipboard sharing (X11, Wayland data-control, Windows, macOS).
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 libc = "0.2"
+# web/: the page this computer serves, over our own TLS listener.
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+hyper = { version = "1", features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "service"] }
+argon2 = { version = "0.5", features = ["std"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Virtual game controllers (uinput), same crate as lunaris-media.

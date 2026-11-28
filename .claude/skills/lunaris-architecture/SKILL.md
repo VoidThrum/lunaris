@@ -28,6 +28,19 @@ approval-helper <--approval-channel (local)--> agent
 | `approval-helper` | `src/helper.rs` | Optional tray; channel in `approval-channel` |
 | `updater` | `src/lib.rs` | Release address, versions, signature check; used by agent and server |
 
+## The way in (Lunaris Mini)
+
+`run_agent` starts one listener: `agent/src/web/` on port 6868, HTTPS only. `direct::run_listener` and `run_server_connection` are compiled but never started (`SERVER_CONNECTION`); they go when the browser session replaces them.
+
+| File | Holds |
+|---|---|
+| `net.rs` | which addresses, `Host` and `Origin` are served |
+| `access.rs` | devices, password, pairing, nonces, sessions; `web_access.json` |
+| `listener.rs` | TLS, routes, WebSocket, `Controller` (one device at a time), `admitted` (what a browser may send) |
+| `control.rs` | socket for `lunaris-mini pair`, `devices`, `revoke`, `password` (Unix only so far) |
+
+Rules: signature before password (strangers never reach Argon2 and lock nobody out); count a try before checking it; one refusal (`Denied`) for everything; an unreadable access file means no listener. A new guard needs a test that fails when the guard is removed: remove it once and look.
+
 ## Constraints that cross files
 
 - Old agents and old servers must keep working: messages only grow (lunaris-recipes).

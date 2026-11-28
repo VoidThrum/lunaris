@@ -1657,7 +1657,10 @@ pub async fn setup_bridge_session(
     // The token in the WebTransport URL path proves a connection comes from
     // this session's client (it travels in the signaling offer). Without a
     // random source there is no endpoint: input stays on the data channels.
+    // A browser's session has none either: input goes over its data
+    // channels, inside the DTLS its signed-in page negotiated.
     let token = match new_webtransport_token() {
+        Ok(_) if client_id.starts_with(crate::web::CONN_PREFIX) => None,
         Ok(token) => Some(token),
         Err(e) => {
             error!("WebTransport disabled for this session: {}", e);

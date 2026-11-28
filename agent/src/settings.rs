@@ -349,14 +349,14 @@ mod tests {
         for request in [
             SettingsRequest::ShowPassword,
             SettingsRequest::NewPassword { password: None },
-            SettingsRequest::Change { change: AgentSettingsChange { allow_clipboard: Some(false), ..Default::default() } },
+            SettingsRequest::Change { change: AgentSettingsChange { allow_clipboard: Some(true), ..Default::default() } },
         ] {
             let (settings, password, code) = unpack(reply("r".into(), &request, None, &Channel::server(), &path));
             assert!(settings.is_none() && password.is_none());
             assert_eq!(code.as_deref(), Some(common::SETTINGS_NOT_ALLOWED));
         }
         let after = crate::pairing::load_config(&path).unwrap();
-        assert!(after.allow_clipboard && after.direct_password == "old-password");
+        assert!(!after.allow_clipboard && after.direct_password == "old-password");
         let _ = std::fs::remove_dir_all(dir);
     }
 

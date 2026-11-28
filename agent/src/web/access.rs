@@ -1,0 +1,906 @@
+//! Paired devices, the password, pairing, sign-in and sessions.
+//!
+//! Sign-in takes both: a signature by a paired device's key over a nonce of
+//! this computer, then the password. In that order, so that a stranger can
+//! neither make this computer run Argon2 nor lock a paired device out:
+//! failures without a valid signature count for the address only, and a
+//! valid signature is looked at whatever the address did.
+
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
+use ring::rand::{SecureRandom, SystemRandom};
+use serde::{Deserialize, Serialize};
+use tracing::{info, warn};
+
+pub const MIN_PASSWORD_CHARS: usize = 12;
+const MAX_PASSWORD_BYTES: usize = 256;
+const PAIRING_OPEN: Duration = Duration::from_secs(120);
+/// How long the person here has to accept a device that gave the code.
+const PAIRING_ANSWER: Duration = Duration::from_secs(60);
+const PAIRING_TRIES: u32 = 5;
+const NONCE_SECS: u64 = 60;
+pub const SESSION_IDLE: Duration = Duration::from_secs(30 * 60);
+pub const SESSION_MAX: Duration = Duration::from_secs(12 * 3600);
+const MAX_DEVICES: usize = 32;
+const MAX_SESSIONS_PER_DEVICE: usize = 4;
+/// Failures allowed per address (no valid signature, or pairing).
+const ADDRESS_TRIES: u32 = 5;
+const ADDRESS_LOCK: Duration = Duration::from_secs(60);
+const MAX_ADDRESSES: usize = 4096;
+/// Wrong passwords with a valid signature, per device.
+const DEVICE_TRIES: u32 = 5;
+const DEVICE_LOCK: Duration = Duration::from_secs(5 * 60);
+/// No 0/O, 1/I/L: the code is read from one screen and typed at another.
+const CODE_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ*";
+
+/// The one refusal there is: it never says what was wrong.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub struct Denied;
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub id: String,
+    pub name: String,
+    /// Uncompressed P-256 point, hex.
+    pub public_key: String,
+    /// The certificate this computer had when the device was paired.
+    pub cert: String,
+    pub added: u64,
+    #[serde(default)]
+    pub last_used: u64,
+}
+
+#[derive(Serialize, Deserialize, Default)]
+struct Stored {
+    #[serde(default)]
+    password_hash: Option<String>,
+    #[serde(default)]
+    devices: Vec<Device>,
+}
+
+/// A device that gave the right code and password and waits for the person here.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Pending {
+    pub name: String,
+    pub address: String,
+    /// Six digits shown on both screens.
+    pub check: String,
+}
+
+struct Waiting {
+    request: String,
+    device: Device,
+    pending: Pending,
+    until: Instant,
+}
+
+enum Pairing {
+    Closed,
+    Open { code: String, tries: u32, until: Instant },
+    Waiting(Waiting),
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PairStatus {
+    Waiting,
+    Accepted { device: String, cert: String },
+    Refused,
+}
+
+struct Session {
+    device: String,
+    started: Instant,
+    used: Instant,
+}
+
+struct State {
+    stored: Stored,
+    pairing: Pairing,
+    /// The last pairing request and what became of it, for its browser.
+    answered: Option<(String, PairStatus)>,
+    /// Token hash -> session.
+    sessions: HashMap<[u8; 32], Session>,
+    /// Nonces of valid signatures, until they expire.
+    used_nonces: HashMap<String, u64>,
+    addresses: HashMap<IpAddr, (u32, Instant)>,
+    device_failures: HashMap<String, (u32, Instant)>,
+}
+
+pub struct Login<'a> {
+    pub device: &'a str,
+    pub nonce: &'a str,
+    /// P1363 (r || s), hex: what WebCrypto makes.
+    pub signature: &'a str,
+    pub password: &'a str,
+}
+
+pub struct Access {
+    file: Option<PathBuf>,
+    /// SHA-256 of this computer's certificate, hex.
+    pub cert: String,
+    nonce_key: ring::hmac::Key,
+    state: Mutex<State>,
+    /// Argon2 runs at once (each takes memory).
+    hashing: tokio::sync::Semaphore,
+    /// Raised when sessions were ended: open connections look again.
+    ended: tokio::sync::watch::Sender<u64>,
+}
+
+fn random<const N: usize>() -> [u8; N] {
+    let mut out = [0u8; N];
+    SystemRandom::new().fill(&mut out).expect("the system's random source");
+    out
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if !text.bytes().all(|b| b.is_ascii_hexdigit()) || text.len() % 2 != 0 {
+        return None;
+    }
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok()).collect()
+}
+
+fn sha256(data: &[u8]) -> [u8; 32] {
+    ring::digest::digest(&ring::digest::SHA256, data).as_ref().try_into().expect("32 bytes")
+}
+
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+pub fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn argon() -> argon2::Argon2<'static> {
+    // OWASP's Argon2id parameters; small in tests.
+    let (memory, rounds) = if cfg!(test) { (64, 1) } else { (19 * 1024, 2) };
+    argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, argon2::Params::new(memory, rounds, 1, None).expect("valid parameters"))
+}
+
+fn hash_password(password: &str) -> String {
+    let salt = SaltString::encode_b64(&random::<16>()).expect("a salt");
+    argon().hash_password(password.as_bytes(), &salt).expect("argon2").to_string()
+}
+
+fn verify_password(hash: &str, password: &str) -> bool {
+    PasswordHash::new(hash).is_ok_and(|h| argon().verify_password(password.as_bytes(), &h).is_ok())
+}
+
+/// What a device signs to sign in.
+pub fn login_message(origin: &str, cert: &str, device: &str, nonce: &str) -> String {
+    format!("lunaris-mini login v1\n{origin}\n{cert}\n{device}\n{nonce}")
+}
+
+fn check_number(public_key: &str, cert: &str, code: &str) -> String {
+    let d = sha256(format!("lunaris-mini pair v1\n{public_key}\n{cert}\n{code}").as_bytes());
+    format!("{:06}", u32::from_be_bytes([d[0], d[1], d[2], d[3]]) % 1_000_000)
+}
+
+/// A code as typed: case, spaces and dashes do not matter.
+fn plain_code(code: &str) -> String {
+    code.chars().filter(|c| !c.is_whitespace() && *c != '-').map(|c| c.to_ascii_uppercase()).collect()
+}
+
+fn clean_name(name: &str) -> String {
+    let name: String = name.chars().filter(|c| c.is_alphanumeric() || " ._-()/".contains(*c)).take(48).collect();
+    let name = name.trim().to_string();
+    if name.is_empty() { "Browser".into() } else { name }
+}
+
+impl Access {
+    /// `file`: where devices and the password hash are kept (None: nowhere,
+    /// in tests). A file that cannot be read is an error: starting empty
+    /// would let the next person pair as if nobody ever had.
+    pub fn open(file: Option<PathBuf>, cert: String) -> Result<Self, String> {
+        let stored = match file.as_deref().map(std::fs::read_to_string) {
+            None => Stored::default(),
+            Some(Ok(text)) => serde_json::from_str(&text).map_err(|e| format!("the list of paired devices cannot be read: {e}"))?,
+            Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => Stored::default(),
+            Some(Err(e)) => return Err(format!("the list of paired devices cannot be read: {e}")),
+        };
+        Ok(Self {
+            file,
+            cert,
+            nonce_key: ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &random::<32>()),
+            state: Mutex::new(State {
+                stored,
+                pairing: Pairing::Closed,
+                answered: None,
+                sessions: HashMap::new(),
+                used_nonces: HashMap::new(),
+                addresses: HashMap::new(),
+                device_failures: HashMap::new(),
+            }),
+            hashing: tokio::sync::Semaphore::new(2),
+            ended: tokio::sync::watch::channel(0).0,
+        })
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn save(&self, stored: &Stored) -> Result<(), String> {
+        let Some(file) = &self.file else { return Ok(()) };
+        let text = serde_json::to_string_pretty(stored).map_err(|e| e.to_string())?;
+        crate::pairing::write_private(file, text.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))
+    }
+
+    /// Told when sessions may have ended.
+    pub fn ended(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.ended.subscribe()
+    }
+
+    fn end_sessions(&self, state: &mut State, which: impl Fn(&Session) -> bool) {
+        state.sessions.retain(|_, s| !which(s));
+        self.ended.send_modify(|n| *n += 1);
+    }
+
+    // ---- The person at this computer ----
+
+    pub fn has_password(&self) -> bool {
+        self.lock().stored.password_hash.is_some()
+    }
+
+    /// Sets the password and ends every session.
+    pub fn set_password(&self, password: &str) -> Result<(), String> {
+        if password.chars().count() < MIN_PASSWORD_CHARS || password.len() > MAX_PASSWORD_BYTES {
+            return Err(format!("the password needs at least {MIN_PASSWORD_CHARS} characters (and at most {MAX_PASSWORD_BYTES} bytes)"));
+        }
+        let hash = hash_password(password);
+        let mut state = self.lock();
+        let old = state.stored.password_hash.replace(hash);
+        if let Err(e) = self.save(&state.stored) {
+            state.stored.password_hash = old;
+            return Err(e);
+        }
+        state.pairing = Pairing::Closed;
+        self.end_sessions(&mut state, |_| true);
+        info!("Web: the password was changed; every session ended");
+        Ok(())
+    }
+
+    /// Opens pairing for two minutes; the code to type in the browser.
+    pub fn open_pairing(&self, now: Instant) -> Result<String, String> {
+        let mut state = self.lock();
+        if state.stored.password_hash.is_none() {
+            return Err("set a password first".into());
+        }
+        if state.stored.devices.len() >= MAX_DEVICES {
+            return Err("too many paired devices: revoke one first".into());
+        }
+        // 31 symbols: the 32nd of the table is only there to reject it.
+        let mut code = String::new();
+        while code.len() < 8 {
+            let symbol = CODE_ALPHABET[(random::<1>()[0] & 31) as usize];
+            if symbol != b'*' {
+                code.push(symbol as char);
+            }
+        }
+        state.pairing = Pairing::Open { code: code.clone(), tries: 0, until: now + PAIRING_OPEN };
+        state.answered = None;
+        info!("Web: pairing opened for {} s", PAIRING_OPEN.as_secs());
+        Ok(format!("{}-{}", &code[..4], &code[4..]))
+    }
+
+    pub fn close_pairing(&self) {
+        self.lock().pairing = Pairing::Closed;
+    }
+
+    pub fn pending(&self, now: Instant) -> Option<Pending> {
+        match &self.lock().pairing {
+            Pairing::Waiting(w) if now < w.until => Some(w.pending.clone()),
+            _ => None,
+        }
+    }
+
+    /// The person's answer to the device with this check number (so that an
+    /// answer cannot land on another one that came in between).
+    pub fn answer(&self, check: &str, accept: bool, now: Instant) -> Result<(), String> {
+        let mut state = self.lock();
+        let waiting = match std::mem::replace(&mut state.pairing, Pairing::Closed) {
+            Pairing::Waiting(w) if now < w.until && w.pending.check == check => w,
+            other => {
+                state.pairing = other;
+                return Err("no such device is waiting".into());
+            }
+        };
+        if !accept {
+            info!("Web: device {:?} from {} refused here", waiting.pending.name, waiting.pending.address);
+            state.answered = Some((waiting.request, PairStatus::Refused));
+            return Ok(());
+        }
+        let device = waiting.device;
+        state.stored.devices.push(device.clone());
+        if let Err(e) = self.save(&state.stored) {
+            state.stored.devices.pop();
+            state.answered = Some((waiting.request, PairStatus::Refused));
+            return Err(e);
+        }
+        info!("Web: device {:?} ({}) paired", device.name, device.id);
+        state.answered = Some((waiting.request, PairStatus::Accepted { device: device.id, cert: self.cert.clone() }));
+        Ok(())
+    }
+
+    pub fn devices(&self) -> Vec<Device> {
+        self.lock().stored.devices.clone()
+    }
+
+    /// Removes a device and ends its sessions.
+    pub fn revoke(&self, id: &str) -> Result<(), String> {
+        let mut state = self.lock();
+        let Some(at) = state.stored.devices.iter().position(|d| d.id == id) else {
+            return Err("no such device".into());
+        };
+        let device = state.stored.devices.remove(at);
+        // Ended also when the file cannot be written.
+        self.end_sessions(&mut state, |s| s.device == id);
+        info!("Web: device {:?} ({}) revoked", device.name, device.id);
+        self.save(&state.stored)
+    }
+
+    // ---- The network ----
+
+    fn address_locked(state: &State, ip: IpAddr, now: Instant) -> bool {
+        state.addresses.get(&ip).is_some_and(|(n, at)| *n >= ADDRESS_TRIES && now.duration_since(*at) < ADDRESS_LOCK)
+    }
+
+    fn address_failed(state: &mut State, ip: IpAddr, now: Instant) {
+        if state.addresses.len() >= MAX_ADDRESSES && !state.addresses.contains_key(&ip) {
+            state.addresses.retain(|_, (_, at)| now.duration_since(*at) < ADDRESS_LOCK);
+            if state.addresses.len() >= MAX_ADDRESSES {
+                return;
+            }
+        }
+        let entry = state.addresses.entry(ip).or_insert((0, now));
+        if now.duration_since(entry.1) >= ADDRESS_LOCK {
+            entry.0 = 0;
+        }
+        *entry = (entry.0 + 1, now);
+    }
+
+    /// Whether the page should offer pairing now.
+    pub fn pairing_open(&self, now: Instant) -> bool {
+        matches!(&self.lock().pairing, Pairing::Open { until, .. } if now < *until)
+    }
+
+    /// A browser gives the code and the password: (request id, check number).
+    pub async fn pair(&self, code: &str, password: &str, name: &str, public_key: &str, ip: IpAddr, now: Instant) -> Result<(String, String), Denied> {
+        let point = unhex(public_key).filter(|k| k.len() == 65 && k[0] == 4).ok_or(Denied)?;
+        let code = plain_code(code);
+        let (hash, stamp) = {
+            let mut state = self.lock();
+            if Self::address_locked(&state, ip, now) || password.len() > MAX_PASSWORD_BYTES {
+                return Err(Denied);
+            }
+            let Pairing::Open { code: right, tries, until } = &mut state.pairing else { return Err(Denied) };
+            if now >= *until {
+                state.pairing = Pairing::Closed;
+                return Err(Denied);
+            }
+            if *tries >= PAIRING_TRIES {
+                return Err(Denied);
+            }
+            // Counted before anything else: tries sent at once count too.
+            *tries += 1;
+            let (right, until, over) = (right.clone(), *until, *tries >= PAIRING_TRIES);
+            let ok = same(right.as_bytes(), code.as_bytes());
+            if !ok {
+                Self::address_failed(&mut state, ip, now);
+                warn!("Web: wrong pairing code from {ip}");
+            }
+            if !ok {
+                if over {
+                    state.pairing = Pairing::Closed;
+                    warn!("Web: pairing closed after {PAIRING_TRIES} tries");
+                }
+                return Err(Denied);
+            }
+            (state.stored.password_hash.clone().ok_or(Denied)?, (right, until))
+        };
+        if !self.password_ok(hash, password).await {
+            let mut state = self.lock();
+            Self::address_failed(&mut state, ip, now);
+            if matches!(&state.pairing, Pairing::Open { code, tries, .. } if *code == stamp.0 && *tries >= PAIRING_TRIES) {
+                state.pairing = Pairing::Closed;
+            }
+            drop(state);
+            warn!("Web: pairing from {ip} refused");
+            return Err(Denied);
+        }
+        let public_key = hex(&point);
+        let mut state = self.lock();
+        // Still the same pairing: not closed, replaced or taken meanwhile.
+        let (right, until) = stamp;
+        let still = match &state.pairing {
+            Pairing::Open { code, until: u, .. } => *code == right && *u == until,
+            _ => false,
+        };
+        if !still || state.stored.devices.iter().any(|d| d.public_key == public_key) {
+            return Err(Denied);
+        }
+        let check = check_number(&public_key, &self.cert, &right);
+        let request = hex(&random::<16>());
+        let device = Device {
+            id: hex(&random::<16>()),
+            name: clean_name(name),
+            public_key,
+            cert: self.cert.clone(),
+            added: unix_now(),
+            last_used: 0,
+        };
+        let pending = Pending { name: device.name.clone(), address: ip.to_canonical().to_string(), check: check.clone() };
+        info!("Web: device {:?} from {} waits to be accepted here", pending.name, pending.address);
+        state.pairing = Pairing::Waiting(Waiting { request: request.clone(), device, pending, until: now + PAIRING_ANSWER });
+        Ok((request, check))
+    }
+
+    pub fn pair_status(&self, request: &str, now: Instant) -> PairStatus {
+        let state = self.lock();
+        match &state.pairing {
+            Pairing::Waiting(w) if now < w.until && same(w.request.as_bytes(), request.as_bytes()) => return PairStatus::Waiting,
+            _ => {}
+        }
+        match &state.answered {
+            Some((r, status)) if same(r.as_bytes(), request.as_bytes()) => status.clone(),
+            _ => PairStatus::Refused,
+        }
+    }
+
+    async fn password_ok(&self, hash: String, password: &str) -> bool {
+        let Ok(_permit) = self.hashing.acquire().await else { return false };
+        let password = password.to_string();
+        tokio::task::spawn_blocking(move || verify_password(&hash, &password)).await.unwrap_or(false)
+    }
+
+    /// A nonce to sign. Nothing is kept for it (strangers may ask for as
+    /// many as they like): it says itself when it was made and that it is
+    /// this computer's.
+    pub fn nonce(&self, unix: u64) -> String {
+        let mut body = unix.to_be_bytes().to_vec();
+        body.extend(random::<16>());
+        let mac = ring::hmac::sign(&self.nonce_key, &body);
+        body.extend(&mac.as_ref()[..16]);
+        hex(&body)
+    }
+
+    fn nonce_fresh(&self, nonce: &str, unix: u64) -> bool {
+        let Some(body) = unhex(nonce).filter(|b| b.len() == 40) else { return false };
+        let mac = ring::hmac::sign(&self.nonce_key, &body[..24]);
+        let made = u64::from_be_bytes(body[..8].try_into().expect("8 bytes"));
+        same(&mac.as_ref()[..16], &body[24..]) && made <= unix && unix - made < NONCE_SECS
+    }
+
+    fn signed(&self, state: &State, login: &Login<'_>, origin: &str, unix: u64) -> bool {
+        let Some(device) = state.stored.devices.iter().find(|d| d.id == login.device) else { return false };
+        // Paired under another certificate: to be paired again.
+        if device.cert != self.cert || !self.nonce_fresh(login.nonce, unix) {
+            return false;
+        }
+        let (Some(key), Some(signature)) = (unhex(&device.public_key), unhex(login.signature)) else { return false };
+        let message = login_message(origin, &self.cert, login.device, login.nonce);
+        ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_FIXED, key)
+            .verify(message.as_bytes(), &signature)
+            .is_ok()
+    }
+
+    /// Signs a device in: the session's token.
+    pub async fn login(&self, login: Login<'_>, origin: &str, ip: IpAddr, unix: u64, now: Instant) -> Result<String, Denied> {
+        let hash = {
+            let mut state = self.lock();
+            if !self.signed(&state, &login, origin, unix) {
+                if !Self::address_locked(&state, ip, now) {
+                    warn!("Web: sign-in without a paired device's key from {ip}");
+                }
+                Self::address_failed(&mut state, ip, now);
+                return Err(Denied);
+            }
+            state.used_nonces.retain(|_, made| unix.saturating_sub(*made) < NONCE_SECS * 2);
+            // (One text for one nonce: hex in either case is the same nonce.)
+            if state.used_nonces.insert(login.nonce.to_ascii_lowercase(), unix).is_some() {
+                return Err(Denied);
+            }
+            let failures = state.device_failures.entry(login.device.to_string()).or_insert((0, now));
+            if now.duration_since(failures.1) >= DEVICE_LOCK {
+                failures.0 = 0;
+            }
+            if failures.0 >= DEVICE_TRIES || login.password.len() > MAX_PASSWORD_BYTES {
+                return Err(Denied);
+            }
+            // Counted in advance: tries sent at once count too.
+            *failures = (failures.0 + 1, now);
+            state.stored.password_hash.clone().ok_or(Denied)?
+        };
+        if !self.password_ok(hash.clone(), login.password).await {
+            warn!("Web: wrong password from device {} at {ip}", login.device);
+            return Err(Denied);
+        }
+        let mut state = self.lock();
+        // Revoked, or the password changed, while it was checked.
+        if state.stored.password_hash.as_deref() != Some(&hash) {
+            return Err(Denied);
+        }
+        let Some(device) = state.stored.devices.iter_mut().find(|d| d.id == login.device) else { return Err(Denied) };
+        device.last_used = unix;
+        info!("Web: device {:?} ({}) signed in from {}", device.name, device.id, ip.to_canonical());
+        if let Err(e) = self.save(&state.stored) {
+            warn!("Web: the list of devices could not be saved: {e}");
+        }
+        state.device_failures.remove(login.device);
+        state.sessions.retain(|_, s| alive(s, now));
+        while state.sessions.values().filter(|s| s.device == login.device).count() >= MAX_SESSIONS_PER_DEVICE {
+            let oldest = state.sessions.iter().filter(|(_, s)| s.device == login.device).min_by_key(|(_, s)| s.used).map(|(k, _)| *k);
+            let Some(oldest) = oldest else { break };
+            state.sessions.remove(&oldest);
+            self.ended.send_modify(|n| *n += 1);
+        }
+        let token = hex(&random::<32>());
+        state.sessions.insert(sha256(token.as_bytes()), Session { device: login.device.to_string(), started: now, used: now });
+        Ok(token)
+    }
+
+    /// The device a session token stands for, or None; using it keeps it.
+    pub fn session(&self, token: &str, now: Instant) -> Option<Device> {
+        self.look_up(token, now, true)
+    }
+
+    /// As `session`, without counting as use: an open page alone must not
+    /// keep its session from going idle.
+    pub fn peek(&self, token: &str, now: Instant) -> Option<Device> {
+        self.look_up(token, now, false)
+    }
+
+    fn look_up(&self, token: &str, now: Instant, used: bool) -> Option<Device> {
+        let mut state = self.lock();
+        let key = sha256(token.as_bytes());
+        let session = state.sessions.get_mut(&key)?;
+        if !alive(session, now) {
+            state.sessions.remove(&key);
+            return None;
+        }
+        if used {
+            session.used = now;
+        }
+        let id = session.device.clone();
+        state.stored.devices.iter().find(|d| d.id == id).cloned()
+    }
+
+    pub fn logout(&self, token: &str) {
+        let key = sha256(token.as_bytes());
+        self.lock().sessions.remove(&key);
+        self.ended.send_modify(|n| *n += 1);
+    }
+}
+
+fn alive(s: &Session, now: Instant) -> bool {
+    now.duration_since(s.used) < SESSION_IDLE && now.duration_since(s.started) < SESSION_MAX
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
+
+    pub const PW: &str = "a-long-password";
+    pub const ORIGIN: &str = "https://192.168.1.5:6868";
+
+    pub struct Browser {
+        key: EcdsaKeyPair,
+        pub id: String,
+    }
+
+    impl Browser {
+        pub fn new() -> Self {
+            let rng = SystemRandom::new();
+            let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+            Self { key: EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, doc.as_ref(), &rng).unwrap(), id: String::new() }
+        }
+        pub fn public(&self) -> String {
+            hex(self.key.public_key().as_ref())
+        }
+        pub fn sign(&self, origin: &str, cert: &str, nonce: &str) -> String {
+            let message = login_message(origin, cert, &self.id, nonce);
+            hex(self.key.sign(&SystemRandom::new(), message.as_bytes()).unwrap().as_ref())
+        }
+        pub async fn login(&self, a: &Access, password: &str, now: Instant) -> Result<String, Denied> {
+            let nonce = a.nonce(unix_now());
+            let signature = self.sign(ORIGIN, &a.cert, &nonce);
+            a.login(Login { device: &self.id, nonce: &nonce, signature: &signature, password }, ORIGIN, ip(), unix_now(), now).await
+        }
+    }
+
+    pub fn ip() -> IpAddr {
+        "192.168.1.20".parse().unwrap()
+    }
+
+    pub fn access() -> Access {
+        let a = Access::open(None, "ab".repeat(32)).unwrap();
+        a.set_password(PW).unwrap();
+        a
+    }
+
+    pub async fn paired(a: &Access) -> Browser {
+        let now = Instant::now();
+        let code = a.open_pairing(now).unwrap();
+        let mut b = Browser::new();
+        let (request, check) = a.pair(&code, PW, "Chrome", &b.public(), ip(), now).await.unwrap();
+        assert_eq!(a.pair_status(&request, now), PairStatus::Waiting);
+        a.answer(&check, true, now).unwrap();
+        let PairStatus::Accepted { device, .. } = a.pair_status(&request, now) else { panic!() };
+        b.id = device;
+        b
+    }
+
+    #[tokio::test]
+    async fn a_paired_device_with_the_password_gets_in() {
+        let a = access();
+        let b = paired(&a).await;
+        let now = Instant::now();
+        let token = b.login(&a, PW, now).await.unwrap();
+        assert_eq!(a.session(&token, now).unwrap().id, b.id);
+        assert!(a.session("x", now).is_none());
+        a.logout(&token);
+        assert!(a.session(&token, now).is_none());
+    }
+
+    #[tokio::test]
+    async fn the_password_alone_or_the_device_alone_is_not_enough() {
+        let a = access();
+        let b = paired(&a).await;
+        let now = Instant::now();
+        assert_eq!(b.login(&a, "not-the-password", now).await, Err(Denied));
+        // The right password, the right device id, another key.
+        let mut thief = Browser::new();
+        thief.id = b.id.clone();
+        assert_eq!(thief.login(&a, PW, now).await, Err(Denied));
+        let unknown = Browser { id: "00".repeat(16), ..Browser::new() };
+        assert_eq!(unknown.login(&a, PW, now).await, Err(Denied));
+        assert!(b.login(&a, PW, now).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn nothing_pairs_unless_it_was_opened_here() {
+        let a = access();
+        let b = Browser::new();
+        let now = Instant::now();
+        assert_eq!(a.pair("AAAA-AAAA", PW, "x", &b.public(), ip(), now).await, Err(Denied));
+        let code = a.open_pairing(now).unwrap();
+        assert_eq!(code.len(), 9);
+        // Too late.
+        assert_eq!(a.pair(&code, PW, "x", &b.public(), ip(), now + PAIRING_OPEN).await, Err(Denied));
+        assert!(!a.pairing_open(now));
+        // Right code, wrong password; a key that is none.
+        let code = a.open_pairing(now).unwrap();
+        assert_eq!(a.pair(&code, "wrong-password", "x", &b.public(), ip(), now).await, Err(Denied));
+        for bad in ["", "04", "zz", &"05".repeat(65), &format!("{}é", "04".repeat(64))] {
+            assert_eq!(a.pair(&code, PW, "x", bad, ip(), now).await, Err(Denied));
+        }
+        assert!(a.devices().is_empty());
+        // Typed in lower case without the dash: the same code.
+        assert!(a.pair(&code.to_lowercase().replace('-', " "), PW, "x", &b.public(), ip(), now).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn pairing_needs_a_password_to_be_set() {
+        let a = Access::open(None, "c".into()).unwrap();
+        assert!(a.open_pairing(Instant::now()).is_err());
+        assert!(a.set_password("elevenchars").is_err());
+        assert!(a.set_password(&"x".repeat(257)).is_err());
+    }
+
+    #[tokio::test]
+    async fn five_wrong_codes_close_pairing_whatever_the_address() {
+        let a = access();
+        let now = Instant::now();
+        let code = a.open_pairing(now).unwrap();
+        for i in 0..5u8 {
+            let from = IpAddr::from([192, 168, 2, i]);
+            assert!(a.pair("2222-2222", PW, "x", &Browser::new().public(), from, now).await.is_err());
+        }
+        assert!(!a.pairing_open(now));
+        assert!(a.pair(&code, PW, "x", &Browser::new().public(), ip(), now).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_code_pairs_one_device() {
+        let a = access();
+        let now = Instant::now();
+        let code = a.open_pairing(now).unwrap();
+        let (one, two) = (Browser::new(), Browser::new());
+        let (p1, p2) = (one.public(), two.public());
+        let (r1, r2) = tokio::join!(a.pair(&code, PW, "1", &p1, ip(), now), a.pair(&code, PW, "2", &p2, ip(), now));
+        assert_eq!(r1.is_ok() as u8 + r2.is_ok() as u8, 1);
+        let check = a.pending(now).unwrap().check;
+        a.answer(&check, true, now).unwrap();
+        assert_eq!(a.devices().len(), 1);
+        assert!(a.pair(&code, PW, "3", &Browser::new().public(), ip(), now).await.is_err());
+        assert!(a.answer(&check, true, now).is_err());
+    }
+
+    #[tokio::test]
+    async fn the_person_here_decides_and_in_time() {
+        let a = access();
+        let now = Instant::now();
+        let b = Browser::new();
+        let code = a.open_pairing(now).unwrap();
+        let (request, check) = a.pair(&code, PW, "x", &b.public(), ip(), now).await.unwrap();
+        assert!(a.answer("not it", true, now).is_err());
+        assert!(a.answer(&check, true, now + PAIRING_ANSWER).is_err());
+        assert_eq!(a.pair_status(&request, now + PAIRING_ANSWER), PairStatus::Refused);
+        assert_eq!(a.pair_status("other", now), PairStatus::Refused);
+        a.answer(&check, false, now).unwrap();
+        assert_eq!(a.pair_status(&request, now), PairStatus::Refused);
+        assert!(a.devices().is_empty());
+        // Pairing opened anew takes the place of one that waits.
+        let code = a.open_pairing(now).unwrap();
+        let (_, check) = a.pair(&code, PW, "x", &b.public(), ip(), now).await.unwrap();
+        a.open_pairing(now).unwrap();
+        assert!(a.answer(&check, true, now).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_nonce_is_ours_fresh_and_used_once() {
+        let a = access();
+        let b = paired(&a).await;
+        let now = Instant::now();
+        let unix = unix_now();
+        let nonce = a.nonce(unix);
+        let sign = |n: &str| b.sign(ORIGIN, &a.cert, n);
+        let try_it = |n: String, at: u64| {
+            let signature = sign(&n);
+            let (a, id) = (&a, b.id.clone());
+            async move { a.login(Login { device: &id, nonce: &n, signature: &signature, password: PW }, ORIGIN, ip(), at, now).await }
+        };
+        assert!(try_it(nonce.clone(), unix + NONCE_SECS).await.is_err(), "expired");
+        assert!(try_it(nonce.clone(), unix - 1).await.is_err(), "from the future");
+        assert!(try_it("00".repeat(40), unix).await.is_err(), "made up");
+        let forged = format!("{}{}", hex(&unix.to_be_bytes()), "00".repeat(32));
+        assert!(try_it(forged, unix).await.is_err(), "fresh, but not made here");
+        let (x, y) = tokio::join!(try_it(nonce.clone(), unix), try_it(nonce.clone(), unix));
+        assert_eq!(x.is_ok() as u8 + y.is_ok() as u8, 1, "one of two at once");
+        assert!(try_it(nonce.to_uppercase(), unix).await.is_err(), "the same in other letters");
+    }
+
+    #[tokio::test]
+    async fn a_signature_is_for_this_origin_and_certificate() {
+        let a = access();
+        let b = paired(&a).await;
+        let now = Instant::now();
+        for (origin, cert) in [("https://evil.example", a.cert.clone()), (ORIGIN, "cd".repeat(32))] {
+            let nonce = a.nonce(unix_now());
+            let signature = b.sign(origin, &cert, &nonce);
+            assert!(a.login(Login { device: &b.id, nonce: &nonce, signature: &signature, password: PW }, ORIGIN, ip(), unix_now(), now).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn strangers_do_not_lock_a_paired_device_out() {
+        let a = access();
+        let b = paired(&a).await;
+        let now = Instant::now();
+        for _ in 0..100 {
+            let mut thief = Browser::new();
+            thief.id = b.id.clone();
+            assert!(thief.login(&a, "guess-a-password", now).await.is_err());
+        }
+        // Even from the same address.
+        assert!(b.login(&a, PW, now).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn wrong_passwords_sent_at_once_all_count() {
+        let a = access();
+        let b = paired(&a).await;
+        let now = Instant::now();
+        let tries = (0..20).map(|_| b.login(&a, "wrong-password", now));
+        assert!(futures_util::future::join_all(tries).await.iter().all(|r| r.is_err()));
+        assert_eq!(a.lock().device_failures[&b.id].0, DEVICE_TRIES);
+        assert!(b.login(&a, PW, now).await.is_err(), "locked");
+        assert!(b.login(&a, PW, now + DEVICE_LOCK).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn sessions_end_by_themselves_by_revoking_and_by_a_new_password() {
+        let a = access();
+        let b = paired(&a).await;
+        let now = Instant::now();
+        let token = b.login(&a, PW, now).await.unwrap();
+        assert!(a.session(&token, now + SESSION_IDLE).is_none(), "idle");
+        let token = b.login(&a, PW, now).await.unwrap();
+        let mut at = now;
+        while at + SESSION_IDLE / 2 < now + SESSION_MAX {
+            at += SESSION_IDLE / 2;
+            assert!(a.session(&token, at).is_some(), "used");
+        }
+        assert!(a.session(&token, now + SESSION_MAX).is_none(), "12 hours");
+
+        let mut ended = a.ended();
+        ended.borrow_and_update();
+        let token = b.login(&a, PW, now).await.unwrap();
+        a.set_password("another-long-one").unwrap();
+        assert!(ended.has_changed().unwrap() && a.session(&token, now).is_none());
+        assert!(b.login(&a, PW, now).await.is_err());
+        let token = b.login(&a, "another-long-one", now).await.unwrap();
+        ended.borrow_and_update();
+        a.revoke(&b.id).unwrap();
+        assert!(ended.has_changed().unwrap() && a.session(&token, now).is_none());
+        assert!(b.login(&a, "another-long-one", now).await.is_err());
+        assert!(a.revoke(&b.id).is_err());
+    }
+
+    #[tokio::test]
+    async fn what_is_kept_survives_a_start_and_a_broken_file_does_not_reset_it() {
+        let dir = std::env::temp_dir().join(format!("lunaris-mini-access-{}", hex(&random::<8>())));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("access.json");
+        let cert = "ab".repeat(32);
+        let a = Access::open(Some(file.clone()), cert.clone()).unwrap();
+        a.set_password(PW).unwrap();
+        let b = paired(&a).await;
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(!text.contains(PW) && text.contains("$argon2id$"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let again = Access::open(Some(file.clone()), cert).unwrap();
+        assert!(b.login(&again, PW, Instant::now()).await.is_ok());
+        // Another certificate: paired again, not let in.
+        let other = Access::open(Some(file.clone()), "cd".repeat(32)).unwrap();
+        assert!(b.login(&other, PW, Instant::now()).await.is_err());
+        std::fs::write(&file, "{").unwrap();
+        assert!(Access::open(Some(file.clone()), String::new()).is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn looking_at_a_session_does_not_keep_it() {
+        let a = access();
+        let b = paired(&a).await;
+        let now = Instant::now();
+        let token = b.login(&a, PW, now).await.unwrap();
+        assert!(a.peek(&token, now + SESSION_IDLE / 2).is_some());
+        assert!(a.peek(&token, now + SESSION_IDLE).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_code_cannot_be_used_after_pairing_was_closed_here_or_tried_too_often() {
+        let a = access();
+        let now = Instant::now();
+        let code = a.open_pairing(now).unwrap();
+        a.close_pairing();
+        assert!(a.pair(&code, PW, "x", &Browser::new().public(), ip(), now).await.is_err());
+        // The right code with wrong passwords: five, from any address.
+        let code = a.open_pairing(now).unwrap();
+        for i in 0..5u8 {
+            assert!(a.pair(&code, "wrong-password", "x", &Browser::new().public(), IpAddr::from([10, 0, 0, i]), now).await.is_err());
+        }
+        assert!(!a.pairing_open(now));
+        assert!(a.pair(&code, PW, "x", &Browser::new().public(), ip(), now).await.is_err());
+    }
+
+    #[test]
+    fn hex_has_one_reading() {
+        assert_eq!(unhex("0fA0"), Some(vec![15, 160]));
+        for bad in ["+f", "f", "0x", "é", " f"] {
+            assert_eq!(unhex(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn names_are_harmless() {
+        assert_eq!(clean_name("Chrome\u{202e}<b>\n (Máy)"), "Chromeb (Máy)");
+        assert_eq!(clean_name("\n\u{0}"), "Browser");
+    }
+}

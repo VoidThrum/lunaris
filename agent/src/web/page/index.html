@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lunaris Mini</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+  <h1>Lunaris Mini</h1>
+  <section id="none" hidden><p>Mở Lunaris Mini trên máy này để thêm thiết bị.</p></section>
+  <form id="pair" hidden>
+    <label>Mã hiện trên máy <input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="16" required></label>
+    <label>Mật khẩu <input id="pairPassword" type="password" autocomplete="current-password" maxlength="256" required></label>
+    <button>Thêm thiết bị này</button>
+  </form>
+  <section id="check" hidden><p>So số này với số trên máy kia, rồi bấm Cho phép ở đó:</p><p class="number" id="number"></p></section>
+  <form id="login" hidden>
+    <label>Mật khẩu <input id="password" type="password" autocomplete="current-password" maxlength="256" required></label>
+    <button>Kết nối</button>
+  </form>
+  <section id="in" hidden><p>Đã vào <strong id="computer"></strong>.</p><p id="displays"></p><button id="out" type="button">Thoát</button></section>
+  <p id="message" role="alert"></p>
+</main>
+<script src="/app.js" type="module"></script>
+</body>
+</html>

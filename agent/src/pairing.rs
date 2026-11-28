@@ -38,8 +38,8 @@ pub struct AgentConfig {
     pub direct_port: u16,
     #[serde(default)]
     pub direct_password: String,
-    /// Clipboard sharing with clients (both ways).
-    #[serde(default = "default_true")]
+    /// Clipboard sharing with clients (both ways). Off until asked for.
+    #[serde(default)]
     pub allow_clipboard: bool,
     /// Files sent by clients are saved in Downloads/Lunaris.
     #[serde(default = "default_true")]

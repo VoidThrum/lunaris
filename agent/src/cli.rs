@@ -9,6 +9,7 @@ use common::{AgentSettingsChange, SecretString};
 
 use crate::pairing::AgentConfig;
 use crate::status::Seen;
+use crate::web::control::Request;
 
 type Res<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
@@ -149,6 +150,9 @@ fn apply(config: &mut AgentConfig, key: SettingKey, value: &str, stdin: impl FnO
 
 /// `lunaris-mini set KEY VALUE`.
 pub fn set(config_path: &str, key: SettingKey, value: &str) -> Res<()> {
+    if key == SettingKey::Password {
+        return Err("the password is set with `lunaris-mini password`".into());
+    }
     let mut config = load_or_new(config_path)?;
     apply(&mut config, key, value, read_stdin_line)?;
     if let Some(dir) = std::path::Path::new(config_path).parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -159,6 +163,86 @@ pub fn set(config_path: &str, key: SettingKey, value: &str) -> Res<()> {
     if matches!(crate::status::read(config_path), Seen::Running(_)) {
         println!("The agent running with it uses the change once it starts again: {}", restart_hint(config_path));
     }
+    Ok(())
+}
+
+/// Where the running agent with this config listens for the person here.
+fn control_path(config_path: &str) -> std::path::PathBuf {
+    let dir = std::path::Path::new(config_path).parent().filter(|d| !d.as_os_str().is_empty());
+    dir.unwrap_or(std::path::Path::new(".")).join(crate::web::control::SOCKET)
+}
+
+fn ask(config_path: &str, request: Request) -> Res<serde_json::Value> {
+    crate::web::control::ask(&control_path(config_path), &request).map_err(Into::into)
+}
+
+/// Text that came from another computer, for a terminal.
+fn plain(value: &serde_json::Value) -> String {
+    value.as_str().unwrap_or_default().chars().filter(|c| !c.is_control()).collect()
+}
+
+/// `lunaris-mini password`.
+pub fn password(config_path: &str, random: bool) -> Res<()> {
+    let password = if random { crate::pairing::generate_direct_password() } else { read_stdin_line("the new password")? };
+    ask(config_path, Request::Password { password: password.clone() })?;
+    if random {
+        println!("Password: {password}");
+    }
+    println!("Saved. Every device has to sign in again.");
+    Ok(())
+}
+
+/// `lunaris-mini devices`.
+pub fn devices(config_path: &str) -> Res<()> {
+    let answer = ask(config_path, Request::Devices)?;
+    let devices = answer["devices"].as_array().cloned().unwrap_or_default();
+    if devices.is_empty() {
+        println!("No devices. `lunaris-mini pair` adds one.");
+    }
+    for d in devices {
+        println!("{}  {}", plain(&d["id"]), plain(&d["name"]));
+    }
+    Ok(())
+}
+
+/// `lunaris-mini revoke ID`.
+pub fn revoke(config_path: &str, id: &str) -> Res<()> {
+    ask(config_path, Request::Revoke { id: id.into() })?;
+    println!("Removed; what it had open has ended.");
+    Ok(())
+}
+
+/// `lunaris-mini pair`: only with a person at the terminal.
+pub fn pair(config_path: &str) -> Res<()> {
+    if !std::io::stdin().is_terminal() {
+        return Err("a person has to accept the device: run this in a terminal".into());
+    }
+    if ask(config_path, Request::Status)?["password"] != true {
+        password(config_path, true)?;
+        println!("Write it down: it is not shown again.\n");
+    }
+    let opened = ask(config_path, Request::Pair)?;
+    println!("Code (two minutes): {}", plain(&opened["code"]));
+    println!("In the browser, open https://<address of this computer>:<port> and type it.");
+    println!("The browser warns about the certificate. Before going on there, its SHA-256 should be:\n    {}", plain(&opened["cert"]));
+    let waiting = loop {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let now = ask(config_path, Request::Pending)?;
+        if !now["pending"].is_null() {
+            break now["pending"].clone();
+        }
+        if now["open"] != true {
+            return Err("no device gave the code in time, or it was tried too often".into());
+        }
+    };
+    println!("\n{} from {} wants in.", plain(&waiting["name"]), plain(&waiting["address"]));
+    println!("The browser must show the same number:  {}", plain(&waiting["check"]));
+    println!("Let it in? Type yes:");
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    let accept = line.trim().eq_ignore_ascii_case("yes");
+    ask(config_path, Request::Answer { check: plain(&waiting["check"]), accept })?;
+    println!("{}", if accept { "Added." } else { "Refused." });
     Ok(())
 }
 
@@ -233,28 +317,11 @@ pub async fn status(config_path: &str, show_password: bool) -> Res<()> {
         Seen::Stale(s) => println!("Agent:           not running (pid {} has stopped)", s.pid),
         Seen::NotRunning => println!("Agent:           not running"),
     }
-    if config.direct_enabled {
-        let legacy = if config.allow_legacy_plain_direct {
-            "older apps over plain ws:// allowed: `set legacy-direct off`"
-        } else {
-            "encrypted only"
-        };
-        println!("Direct access:   on, port {} ({legacy})", config.direct_port);
-        for addr in crate::direct::local_addresses().await {
-            println!("                 {}:{}", addr, config.direct_port);
-        }
-    } else {
-        println!("Direct access:   off");
+    println!("Web page:        port {} (HTTPS, paired devices only)", config.direct_port);
+    for addr in crate::direct::local_addresses().await {
+        println!("                 https://{}:{}", addr, config.direct_port);
     }
-    if show_password {
-        if config.direct_password.is_empty() {
-            println!("Access password: none yet (made when direct access is turned on)");
-        } else {
-            println!("Access password: {}", config.direct_password);
-        }
-    } else {
-        println!("Access password: {} (--show-password shows it)", if config.direct_password.is_empty() { "none yet" } else { "set" });
-    }
+    let _ = show_password; // Only its hash is kept: there is nothing to show.
     let view = crate::settings::view(&config, &crate::settings::Channel::server());
     println!("Accepting:       {} (sessions through the server: {})", view.approve_mode, view.server_sessions);
     println!("Clipboard:       {}", yes(config.allow_clipboard));

@@ -1,0 +1,870 @@
+//! The HTTPS listener: static page, pairing, sign-in and, for a signed-in
+//! device only, the WebSocket that carries the session's signaling.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Extension, Path, Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use common::{ClientMessage, ServerToClientMessage, SignalingMessage};
+use futures_util::{SinkExt, StreamExt};
+use serde::Deserialize;
+use serde_json::json;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tracing::{debug, info, warn};
+
+use super::access::{unix_now, Access, Denied, Login};
+use super::net;
+use crate::hub::{from_direct_client, Hub};
+
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_PER_ADDRESS: usize = 32;
+const MAX_CONNECTIONS: usize = 256;
+const MAX_BODY: usize = 4 * 1024;
+const MAX_MESSAGE: usize = 256 * 1024;
+const COOKIE: &str = "__Host-lm";
+const PING: Duration = Duration::from_secs(15);
+/// A browser that answers no ping is gone.
+const SILENCE: Duration = Duration::from_secs(45);
+const MESSAGES_PER_SEC: f64 = 50.0;
+const MESSAGE_BURST: f64 = 200.0;
+
+/// Who controls this computer: one connection at a time.
+#[derive(Default)]
+pub struct Controller(Mutex<Option<Holder>>);
+
+struct Holder {
+    device: String,
+    conn: String,
+    tx: mpsc::UnboundedSender<ServerToClientMessage>,
+}
+
+impl Controller {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Holder>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Takes control for `conn`. The same device takes over from itself
+    /// (the connection replaced is returned); another device does not.
+    fn claim(&self, device: &str, conn: &str, tx: &mpsc::UnboundedSender<ServerToClientMessage>) -> Result<Option<String>, ()> {
+        let mut held = self.lock();
+        let replaced = match held.as_ref() {
+            Some(h) if h.conn == conn => None,
+            Some(h) if h.device != device => return Err(()),
+            Some(h) => {
+                let _ = h.tx.send(ServerToClientMessage::Signaling(SignalingMessage::EndSession { target_id: "this".into() }));
+                Some(h.conn.clone())
+            }
+            None => None,
+        };
+        *held = Some(Holder { device: device.into(), conn: conn.into(), tx: tx.clone() });
+        Ok(replaced)
+    }
+
+    fn holds(&self, conn: &str) -> bool {
+        self.lock().as_ref().is_some_and(|h| h.conn == conn)
+    }
+
+    fn release(&self, conn: &str) {
+        let mut held = self.lock();
+        if held.as_ref().is_some_and(|h| h.conn == conn) {
+            *held = None;
+        }
+    }
+
+    /// The device in control, for the person at this computer.
+    pub fn device(&self) -> Option<String> {
+        self.lock().as_ref().map(|h| h.device.clone())
+    }
+}
+
+pub struct Web {
+    pub access: Arc<Access>,
+    pub controller: Controller,
+    /// This computer's name, as a `Host` may say it.
+    pub computer: String,
+}
+
+#[derive(Clone)]
+struct Shared {
+    web: Arc<Web>,
+    hub: Arc<Hub>,
+    inbound: mpsc::UnboundedSender<SignalingMessage>,
+    /// Closed when the listener ends: so do its WebSockets, which run in
+    /// tasks of their own.
+    running: tokio::sync::watch::Receiver<()>,
+}
+
+#[derive(Clone)]
+struct Peer {
+    ip: IpAddr,
+    local: SocketAddr,
+    /// A WebSocket keeps it: it counts as long as it is open.
+    slot: Arc<Slot>,
+}
+
+/// Whose share a connection takes: an IPv6 host has a /64 to choose its
+/// address from.
+fn share(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => {
+            let mut s = v6.segments();
+            s[4..].fill(0);
+            IpAddr::from(s)
+        }
+        v4 => v4,
+    }
+}
+
+/// Connections now open, in all and per address.
+#[derive(Default)]
+struct Open(Mutex<(usize, HashMap<IpAddr, usize>)>);
+
+struct Slot(Arc<Open>, IpAddr);
+
+impl Slot {
+    fn take(open: &Arc<Open>, ip: IpAddr) -> Option<Self> {
+        let ip = share(ip);
+        let mut o = open.0.lock().unwrap_or_else(|p| p.into_inner());
+        let here = o.1.get(&ip).copied().unwrap_or(0);
+        if o.0 >= MAX_CONNECTIONS || here >= MAX_PER_ADDRESS {
+            return None;
+        }
+        o.0 += 1;
+        o.1.insert(ip, here + 1);
+        Some(Slot(open.clone(), ip))
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut o = self.0 .0.lock().unwrap_or_else(|p| p.into_inner());
+        o.0 -= 1;
+        if let Some(n) = o.1.get_mut(&self.1) {
+            *n -= 1;
+            if *n == 0 {
+                o.1.remove(&self.1);
+            }
+        }
+    }
+}
+
+pub async fn serve(
+    listener: TcpListener,
+    tls: tokio_rustls::TlsAcceptor,
+    web: Arc<Web>,
+    hub: Arc<Hub>,
+    inbound: mpsc::UnboundedSender<SignalingMessage>,
+) {
+    let (_running, running) = tokio::sync::watch::channel(());
+    let app = router(Shared { web, hub, inbound, running });
+    let open = Arc::new(Open::default());
+    // Ended with this future.
+    let mut connections = tokio::task::JoinSet::new();
+    loop {
+        while connections.try_join_next().is_some() {}
+        let (stream, peer) = match listener.accept().await {
+            Ok(c) => c,
+            Err(e) => {
+                warn!("Web: accept failed: {e}");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                continue;
+            }
+        };
+        let ip = peer.ip().to_canonical();
+        let Some(slot) = admit(&open, ip) else { continue };
+        let (tls, app) = (tls.clone(), app.clone());
+        connections.spawn(async move {
+            connection(stream, ip, Arc::new(slot), tls, app).await;
+        });
+    }
+}
+
+/// The way into the listener: only from the LAN or a VPN, and not too many.
+fn admit(open: &Arc<Open>, ip: IpAddr) -> Option<Slot> {
+    if !net::peer_allowed(ip) {
+        debug!("Web: connection from {ip} refused: not a LAN or VPN address");
+        return None;
+    }
+    let slot = Slot::take(open, ip);
+    if slot.is_none() {
+        debug!("Web: connection from {ip} refused: too many");
+    }
+    slot
+}
+
+async fn connection(stream: TcpStream, ip: IpAddr, slot: Arc<Slot>, tls: tokio_rustls::TlsAcceptor, app: Router) {
+    let Ok(local) = stream.local_addr() else { return };
+    let _ = stream.set_nodelay(true);
+    let Ok(Ok(stream)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, tls.accept(stream)).await else { return };
+    let app = app.layer(Extension(Peer { ip, local, slot }));
+    let service = hyper_util::service::TowerToHyperService::new(app);
+    let served = hyper::server::conn::http1::Builder::new()
+        .timer(hyper_util::rt::TokioTimer::new())
+        .header_read_timeout(HANDSHAKE_TIMEOUT)
+        .max_buf_size(16 * 1024)
+        .serve_connection(hyper_util::rt::TokioIo::new(stream), service)
+        .with_upgrades()
+        .await;
+    if let Err(e) = served {
+        debug!("Web: connection from {ip} ended: {e}");
+    }
+}
+
+fn router(shared: Shared) -> Router {
+    let file = |body: &'static str, kind: &'static str| get(move || async move { ([(header::CONTENT_TYPE, kind)], body) });
+    Router::new()
+        .route("/", file(include_str!("page/index.html"), "text/html; charset=utf-8"))
+        .route("/app.js", file(include_str!("page/app.js"), "text/javascript; charset=utf-8"))
+        .route("/style.css", file(include_str!("page/style.css"), "text/css; charset=utf-8"))
+        .route("/api/state", get(state))
+        .route("/api/pair", post(pair))
+        .route("/api/pair/{request}", get(pair_status))
+        .route("/api/nonce", get(nonce))
+        .route("/api/login", post(login))
+        .route("/api/logout", post(logout))
+        .route("/api/session", get(session))
+        .route("/ws", get(ws))
+        .layer(DefaultBodyLimit::max(MAX_BODY))
+        .layer(axum::middleware::from_fn_with_state(shared.clone(), guard))
+        .with_state(shared)
+}
+
+/// Every request: for this computer's name, changes and sockets only from
+/// its own page, and the headers that keep the page to itself.
+async fn guard(State(shared): State<Shared>, Extension(peer): Extension<Peer>, request: Request, next: Next) -> Response {
+    let mut response = match check(&shared, &peer, &request) {
+        Err(status) => status.into_response(),
+        Ok(()) => match tokio::time::timeout(Duration::from_secs(30), next.run(request)).await {
+            Ok(response) => response,
+            Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+        },
+    };
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
+        (header::X_FRAME_OPTIONS, "DENY"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::CACHE_CONTROL, "no-store"),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    headers.insert("cross-origin-opener-policy", HeaderValue::from_static("same-origin"));
+    headers.insert("cross-origin-resource-policy", HeaderValue::from_static("same-origin"));
+    response
+}
+
+fn check(shared: &Shared, peer: &Peer, request: &Request) -> Result<(), StatusCode> {
+    // Exactly one Host: which of two counts is not ours to guess.
+    let mut hosts = request.headers().get_all(header::HOST).iter();
+    let host = match (hosts.next().and_then(|h| h.to_str().ok()), hosts.next()) {
+        (Some(host), None) if request.uri().authority().is_none() => host,
+        _ => return Err(StatusCode::MISDIRECTED_REQUEST),
+    };
+    if !net::host_allowed(host, peer.local, &shared.web.computer) {
+        return Err(StatusCode::MISDIRECTED_REQUEST);
+    }
+    let changes = !matches!(*request.method(), Method::GET | Method::HEAD);
+    if changes || request.uri().path() == "/ws" {
+        let mut origins = request.headers().get_all(header::ORIGIN).iter();
+        let origin = origins.next().and_then(|o| o.to_str().ok());
+        if origins.next().is_some() || !net::origin_allowed(origin, host) {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+    Ok(())
+}
+
+fn denied() -> Response {
+    (StatusCode::UNAUTHORIZED, Json(json!({ "error": "denied" }))).into_response()
+}
+
+impl IntoResponse for Denied {
+    fn into_response(self) -> Response {
+        denied()
+    }
+}
+
+fn token(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|c| c.to_str().ok())
+        .flat_map(|c| c.split(';'))
+        .find_map(|c| c.trim().strip_prefix(COOKIE)?.strip_prefix('='))
+}
+
+async fn state(State(s): State<Shared>) -> Response {
+    Json(json!({ "pairing": s.web.access.pairing_open(Instant::now()) })).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PairForm {
+    code: String,
+    password: String,
+    name: String,
+    public_key: String,
+}
+
+async fn pair(State(s): State<Shared>, Extension(peer): Extension<Peer>, form: Result<Json<PairForm>, axum::extract::rejection::JsonRejection>) -> Response {
+    let Ok(Json(f)) = form else { return denied() };
+    match s.web.access.pair(&f.code, &f.password, &f.name, &f.public_key, peer.ip, Instant::now()).await {
+        Ok((request, check)) => Json(json!({ "request": request, "check": check })).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn pair_status(State(s): State<Shared>, Path(request): Path<String>) -> Response {
+    Json(s.web.access.pair_status(&request, Instant::now())).into_response()
+}
+
+async fn nonce(State(s): State<Shared>) -> Response {
+    Json(json!({ "nonce": s.web.access.nonce(unix_now()) })).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LoginForm {
+    device: String,
+    nonce: String,
+    signature: String,
+    password: String,
+}
+
+async fn login(
+    State(s): State<Shared>,
+    Extension(peer): Extension<Peer>,
+    headers: HeaderMap,
+    form: Result<Json<LoginForm>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Ok(Json(f)) = form else { return denied() };
+    // (Checked by `guard`: it is this page's.)
+    let origin = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()).unwrap_or("");
+    let login = Login { device: &f.device, nonce: &f.nonce, signature: &f.signature, password: &f.password };
+    match s.web.access.login(login, origin, peer.ip, unix_now(), Instant::now()).await {
+        Ok(token) => {
+            let cookie = format!("{COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict");
+            ([(header::SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response()
+        }
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn logout(State(s): State<Shared>, headers: HeaderMap) -> Response {
+    if let Some(token) = token(&headers) {
+        s.web.access.logout(token);
+    }
+    let gone = format!("{COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0");
+    ([(header::SET_COOKIE, gone)], Json(json!({ "ok": true }))).into_response()
+}
+
+async fn session(State(s): State<Shared>, headers: HeaderMap) -> Response {
+    match token(&headers).and_then(|t| s.web.access.session(t, Instant::now())) {
+        Some(device) => Json(json!({ "device": device.name, "computer": s.web.computer })).into_response(),
+        None => denied(),
+    }
+}
+
+/// Without a session there is no WebSocket here at all. (The session is
+/// looked at before the upgrade, so its absence is not an upgrade error.)
+async fn ws(State(s): State<Shared>, Extension(peer): Extension<Peer>, headers: HeaderMap, upgrade: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>) -> Response {
+    let Some(token) = token(&headers).map(str::to_string) else { return denied() };
+    let Some(device) = s.web.access.session(&token, Instant::now()) else { return denied() };
+    match upgrade {
+        Ok(upgrade) => upgrade
+            .max_message_size(MAX_MESSAGE)
+            .max_frame_size(MAX_MESSAGE)
+            .on_upgrade(move |socket| async move {
+                let _slot = peer.slot;
+                run_socket(socket, s, token, device.id).await
+            }),
+        Err(_) => StatusCode::BAD_REQUEST.into_response(),
+    }
+}
+
+/// What a browser may send, as the session logic takes it. Another
+/// computer's picture, files, chat and everything else there is in the
+/// protocol is not for a browser.
+fn admitted(sig: SignalingMessage, conn: &str) -> Option<SignalingMessage> {
+    use SignalingMessage::*;
+    match &sig {
+        RequestSession { source_id, .. } if source_id.as_deref().unwrap_or("").is_empty() => {}
+        Sdp { .. } | IceCandidate { .. } | EndSession { .. } | GetCapabilities { .. } => {}
+        _ => return None,
+    }
+    let mut sig = from_direct_client(sig, conn)?;
+    if let IncomingSession { ice_servers, .. } = &mut sig {
+        // No STUN or TURN: nothing outside the LAN or VPN is asked.
+        *ice_servers = Some(Vec::new());
+    }
+    Some(sig)
+}
+
+/// Ends what the connection had, however it ends.
+struct Gone {
+    shared: Shared,
+    conn: String,
+}
+
+impl Drop for Gone {
+    fn drop(&mut self) {
+        self.shared.hub.remove_direct_client(&self.conn);
+        self.shared.web.controller.release(&self.conn);
+        let _ = self.shared.inbound.send(SignalingMessage::EndSession { target_id: self.conn.clone() });
+        info!("Web: connection {} closed", self.conn);
+    }
+}
+
+async fn run_socket(socket: WebSocket, shared: Shared, token: String, device: String) {
+    let conn = format!("{}{}", super::CONN_PREFIX, uuid::Uuid::new_v4());
+    let (tx, mut rx) = mpsc::unbounded_channel::<ServerToClientMessage>();
+    // Before the look at the session below: an end in between is not missed.
+    let mut ended = shared.web.access.ended();
+    let mut running = shared.running.clone();
+    shared.hub.add_direct_client(conn.clone(), tx.clone());
+    let _gone = Gone { shared: shared.clone(), conn: conn.clone() };
+    info!("Web: device {device} connected ({conn})");
+    let (mut out, mut incoming) = socket.split();
+    let mut ping = tokio::time::interval(PING);
+    let (mut heard, mut tokens, mut last) = (Instant::now(), MESSAGE_BURST, Instant::now());
+    loop {
+        // Looked at every time round: after a message, a ping and an end.
+        // A page that controls the computer is in use; one that is only open is not.
+        let access = &shared.web.access;
+        let now = Instant::now();
+        if (if shared.web.controller.holds(&conn) { access.session(&token, now) } else { access.peek(&token, now) }).is_none() {
+            let _ = out.send(Message::Close(None)).await;
+            return;
+        }
+        tokio::select! {
+            _ = running.changed() => return,
+            changed = ended.changed() => if changed.is_err() { return },
+            _ = ping.tick() => {
+                if heard.elapsed() > SILENCE || send(&mut out, Message::Ping(Default::default())).await.is_err() {
+                    return;
+                }
+            }
+            message = rx.recv() => {
+                let Some(message) = message else { return };
+                let Ok(text) = serde_json::to_string(&message) else { continue };
+                if send(&mut out, Message::Text(text.into())).await.is_err() {
+                    return;
+                }
+            }
+            message = incoming.next() => {
+                let Some(Ok(message)) = message else { return };
+                heard = Instant::now();
+                tokens = (tokens + last.elapsed().as_secs_f64() * MESSAGES_PER_SEC).min(MESSAGE_BURST);
+                last = heard;
+                if tokens < 1.0 {
+                    warn!("Web: {conn} sends too much; closed");
+                    return;
+                }
+                tokens -= 1.0;
+                let Message::Text(text) = message else { continue };
+                let Ok(ClientMessage::Signaling(sig)) = serde_json::from_str::<ClientMessage>(&text) else { continue };
+                take(&shared, &conn, &device, &tx, sig);
+            }
+        }
+    }
+}
+
+/// A browser that takes nothing must not hold its session open.
+async fn send(out: &mut futures_util::stream::SplitSink<WebSocket, Message>, message: Message) -> Result<(), ()> {
+    match tokio::time::timeout(HANDSHAKE_TIMEOUT, out.send(message)).await {
+        Ok(Ok(())) => Ok(()),
+        _ => Err(()),
+    }
+}
+
+fn take(shared: &Shared, conn: &str, device: &str, tx: &mpsc::UnboundedSender<ServerToClientMessage>, sig: SignalingMessage) {
+    let Some(sig) = admitted(sig, conn) else { return };
+    let controller = &shared.web.controller;
+    match &sig {
+        SignalingMessage::GetCapabilities { .. } => {}
+        SignalingMessage::IncomingSession { .. } => match controller.claim(device, conn, tx) {
+            Ok(None) => {}
+            Ok(Some(old)) => {
+                let _ = shared.inbound.send(SignalingMessage::EndSession { target_id: old });
+            }
+            Err(()) => {
+                info!("Web: {conn} refused: another device controls this computer");
+                let _ = tx.send(ServerToClientMessage::Signaling(SignalingMessage::Error { message: "busy".into() }));
+                return;
+            }
+        },
+        _ if !controller.holds(conn) => return,
+        SignalingMessage::EndSession { .. } => controller.release(conn),
+        _ => {}
+    }
+    let _ = shared.inbound.send(sig);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::access::tests::{paired, Browser, PW};
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    struct Site {
+        web: Arc<Web>,
+        addr: SocketAddr,
+        inbound: mpsc::UnboundedReceiver<SignalingMessage>,
+        _task: tokio::task::JoinHandle<()>,
+    }
+
+    async fn site() -> Site {
+        let tls = crate::direct::handshake::make_tls_server().unwrap();
+        let cert = tls.cert_hash.iter().map(|b| format!("{b:02x}")).collect();
+        let access = Arc::new(Access::open(None, cert).unwrap());
+        access.set_password(PW).unwrap();
+        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into() });
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, inbound) = mpsc::unbounded_channel();
+        let task = tokio::spawn(serve(listener, tls.acceptor, web.clone(), Hub::new("AGENT".into()), tx));
+        Site { web, addr, inbound, _task: task }
+    }
+
+    type Tls = tokio_rustls::client::TlsStream<TcpStream>;
+
+    impl Site {
+        fn origin(&self) -> String {
+            format!("https://{}", self.addr)
+        }
+
+        async fn tls(&self) -> Tls {
+            let config = crate::direct::handshake::client_tls_config().unwrap();
+            let name = rustls::pki_types::ServerName::try_from("lunaris-mini").unwrap();
+            tokio_rustls::TlsConnector::from(config).connect(name, TcpStream::connect(self.addr).await.unwrap()).await.unwrap()
+        }
+
+        /// One raw request: (status, whole answer).
+        async fn raw(&self, request: String) -> (u16, String) {
+            let mut s = self.tls().await;
+            s.write_all(request.as_bytes()).await.unwrap();
+            let mut answer = Vec::new();
+            let _ = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut answer)).await;
+            let text = String::from_utf8_lossy(&answer).to_string();
+            (text.split(' ').nth(1).and_then(|c| c.parse().ok()).unwrap_or(0), text)
+        }
+
+        async fn get(&self, path: &str, extra: &str) -> (u16, String) {
+            self.raw(format!("GET {path} HTTP/1.1\r\nHost: {}\r\n{extra}Connection: close\r\n\r\n", self.addr)).await
+        }
+
+        async fn post(&self, path: &str, body: &str, extra: &str) -> (u16, String) {
+            let origin = if extra.contains("Origin:") { String::new() } else { format!("Origin: {}\r\n", self.origin()) };
+            self.raw(format!(
+                "POST {path} HTTP/1.1\r\nHost: {}\r\n{origin}{extra}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                self.addr,
+                body.len()
+            ))
+            .await
+        }
+
+        async fn login(&self, b: &Browser, password: &str) -> (u16, String) {
+            let nonce = self.web.access.nonce(unix_now());
+            let signature = b.sign(&self.origin(), &self.web.access.cert, &nonce);
+            self.post("/api/login", &json!({ "device": b.id, "nonce": nonce, "signature": signature, "password": password }).to_string(), "").await
+        }
+
+        async fn cookie(&self, b: &Browser) -> String {
+            let (status, text) = self.login(b, PW).await;
+            assert_eq!(status, 200, "{text}");
+            let line = text.lines().find(|l| l.to_ascii_lowercase().starts_with("set-cookie:")).unwrap();
+            assert!(line.contains("__Host-lm=") && line.contains("Secure") && line.contains("HttpOnly") && line.contains("SameSite=Strict") && line.contains("Path=/") && !line.contains("Domain"), "{line}");
+            line.split_once(':').unwrap().1.split(';').next().unwrap().trim().to_string()
+        }
+
+        fn upgrade(&self, cookie: &str, origin: &str) -> String {
+            format!("GET /ws HTTP/1.1\r\nHost: {}\r\n{origin}Cookie: {cookie}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n", self.addr)
+        }
+
+        async fn socket(&self, cookie: &str) -> tokio_tungstenite::WebSocketStream<Tls> {
+            use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+            let mut request = format!("wss://{}/ws", self.addr).into_client_request().unwrap();
+            request.headers_mut().insert("Cookie", cookie.parse().unwrap());
+            request.headers_mut().insert("Origin", self.origin().parse().unwrap());
+            tokio_tungstenite::client_async(request, self.tls().await).await.unwrap().0
+        }
+    }
+
+    fn request_session(source: Option<&str>) -> SignalingMessage {
+        SignalingMessage::RequestSession {
+            host_id: "x".into(), width: None, height: None, fps: None, bitrate: None, codec: None, app_id: None, encoder: None,
+            display_id: None, chroma: None, encoder_csc_mode: None, microphone: None, source_id: source.map(str::to_string), decode_codecs: None,
+        }
+    }
+
+    async fn say(ws: &mut tokio_tungstenite::WebSocketStream<Tls>, sig: SignalingMessage) {
+        let text = serde_json::to_string(&ClientMessage::Signaling(sig)).unwrap();
+        ws.send(tokio_tungstenite::tungstenite::Message::Text(text.into())).await.unwrap();
+    }
+
+    async fn closed(ws: &mut tokio_tungstenite::WebSocketStream<Tls>) -> bool {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(Ok(m)) = ws.next().await {
+                if m.is_close() {
+                    return;
+                }
+            }
+        })
+        .await
+        .is_ok()
+    }
+
+    async fn hears(rx: &mut mpsc::UnboundedReceiver<SignalingMessage>) -> Option<SignalingMessage> {
+        tokio::time::timeout(Duration::from_millis(500), rx.recv()).await.ok().flatten()
+    }
+
+    #[tokio::test]
+    async fn without_a_session_there_is_only_the_page_pairing_and_sign_in() {
+        let s = site().await;
+        for path in ["/", "/app.js", "/style.css", "/api/state", "/api/nonce"] {
+            let (status, text) = s.get(path, "").await;
+            assert_eq!(status, 200, "{path}");
+            // Nothing about this computer.
+            assert!(!text.contains("den-pc") && !text.contains("AGENT"), "{path}");
+            let lower = text.to_ascii_lowercase();
+            for name in ["content-security-policy: default-src 'none'", "x-frame-options: deny", "nosniff", "no-referrer", "no-store"] {
+                assert!(lower.contains(name), "{path} {name}");
+            }
+        }
+        for path in ["/api/session", "/ws"] {
+            assert_eq!(s.get(path, &format!("Origin: {}\r\n", s.origin())).await.0, 401, "{path}");
+        }
+        for path in ["/ws/client", "/ws/server", "/api/hosts", "/api/devices", "/..%2f..%2fetc/passwd", "/../../etc/passwd", "/api/", "/index.html", "/.env"] {
+            assert_eq!(s.get(path, "").await.0, 404, "{path}");
+        }
+        assert_eq!(s.post("/", "", "").await.0, 405);
+    }
+
+    #[tokio::test]
+    async fn the_socket_needs_a_session_and_this_pages_origin() {
+        let s = site().await;
+        let b = paired(&s.web.access).await;
+        let cookie = s.cookie(&b).await;
+        let ours = format!("Origin: {}\r\n", s.origin());
+        for c in ["", "__Host-lm=", "__Host-lm=00", "lm=x", &cookie.replace("__Host-lm", "__Host-lmx")] {
+            assert_eq!(s.raw(s.upgrade(c, &ours)).await.0, 401, "{c}");
+        }
+        for origin in ["", "Origin: null\r\n", "Origin: https://evil.example\r\n", &format!("Origin: http://{}\r\n", s.addr), &format!("{ours}Origin: https://evil.example\r\n")] {
+            assert_eq!(s.raw(s.upgrade(&cookie, origin)).await.0, 403, "{origin}");
+        }
+        assert_eq!(s.raw(s.upgrade(&cookie, &ours)).await.0, 101);
+        // The token in the address is no session.
+        let token = cookie.split_once('=').unwrap().1;
+        assert_eq!(s.get(&format!("/ws?token={token}"), &ours).await.0, 401);
+    }
+
+    #[tokio::test]
+    async fn another_name_or_page_is_refused() {
+        let s = site().await;
+        for host in ["evil.example", "evil.example:6868", &format!("192.168.1.9:{}", s.addr.port()), "127.0.0.1", ""] {
+            assert_eq!(s.raw(format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")).await.0, 421, "{host}");
+        }
+        assert_eq!(s.raw(format!("GET / HTTP/1.1\r\nHost: {0}\r\nHost: {0}\r\nConnection: close\r\n\r\n", s.addr)).await.0, 421);
+        assert_eq!(s.raw(format!("GET https://evil.example/ HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", s.addr)).await.0, 421);
+        assert_eq!(s.raw("GET / HTTP/1.0\r\n\r\n".into()).await.0, 421);
+        for path in ["/api/pair", "/api/login", "/api/logout"] {
+            assert_eq!(s.post(path, "{}", "Origin: https://evil.example\r\n").await.0, 403, "{path}");
+        }
+        // Forwarded headers say nothing here.
+        assert_eq!(s.get("/api/session", "X-Forwarded-For: 127.0.0.1\r\nX-Forwarded-Host: x\r\n").await.0, 401);
+    }
+
+    #[tokio::test]
+    async fn refusals_all_look_the_same() {
+        let s = site().await;
+        let b = paired(&s.web.access).await;
+        let mut thief = Browser::new();
+        thief.id = b.id.clone();
+        let body = |t: &str| t.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+        let wrong_password = s.login(&b, "wrong-password").await;
+        let wrong_key = s.login(&thief, PW).await;
+        let unknown = s.login(&Browser::new(), PW).await;
+        let nonsense = s.post("/api/login", "{", "").await;
+        let no_pairing = s.post("/api/pair", &json!({"code":"x","password":PW,"name":"x","public_key":thief.public()}).to_string(), "").await;
+        for r in [&wrong_password, &wrong_key, &unknown, &nonsense, &no_pairing] {
+            assert_eq!((r.0, body(&r.1).as_str()), (401, r#"{"error":"denied"}"#));
+        }
+    }
+
+    #[tokio::test]
+    async fn plain_http_and_silent_connections_get_nothing() {
+        let s = site().await;
+        let mut plain = TcpStream::connect(s.addr).await.unwrap();
+        plain.write_all(format!("GET / HTTP/1.1\r\nHost: {}\r\n\r\n", s.addr).as_bytes()).await.unwrap();
+        let mut answer = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(5), plain.read_to_end(&mut answer)).await.expect("closed");
+        assert!(!String::from_utf8_lossy(&answer).contains("HTTP"));
+        // Too large a body, too large a header.
+        assert_eq!(s.post("/api/login", &"x".repeat(MAX_BODY + 1), "").await.0, 401);
+        assert_ne!(s.get("/", &format!("X: {}\r\n", "x".repeat(40_000))).await.0, 200);
+        // TLS and then nothing.
+        let mut silent = s.tls().await;
+        let mut rest = Vec::new();
+        assert!(tokio::time::timeout(HANDSHAKE_TIMEOUT + Duration::from_secs(5), silent.read_to_end(&mut rest)).await.is_ok());
+        // Half a header.
+        let mut slow = s.tls().await;
+        slow.write_all(b"GET / HTTP/1.1\r\nHo").await.unwrap();
+        let mut rest = Vec::new();
+        assert!(tokio::time::timeout(HANDSHAKE_TIMEOUT + Duration::from_secs(5), slow.read_to_end(&mut rest)).await.is_ok());
+        // One address cannot hold more than its share.
+        let mut held = Vec::new();
+        for _ in 0..MAX_PER_ADDRESS {
+            held.push(TcpStream::connect(s.addr).await.unwrap());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut over = TcpStream::connect(s.addr).await.unwrap();
+        let mut b = [0u8; 1];
+        assert!(matches!(tokio::time::timeout(Duration::from_secs(2), over.read(&mut b)).await, Ok(Ok(0)) | Ok(Err(_))));
+    }
+
+    #[tokio::test]
+    async fn a_session_passes_what_a_browser_may_send_and_nothing_else() {
+        let mut s = site().await;
+        let b = paired(&s.web.access).await;
+        let cookie = s.cookie(&b).await;
+        let mut ws = s.socket(&cookie).await;
+        // Before it has control.
+        say(&mut ws, SignalingMessage::EndSession { target_id: "x".into() }).await;
+        say(&mut ws, SignalingMessage::StopActiveStream { target_id: "x".into() }).await;
+        say(&mut ws, SignalingMessage::RequestFileSession { host_id: "x".into(), source_id: None }).await;
+        say(&mut ws, request_session(Some("den-pc"))).await;
+        say(&mut ws, SignalingMessage::IncomingSession {
+            client_id: "other".into(), width: None, height: None, fps: None, bitrate: None, codec: None, app_id: None, encoder: None, display_id: None,
+            chroma: None, encoder_csc_mode: None, microphone: None, source_id: None, decode_codecs: None, ice_servers: None, requester: None,
+        }).await;
+        assert!(hears(&mut s.inbound).await.is_none());
+        say(&mut ws, request_session(None)).await;
+        match hears(&mut s.inbound).await {
+            Some(SignalingMessage::IncomingSession { client_id, ice_servers: Some(servers), .. }) => {
+                assert!(client_id.starts_with("web-") && servers.is_empty());
+            }
+            other => panic!("{other:?}"),
+        }
+        say(&mut ws, SignalingMessage::EndSession { target_id: "someone-else".into() }).await;
+        // Addressed with its own id, whatever it says.
+        assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::EndSession { target_id }) if target_id.starts_with("web-")));
+    }
+
+    #[tokio::test]
+    async fn one_device_controls_and_its_newer_window_takes_over() {
+        let mut s = site().await;
+        let (one, two) = (paired(&s.web.access).await, paired(&s.web.access).await);
+        let (c1, c2) = (s.cookie(&one).await, s.cookie(&two).await);
+        let mut first = s.socket(&c1).await;
+        say(&mut first, request_session(None)).await;
+        assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::IncomingSession { .. })));
+        assert_eq!(s.web.controller.device().as_deref(), Some(one.id.as_str()));
+        let mut other = s.socket(&c2).await;
+        say(&mut other, request_session(None)).await;
+        assert!(hears(&mut s.inbound).await.is_none(), "another device waits");
+        let mut newer = s.socket(&c1).await;
+        say(&mut newer, request_session(None)).await;
+        assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::EndSession { .. })));
+        assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::IncomingSession { .. })));
+        // The older window closing does not take control from the newer.
+        drop(first);
+        assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::EndSession { .. })));
+        assert!(s.web.controller.device().is_some());
+        drop(newer);
+        assert!(hears(&mut s.inbound).await.is_some());
+        assert!(s.web.controller.device().is_none());
+        say(&mut other, request_session(None)).await;
+        assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::IncomingSession { .. })));
+    }
+
+    #[tokio::test]
+    async fn revoking_signing_out_and_a_new_password_cut_a_running_session() {
+        for how in ["revoke", "password", "logout"] {
+            let mut s = site().await;
+            let b = paired(&s.web.access).await;
+            let cookie = s.cookie(&b).await;
+            let mut ws = s.socket(&cookie).await;
+            say(&mut ws, request_session(None)).await;
+            assert!(hears(&mut s.inbound).await.is_some());
+            match how {
+                "revoke" => s.web.access.revoke(&b.id).unwrap(),
+                "password" => s.web.access.set_password("another-long-one").unwrap(),
+                _ => assert_eq!(s.post("/api/logout", "", &format!("Cookie: {cookie}\r\n")).await.0, 200),
+            }
+            assert!(closed(&mut ws).await, "{how}");
+            assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::EndSession { .. })), "{how}");
+            assert!(s.web.controller.device().is_none(), "{how}");
+            assert_eq!(s.get("/api/session", &format!("Cookie: {cookie}\r\n")).await.0, 401, "{how}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_listener_that_ends_takes_its_sockets_along() {
+        let mut s = site().await;
+        let b = paired(&s.web.access).await;
+        let cookie = s.cookie(&b).await;
+        let mut ws = s.socket(&cookie).await;
+        say(&mut ws, request_session(None)).await;
+        assert!(hears(&mut s.inbound).await.is_some());
+        s._task.abort();
+        assert!(closed(&mut ws).await);
+        assert!(s.web.controller.device().is_none());
+    }
+
+    #[tokio::test]
+    async fn open_sockets_count_as_connections() {
+        let s = site().await;
+        let b = paired(&s.web.access).await;
+        let cookie = s.cookie(&b).await;
+        let mut held = Vec::new();
+        for _ in 0..MAX_PER_ADDRESS {
+            held.push(s.socket(&cookie).await);
+        }
+        let mut over = TcpStream::connect(s.addr).await.unwrap();
+        let mut b = [0u8; 1];
+        assert!(matches!(tokio::time::timeout(Duration::from_secs(2), over.read(&mut b)).await, Ok(Ok(0)) | Ok(Err(_))));
+    }
+
+    #[test]
+    fn the_listener_takes_nobody_from_outside() {
+        let open = Arc::new(Open::default());
+        for no in ["8.8.8.8", "::ffff:8.8.8.8", "2001:4860::1", "172.32.0.1"] {
+            assert!(admit(&open, no.parse().unwrap()).is_none(), "{no}");
+        }
+        assert!(admit(&open, "192.168.1.20".parse().unwrap()).is_some());
+    }
+
+    #[test]
+    fn an_ipv6_host_has_one_share() {
+        assert_eq!(share("fd00::1".parse().unwrap()), share("fd00::ffff:1".parse().unwrap()));
+        assert_ne!(share("fd00::1".parse().unwrap()), share("fd00:0:0:1::1".parse().unwrap()));
+        assert_eq!(share("::ffff:10.0.0.1".parse().unwrap()), "10.0.0.1".parse::<IpAddr>().unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_browser_that_floods_or_sends_too_much_is_cut_off() {
+        let s = site().await;
+        let b = paired(&s.web.access).await;
+        let cookie = s.cookie(&b).await;
+        let mut ws = s.socket(&cookie).await;
+        for _ in 0..(MESSAGE_BURST as usize + 100) {
+            if ws.send(tokio_tungstenite::tungstenite::Message::Text("{}".into())).await.is_err() {
+                break;
+            }
+        }
+        assert!(closed(&mut ws).await);
+        let mut ws = s.socket(&cookie).await;
+        let _ = ws.send(tokio_tungstenite::tungstenite::Message::Text("x".repeat(MAX_MESSAGE + 1).into())).await;
+        assert!(closed(&mut ws).await);
+    }
+}
