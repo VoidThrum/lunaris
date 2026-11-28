@@ -21,7 +21,7 @@ Full tool + CLI tables, citation/decay rules, and save discipline → `.claude/p
 Independent, smaller fork of `collyn/lunaris` (GPL-3.0-or-later). Work on `main`; nothing goes upstream. Keep credits.
 
 - **Every code change goes through CodeGraph.** Load the `lunaris-change-workflow` skill before the first edit. A hook refuses edits and commits of code CodeGraph has not shown in this session; run the command it prints. Turning it off is the user's decision.
-- Skills: `lunaris-architecture` (where things are), `lunaris-recipes` (settings, messages, input, routes), `lunaris-build-test`, `lunaris-release-security` (read before touching updates, installers, keys), `lunaris-upstream-sync`.
+- Skills: `lunaris-architecture` (where things are), `lunaris-recipes` (settings, messages, input, routes), `lunaris-build-test`, `lunaris-release-security` (read before touching updates, installers, keys), `lunaris-upstream-sync`, `lunaris-media`, `lunaris-server`, `lunaris-clients`, `lunaris-platforms`, `lunaris-known-issues`.
 - Do not remove features until the user approves that removal.
 - Do not apply the global commit rules in this project.
 - Subagents get the same rules: name the skill in their brief.

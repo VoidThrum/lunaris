@@ -1,0 +1,23 @@
+---
+name: lunaris-known-issues
+description: Use when debugging or planning fixes in Lunaris Mini, before reporting a bug as new, or when a change touches session errors, chat by address, held mouse buttons, reconnecting, cursor hiding or session start.
+---
+
+# Suspected issues (inherited from 0.8.10)
+
+Found by READING. None is reproduced: write the failing test first. Remove an entry when it is fixed or disproved.
+
+| # | Where | What | Confidence |
+|---|---|---|---|
+| 1 | server `handle_agent_signaling` | `SignalingMessage::Error` from an agent falls into `_ => {}`: the viewer never hears why a session failed, and the host stays Busy until the viewer leaves. `Hub::route` sends the same unaddressed message to every direct client and link | high |
+| 2 | agent `serve_link`, server links.rs | by-address computers get no chat: `set_chat` is called only in `handle_agent_socket`, and `serve_link` drops messages without a target | high |
+| 3 | agent `handle_inbound_packet` | `HeldKeys` covers keys only: a mouse button held when the viewer is lost stays held | medium |
+| 4 | agent `SessionEventHandler`, `media_hub::command_of` | WebRTC `Disconnected` sends Stop, and `stopped` is never cleared. If the connection recovers (the web page waits a grace time) the key frame request is ignored: connected, frozen | medium to high |
+| 5 | agent `run_session_logic` | awaits session set-up and the 1.2 s encoder wait: other viewers' messages wait | high (mechanism), not measured |
+| 6 | agent `handle_inbound_packet` | Ctrl+Alt+Shift+N sets a process-wide variable: all viewers | high |
+| 7 | agent bridge.rs data channel | `set_bitrate` from a viewer is not clamped, unlike the session request (`clamp_stream_request`) | medium |
+| 8 | agent `files.rs` `serve` | a refusal of anything but `hello` is answered with an empty id; a viewer waiting for its id hears nothing | medium |
+| 9 | agent `files.rs` `serve` | list, mkdir, remove, upload writes are blocking calls on an async worker | high (mechanism), not measured |
+| 10 | agent `InboundPacket::deserialize` | general channel: any text containing "Stop" becomes `GeneralStop`, which nothing handles: such a command is swallowed | high, small |
+
+Not issues, though they look it: keys are never sent over WebTransport by the web client (on purpose); REMB is slow to lower the bitrate (on purpose); the legacy plain `ws://` login (on by default upstream, a setting).

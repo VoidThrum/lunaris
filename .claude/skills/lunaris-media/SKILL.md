@@ -1,0 +1,57 @@
+---
+name: lunaris-media
+description: Use when working on screen capture, encoders, codecs, bitrate, frame pacing, key frames, sound, cursor, input injection, black or frozen picture, stutter, latency, or the lunaris-media crate in Lunaris Mini.
+---
+
+# Picture, sound and injected input
+
+The code is in two places. The agent: `bridge.rs`, `media_hub.rs`, `video/`. The crate `lunaris-media`: a git dependency pinned in `Cargo.lock`, NOT in this repository. Find its source with:
+
+```bash
+ls -d ~/.cargo/git/checkouts/lunaris-media-*/*/
+```
+
+Read it there, never edit it there (cargo overwrites it). A change needs a fork of the crate and the user's decision. CodeGraph does not index it.
+
+## Chain
+
+```
+create_screen_capture -> MediaPipeline::run -> create_encoder -> MediaEvent
+  -> media_hub hand_out (64 events a viewer) -> media_event_task (4 frames)
+  -> packager (H264Reader, H265Reader, LunarisAv1Payloader, LunarisVp9Payloader) -> rtp-writer thread
+```
+
+| Choice | Order |
+|---|---|
+| Wayland capture | capture service, KMS, portal, then X11; `wayland_capture = portal`: portal, then X11. `LUNARIS_CAPTURE` wins |
+| X11 capture | NvFBC, DRM/KMS, PipeWire, X11 |
+| Windows capture | DXGI Desktop Duplication |
+| Encoder, Linux | FFmpeg: NVENC, VAAPI, QSV, x264, SVT-AV1 |
+| Encoder, Windows | native D3D11: NVENC, AMF, QSV; see `WindowsAutoEncoder` for the fallback |
+| Input, Wayland | uinput, then XTest (does not reach Wayland windows) |
+| Input, X11 | XTest, then uinput |
+| Input, Windows | SendInput; not elevated: blocked by UIPI without an error to the viewer |
+
+Wayland is decided by `XDG_SESSION_TYPE` alone, in capture and in input: wrong in a service means the wrong backend.
+
+## Rules
+
+- A dropped encoded frame breaks every later one: ask for a key frame.
+- The pipeline rebuilds itself on `CaptureReinit` (resolution change, secure desktop): the encoder goes before the capture, it holds the capture's D3D11 device.
+- Listed encoders are candidates. Only `hardware_encoder_opens` proves one; a listed HEVC encoder may not work.
+- `yuv444` only where `yuv444_encodable`.
+- Absolute pointer positions go to the display given with `set_display`: multi-monitor changes touch capture and input together.
+- Keys are virtual-key codes of a US keyboard at that position. Linux keys the injector lacks go by position (`linux_position_of_unmapped_vk`).
+- Pacing constants and the capture re-initialisation are ports of Sunshine, named in comments: keep those references.
+- Viewers depend on the fields of `host_cursor` (JSON on `general` and `cursor`): `pointer_maybe_in_picture`, `pointer_in_picture`, `window_drag_watched`, `in_window_move_size`.
+
+## Symptoms
+
+| Symptom | First look |
+|---|---|
+| Connected, no picture | pipeline error in the log, codec negotiated, key frame requested on connect (`SessionEventHandler`) |
+| Frozen after a short network loss | lunaris-known-issues |
+| Stutter | log lines "RTP writer metrics", "Agent media ingress", "Slow RTP write" (debug level) |
+| Blurry | REMB in `setup_bridge_session`; the lowest viewer sets the bitrate |
+| Wrong colours | `encoder_csc_mode`, lunaris-media `colorspace.rs` |
+| No input on Wayland | /dev/uinput rights (`60-lunaris-input.rules`) |

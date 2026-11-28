@@ -27,6 +27,8 @@ There is no `npm test`. A release server embeds `web/dist`: run `npm run build` 
 
 `scripts/packaging/linux/build-packages.sh` is the authoritative list (Debian, Fedora, Arch). "Package alsa was not found" is `libasound2-dev`; more may follow, so install the whole list. Installing needs sudo: give the user the command, do not run it.
 
+FFmpeg 8 is not in Ubuntu 24.04 / Mint 22. `bash scripts/packaging/build-ffmpeg-static.sh ~/.cache/lunaris-ffmpeg` builds it without sudo (it downloads sources); then `export PKG_CONFIG_PATH=~/.cache/lunaris-ffmpeg/lib/pkgconfig` and add `--features static-ffmpeg` for `-p agent`. Agent build and tests with it: not verified yet. Read what a test opens first (clipboard, input devices) and set `LUNARIS_TEST_NO_LOCAL_INPUT=1`.
+
 ## Reporting
 
 - A part that cannot be built here is "not verified", with the error line. `cargo test -p server` says nothing about the agent.
