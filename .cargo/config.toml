@@ -1,0 +1,7 @@
+# aws-lc-sys (the server's JWT backend, through jsonwebtoken's aws_lc_rs
+# feature) assembles with NASM on Windows x86-64. This uses the assembled
+# objects the crate ships instead, so a Windows build needs no NASM (the
+# release workflow's runner has none: the 0.8.8 Windows job failed there).
+# Other targets ignore it.
+[env]
+AWS_LC_SYS_PREBUILT_NASM = "1"
