@@ -36,3 +36,7 @@ approval-helper <--approval-channel (local)--> agent
 - What a person at the computer chose is never widened from the server (`remote_widening`).
 - Passwords and source fields are never logged and never returned in listings.
 - `lunaris-*` crate names stay: renaming them breaks upstream merges.
+
+## Deeper
+
+Read before working there: [flows.md](flows.md) (connection, media, access, locks), [connectors.md](connectors.md) (connectors, and what removing one breaks).
