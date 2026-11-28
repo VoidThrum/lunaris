@@ -34,6 +34,8 @@
 
 ## Result
 
-Every guard was removed once (44 mutations) and a test failed for each. Checked in Chrome: pairing, sign-in, wrong password, reload, revocation.
+Every guard was removed once (59 mutations) and a test failed for each. Checked in Chrome: pairing, sign-in, wrong password, reload, revocation.
 
 Left for later plans: Windows has no control channel yet, so nothing can be paired there (plan 4/6); a second device is told "busy" instead of asking the person here (plan 4); public IPv6 of the own subnet is refused; no screen yet, only the list of displays (plan 3).
+
+A review after the first commit found three design mistakes no such test could show, since fixed: ending a session waited in the queue the browser fills; the number to compare was sent to the browser; settings that no longer act were accepted. Because whoever sits in between also controls the page, `pair` now asks for the certificate's fingerprint, from the browser's own window, before it gives a code out.

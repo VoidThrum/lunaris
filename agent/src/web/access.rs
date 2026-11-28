@@ -181,8 +181,12 @@ pub fn login_message(origin: &str, cert: &str, device: &str, nonce: &str) -> Str
     format!("lunaris-mini login v1\n{origin}\n{cert}\n{device}\n{nonce}")
 }
 
-fn check_number(public_key: &str, cert: &str, code: &str) -> String {
-    let d = sha256(format!("lunaris-mini pair v1\n{public_key}\n{cert}\n{code}").as_bytes());
+/// The browser works the same out from the key it made (page/app.js). It
+/// guards against two people pairing at once, not against somebody who
+/// changes the page on its way: that is what the certificate is compared
+/// for before a code is given out (cli.rs `pair`).
+fn check_number(public_key: &str, code: &str) -> String {
+    let d = sha256(format!("lunaris-mini pair v1\n{public_key}\n{code}").as_bytes());
     format!("{:06}", u32::from_be_bytes([d[0], d[1], d[2], d[3]]) % 1_000_000)
 }
 
@@ -429,7 +433,7 @@ impl Access {
         if !still || state.stored.devices.iter().any(|d| d.public_key == public_key) {
             return Err(Denied);
         }
-        let check = check_number(&public_key, &self.cert, &right);
+        let check = check_number(&public_key, &right);
         let request = hex(&random::<16>());
         let device = Device {
             id: hex(&random::<16>()),

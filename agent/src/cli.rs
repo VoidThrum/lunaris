@@ -153,6 +153,10 @@ pub fn set(config_path: &str, key: SettingKey, value: &str) -> Res<()> {
     if key == SettingKey::Password {
         return Err("the password is set with `lunaris-mini password`".into());
     }
+    use SettingKey::*;
+    if matches!(key, Direct | ApproveMode | ServerSessions | ServerSettings | ServerUpdate | LegacyDirect | Server | ServerToken) {
+        return Err("this setting does nothing in Lunaris Mini: only paired devices get in, by its own web page".into());
+    }
     let mut config = load_or_new(config_path)?;
     apply(&mut config, key, value, read_stdin_line)?;
     if let Some(dir) = std::path::Path::new(config_path).parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -212,19 +216,41 @@ pub fn revoke(config_path: &str, id: &str) -> Res<()> {
     Ok(())
 }
 
+/// Whether `typed` begins this computer's fingerprint: 16 hex digits at
+/// least (fewer could be matched by a certificate made for it).
+fn fingerprint_matches(typed: &str, cert: &str) -> bool {
+    let typed: String = typed.chars().filter(|c| !c.is_whitespace() && *c != ':').collect::<String>().to_ascii_lowercase();
+    typed.len() >= 16 && cert.starts_with(&typed)
+}
+
 /// `lunaris-mini pair`: only with a person at the terminal.
-pub fn pair(config_path: &str) -> Res<()> {
+pub fn pair(config_path: &str, trust_network: bool) -> Res<()> {
     if !std::io::stdin().is_terminal() {
         return Err("a person has to accept the device: run this in a terminal".into());
     }
-    if ask(config_path, Request::Status)?["password"] != true {
+    let status = ask(config_path, Request::Status)?;
+    if status["password"] != true {
         password(config_path, true)?;
         println!("Write it down: it is not shown again.\n");
     }
+    // Before there is a code or a password to steal: somebody in between
+    // serves a page of their own, so nothing the page shows proves anything.
+    // Only the browser's own certificate window does.
+    if !trust_network {
+        println!("Open https://<address of this computer>:<port> in the browser. At its warning, show the");
+        println!("certificate and type here the first 16 characters of its SHA-256 fingerprint");
+        println!("(not the public key's):");
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line)?;
+        if !fingerprint_matches(&line, &plain(&status["cert"])) {
+            return Err("that is not this computer's certificate: do not type a code or password into that page. \
+                        Somebody may be between the browser and this computer, or it was mistyped"
+                .into());
+        }
+    }
     let opened = ask(config_path, Request::Pair)?;
     println!("Code (two minutes): {}", plain(&opened["code"]));
-    println!("In the browser, open https://<address of this computer>:<port> and type it.");
-    println!("The browser warns about the certificate. Before going on there, its SHA-256 should be:\n    {}", plain(&opened["cert"]));
+    println!("Type it in the browser, with the password.");
     let waiting = loop {
         std::thread::sleep(std::time::Duration::from_millis(500));
         let now = ask(config_path, Request::Pending)?;
@@ -323,27 +349,38 @@ pub async fn status(config_path: &str, show_password: bool) -> Res<()> {
     }
     let _ = show_password; // Only its hash is kept: there is nothing to show.
     let view = crate::settings::view(&config, &crate::settings::Channel::server());
-    println!("Accepting:       {} (sessions through the server: {})", view.approve_mode, view.server_sessions);
+    println!("Accepting:       paired devices with the password");
     println!("Clipboard:       {}", yes(config.allow_clipboard));
-    println!("File transfer:   {} (reaches: {})", yes(config.allow_file_transfer), view.file_access);
+    println!("File transfer:   off (not in browser sessions)");
     #[cfg(target_os = "linux")]
     println!("Wayland capture: {}", view.wayland_capture);
     #[cfg(target_os = "linux")]
     println!("Remote input:    {}", if view.input_ready { "ready (/dev/uinput)" } else { "not available (/dev/uinput is not writable)" });
-    println!(
-        "Server changes:  {}",
-        if config.allow_server_settings { "allowed (the server's administrators may change these settings)" } else { "not allowed (the server may only read them; `set server-settings allow`)" }
-    );
-    println!(
-        "Server updates:  {}",
-        if config.allow_server_update { "allowed (the server's administrators may update this agent to a signed release; `set server-update deny`)" } else { "not allowed (`set server-update allow`)" }
-    );
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fingerprint_is_compared_as_browsers_show_it() {
+        let cert = "ab01cd23ef456789".repeat(4);
+        for yes in ["ab01cd23ef456789", "AB:01:CD:23:EF:45:67:89\n", "ab01 cd23 ef45 6789 ab01", &cert] {
+            assert!(fingerprint_matches(yes, &cert), "{yes}");
+        }
+        for no in ["", "ab01cd23ef45678", "ab01cd23ef456788", "yes", &format!("{cert}0")] {
+            assert!(!fingerprint_matches(no, &cert), "{no}");
+        }
+        assert!(!fingerprint_matches("ab01cd23ef456789", ""));
+    }
+
+    #[test]
+    fn settings_without_effect_are_refused() {
+        for key in [SettingKey::ApproveMode, SettingKey::Direct, SettingKey::LegacyDirect, SettingKey::Server, SettingKey::Password] {
+            assert!(set("/nonexistent/agent_config.json", key, "off").is_err());
+        }
+    }
 
     fn no_stdin(_: &str) -> Res<String> {
         panic!("stdin read")

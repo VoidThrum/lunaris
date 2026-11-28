@@ -31,33 +31,101 @@ const MAX_CONNECTIONS: usize = 256;
 const MAX_BODY: usize = 4 * 1024;
 const MAX_MESSAGE: usize = 256 * 1024;
 const COOKIE: &str = "__Host-lm";
+/// Open WebSockets of one device.
+const MAX_PER_DEVICE: usize = 4;
+const SLOW_EVERY: Duration = Duration::from_secs(1);
 const PING: Duration = Duration::from_secs(15);
 /// A browser that answers no ping is gone.
 const SILENCE: Duration = Duration::from_secs(45);
 const MESSAGES_PER_SEC: f64 = 50.0;
 const MESSAGE_BURST: f64 = 200.0;
 
-/// Who controls this computer: one connection at a time.
+/// Who controls this computer: one connection at a time. And which
+/// connections are open at all.
+///
+/// Ending control closes the stream here and now. The session logic takes
+/// its messages one after the other and may be busy with a slow one, which a
+/// browser can see to: cutting somebody off must not wait in that queue.
 #[derive(Default)]
-pub struct Controller(Mutex<Option<Holder>>);
+pub struct Controller(Mutex<Control>);
+
+#[derive(Default)]
+struct Control {
+    holder: Option<Holder>,
+    /// Open connection -> its device.
+    open: HashMap<String, String>,
+}
 
 struct Holder {
     device: String,
     conn: String,
     tx: mpsc::UnboundedSender<ServerToClientMessage>,
+    /// Closes the stream, once there is one.
+    close: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        if let Some(close) = self.close.take() {
+            close();
+        }
+    }
 }
 
 impl Controller {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Option<Holder>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Control> {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Takes a new connection of `device` in, unless it has too many.
+    fn enter(&self, conn: &str, device: &str) -> bool {
+        let mut control = self.lock();
+        if control.open.values().filter(|d| *d == device).count() >= MAX_PER_DEVICE {
+            return false;
+        }
+        control.open.insert(conn.into(), device.into());
+        true
+    }
+
+    fn leave(&self, conn: &str) {
+        self.lock().open.remove(conn);
+        self.release(conn);
+    }
+
+    /// Whether the session logic still has to look at `sig`: not at what a
+    /// browser that is gone (or no longer in control) left in the queue.
+    pub fn wants(&self, sig: &SignalingMessage) -> bool {
+        let Some(target) = crate::hub::target_of(sig).filter(|t| t.starts_with(super::CONN_PREFIX)) else { return true };
+        match sig {
+            SignalingMessage::EndSession { .. } => true,
+            SignalingMessage::GetCapabilities { .. } => self.lock().open.contains_key(target),
+            _ => self.holds(target),
+        }
+    }
+
+    /// `conn`'s stream is ready; `close` ends it. False (and it was closed)
+    /// when `conn` lost control while it was made.
+    pub fn attach(&self, conn: &str, close: Box<dyn FnOnce() + Send>) -> bool {
+        let mut control = self.lock();
+        match control.holder.as_mut().filter(|h| h.conn == conn) {
+            Some(holder) => {
+                holder.close = Some(close);
+                true
+            }
+            None => {
+                drop(control);
+                close();
+                false
+            }
+        }
     }
 
     /// Takes control for `conn`. The same device takes over from itself
     /// (the connection replaced is returned); another device does not.
     fn claim(&self, device: &str, conn: &str, tx: &mpsc::UnboundedSender<ServerToClientMessage>) -> Result<Option<String>, ()> {
-        let mut held = self.lock();
-        let replaced = match held.as_ref() {
-            Some(h) if h.conn == conn => None,
+        let mut control = self.lock();
+        let replaced = match control.holder.as_ref() {
+            Some(h) if h.conn == conn => return Ok(None),
             Some(h) if h.device != device => return Err(()),
             Some(h) => {
                 let _ = h.tx.send(ServerToClientMessage::Signaling(SignalingMessage::EndSession { target_id: "this".into() }));
@@ -65,24 +133,24 @@ impl Controller {
             }
             None => None,
         };
-        *held = Some(Holder { device: device.into(), conn: conn.into(), tx: tx.clone() });
+        control.holder = Some(Holder { device: device.into(), conn: conn.into(), tx: tx.clone(), close: None });
         Ok(replaced)
     }
 
     fn holds(&self, conn: &str) -> bool {
-        self.lock().as_ref().is_some_and(|h| h.conn == conn)
+        self.lock().holder.as_ref().is_some_and(|h| h.conn == conn)
     }
 
     fn release(&self, conn: &str) {
-        let mut held = self.lock();
-        if held.as_ref().is_some_and(|h| h.conn == conn) {
-            *held = None;
+        let mut control = self.lock();
+        if control.holder.as_ref().is_some_and(|h| h.conn == conn) {
+            control.holder = None;
         }
     }
 
     /// The device in control, for the person at this computer.
     pub fn device(&self) -> Option<String> {
-        self.lock().as_ref().map(|h| h.device.clone())
+        self.lock().holder.as_ref().map(|h| h.device.clone())
     }
 }
 
@@ -131,7 +199,7 @@ struct Open(Mutex<(usize, HashMap<IpAddr, usize>)>);
 struct Slot(Arc<Open>, IpAddr);
 
 impl Slot {
-    fn take(open: &Arc<Open>, ip: IpAddr) -> Option<Self> {
+fn take(open: &Arc<Open>, ip: IpAddr) -> Option<Self> {
         let ip = share(ip);
         let mut o = open.0.lock().unwrap_or_else(|p| p.into_inner());
         let here = o.1.get(&ip).copied().unwrap_or(0);
@@ -319,7 +387,9 @@ struct PairForm {
 async fn pair(State(s): State<Shared>, Extension(peer): Extension<Peer>, form: Result<Json<PairForm>, axum::extract::rejection::JsonRejection>) -> Response {
     let Ok(Json(f)) = form else { return denied() };
     match s.web.access.pair(&f.code, &f.password, &f.name, &f.public_key, peer.ip, Instant::now()).await {
-        Ok((request, check)) => Json(json!({ "request": request, "check": check })).into_response(),
+        // The number to compare stays here: the browser works it out from
+        // the key it made. One that was sent would match whatever happened.
+        Ok((request, _)) => Json(json!({ "request": request })).into_response(),
         Err(e) => e.into_response(),
     }
 }
@@ -419,7 +489,7 @@ struct Gone {
 impl Drop for Gone {
     fn drop(&mut self) {
         self.shared.hub.remove_direct_client(&self.conn);
-        self.shared.web.controller.release(&self.conn);
+        self.shared.web.controller.leave(&self.conn);
         let _ = self.shared.inbound.send(SignalingMessage::EndSession { target_id: self.conn.clone() });
         info!("Web: connection {} closed", self.conn);
     }
@@ -427,28 +497,56 @@ impl Drop for Gone {
 
 async fn run_socket(socket: WebSocket, shared: Shared, token: String, device: String) {
     let conn = format!("{}{}", super::CONN_PREFIX, uuid::Uuid::new_v4());
-    let (tx, mut rx) = mpsc::unbounded_channel::<ServerToClientMessage>();
-    // Before the look at the session below: an end in between is not missed.
-    let mut ended = shared.web.access.ended();
-    let mut running = shared.running.clone();
+    if !shared.web.controller.enter(&conn, &device) {
+        info!("Web: device {device} has too many connections open");
+        return;
+    }
+    let (tx, rx) = mpsc::unbounded_channel::<ServerToClientMessage>();
     shared.hub.add_direct_client(conn.clone(), tx.clone());
     let _gone = Gone { shared: shared.clone(), conn: conn.clone() };
     info!("Web: device {device} connected ({conn})");
-    let (mut out, mut incoming) = socket.split();
-    let mut ping = tokio::time::interval(PING);
-    let (mut heard, mut tokens, mut last) = (Instant::now(), MESSAGE_BURST, Instant::now());
+    // Beside each other: a browser that takes nothing holds up its own
+    // messages, never its end.
+    tokio::select! {
+        biased;
+        _ = session_ends(&shared, &conn, &token) => {}
+        _ = pump(socket, &shared, &conn, &device, tx, rx) => {}
+    }
+}
+
+async fn session_ends(shared: &Shared, conn: &str, token: &str) {
+    // Before the look at the session: an end in between is not missed.
+    let mut ended = shared.web.access.ended();
+    let mut running = shared.running.clone();
+    let access = &shared.web.access;
     loop {
-        // Looked at every time round: after a message, a ping and an end.
         // A page that controls the computer is in use; one that is only open is not.
-        let access = &shared.web.access;
         let now = Instant::now();
-        if (if shared.web.controller.holds(&conn) { access.session(&token, now) } else { access.peek(&token, now) }).is_none() {
-            let _ = out.send(Message::Close(None)).await;
+        if (if shared.web.controller.holds(conn) { access.session(token, now) } else { access.peek(token, now) }).is_none() {
             return;
         }
         tokio::select! {
             _ = running.changed() => return,
             changed = ended.changed() => if changed.is_err() { return },
+            _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+        }
+    }
+}
+
+async fn pump(
+    socket: WebSocket,
+    shared: &Shared,
+    conn: &str,
+    device: &str,
+    tx: mpsc::UnboundedSender<ServerToClientMessage>,
+    mut rx: mpsc::UnboundedReceiver<ServerToClientMessage>,
+) {
+    let (mut out, mut incoming) = socket.split();
+    let mut ping = tokio::time::interval(PING);
+    let (mut heard, mut tokens, mut last) = (Instant::now(), MESSAGE_BURST, Instant::now());
+    let mut slow: HashMap<std::mem::Discriminant<SignalingMessage>, Instant> = HashMap::new();
+    loop {
+        tokio::select! {
             _ = ping.tick() => {
                 if heard.elapsed() > SILENCE || send(&mut out, Message::Ping(Default::default())).await.is_err() {
                     return;
@@ -473,7 +571,20 @@ async fn run_socket(socket: WebSocket, shared: Shared, token: String, device: St
                 tokens -= 1.0;
                 let Message::Text(text) = message else { continue };
                 let Ok(ClientMessage::Signaling(sig)) = serde_json::from_str::<ClientMessage>(&text) else { continue };
-                take(&shared, &conn, &device, &tx, sig);
+                // What takes the session logic long is not asked in a row.
+                if matches!(sig, SignalingMessage::GetCapabilities { .. } | SignalingMessage::RequestSession { .. }) {
+                    let kind = std::mem::discriminant(&sig);
+                    if slow.get(&kind).is_some_and(|at| at.elapsed() < SLOW_EVERY) {
+                        let _ = tx.send(ServerToClientMessage::Signaling(SignalingMessage::Error { message: "too fast".into() }));
+                        continue;
+                    }
+                    // (One that was refused did not take long.)
+                    if take(shared, conn, device, &tx, sig) {
+                        slow.insert(kind, heard);
+                    }
+                    continue;
+                }
+                take(shared, conn, device, &tx, sig);
             }
         }
     }
@@ -487,8 +598,9 @@ async fn send(out: &mut futures_util::stream::SplitSink<WebSocket, Message>, mes
     }
 }
 
-fn take(shared: &Shared, conn: &str, device: &str, tx: &mpsc::UnboundedSender<ServerToClientMessage>, sig: SignalingMessage) {
-    let Some(sig) = admitted(sig, conn) else { return };
+/// Passes a message on to the session logic, when it may be.
+fn take(shared: &Shared, conn: &str, device: &str, tx: &mpsc::UnboundedSender<ServerToClientMessage>, sig: SignalingMessage) -> bool {
+    let Some(sig) = admitted(sig, conn) else { return false };
     let controller = &shared.web.controller;
     match &sig {
         SignalingMessage::GetCapabilities { .. } => {}
@@ -500,14 +612,14 @@ fn take(shared: &Shared, conn: &str, device: &str, tx: &mpsc::UnboundedSender<Se
             Err(()) => {
                 info!("Web: {conn} refused: another device controls this computer");
                 let _ = tx.send(ServerToClientMessage::Signaling(SignalingMessage::Error { message: "busy".into() }));
-                return;
+                return false;
             }
         },
-        _ if !controller.holds(conn) => return,
+        _ if !controller.holds(conn) => return false,
         SignalingMessage::EndSession { .. } => controller.release(conn),
         _ => {}
     }
-    let _ = shared.inbound.send(sig);
+    shared.inbound.send(sig).is_ok()
 }
 
 #[cfg(test)]
@@ -808,6 +920,87 @@ mod tests {
         }
     }
 
+    /// The session logic is busy (nobody reads `inbound`): the stream ends
+    /// all the same, and what is left in the queue is not looked at.
+    #[tokio::test]
+    async fn revoking_closes_the_stream_without_waiting_for_the_session_logic() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mut s = site().await;
+        let b = paired(&s.web.access).await;
+        let cookie = s.cookie(&b).await;
+        let mut ws = s.socket(&cookie).await;
+        say(&mut ws, SignalingMessage::GetCapabilities { target_id: "x".into() }).await;
+        say(&mut ws, request_session(None)).await;
+        let caps = hears(&mut s.inbound).await.unwrap();
+        let request = hears(&mut s.inbound).await.unwrap();
+        let conn = crate::hub::target_of(&request).unwrap().to_string();
+        assert!(s.web.controller.wants(&caps) && s.web.controller.wants(&request));
+        let done = Arc::new(AtomicBool::new(false));
+        let d = done.clone();
+        assert!(s.web.controller.attach(&conn, Box::new(move || d.store(true, Ordering::SeqCst))));
+        s.web.access.revoke(&b.id).unwrap();
+        assert!(closed(&mut ws).await);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(done.load(Ordering::SeqCst), "the stream is closed");
+        assert!(!s.web.controller.wants(&caps) && !s.web.controller.wants(&request));
+        // One that was being made when it happened is closed, not kept.
+        let late = Arc::new(AtomicBool::new(false));
+        let l = late.clone();
+        assert!(!s.web.controller.attach(&conn, Box::new(move || l.store(true, Ordering::SeqCst))));
+        assert!(late.load(Ordering::SeqCst));
+    }
+
+    /// A browser that takes nothing must not put its own end off.
+    #[tokio::test]
+    async fn revoking_does_not_wait_for_a_browser_that_reads_nothing() {
+        let mut s = site().await;
+        let b = paired(&s.web.access).await;
+        let cookie = s.cookie(&b).await;
+        let mut ws = s.socket(&cookie).await;
+        say(&mut ws, request_session(None)).await;
+        assert!(hears(&mut s.inbound).await.is_some());
+        let tx = s.web.controller.lock().holder.as_ref().unwrap().tx.clone();
+        for _ in 0..40 {
+            let _ = tx.send(ServerToClientMessage::Signaling(SignalingMessage::Error { message: "x".repeat(1 << 20) }));
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        s.web.access.revoke(&b.id).unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(s.web.controller.device().is_none());
+        drop(ws);
+    }
+
+    #[tokio::test]
+    async fn a_device_cannot_pile_up_connections_or_slow_questions() {
+        let mut s = site().await;
+        let b = paired(&s.web.access).await;
+        let cookie = s.cookie(&b).await;
+        let mut held = Vec::new();
+        for _ in 0..MAX_PER_DEVICE {
+            held.push(s.socket(&cookie).await);
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(closed(&mut s.socket(&cookie).await).await);
+        while let Ok(_) = s.inbound.try_recv() {}
+        for _ in 0..20 {
+            say(&mut held[0], SignalingMessage::GetCapabilities { target_id: "x".into() }).await;
+        }
+        assert!(hears(&mut s.inbound).await.is_some());
+        assert!(hears(&mut s.inbound).await.is_none());
+    }
+
+    /// The computer's number is not told to the browser.
+    #[tokio::test]
+    async fn the_number_to_compare_is_not_sent() {
+        let s = site().await;
+        let code = s.web.access.open_pairing(Instant::now()).unwrap();
+        let body = json!({"code": code, "password": PW, "name": "x", "public_key": Browser::new().public()}).to_string();
+        let (status, text) = s.post("/api/pair", &body, "").await;
+        assert_eq!(status, 200);
+        let check = s.web.access.pending(Instant::now()).unwrap().check;
+        assert!(!text.contains("check") && !text.contains(&check));
+    }
+
     #[tokio::test]
     async fn a_listener_that_ends_takes_its_sockets_along() {
         let mut s = site().await;
@@ -824,12 +1017,15 @@ mod tests {
     #[tokio::test]
     async fn open_sockets_count_as_connections() {
         let s = site().await;
-        let b = paired(&s.web.access).await;
-        let cookie = s.cookie(&b).await;
         let mut held = Vec::new();
-        for _ in 0..MAX_PER_ADDRESS {
-            held.push(s.socket(&cookie).await);
+        for _ in 0..MAX_PER_ADDRESS / MAX_PER_DEVICE {
+            let b = paired(&s.web.access).await;
+            let cookie = s.cookie(&b).await;
+            for _ in 0..MAX_PER_DEVICE {
+                held.push(s.socket(&cookie).await);
+            }
         }
+        tokio::time::sleep(Duration::from_millis(100)).await;
         let mut over = TcpStream::connect(s.addr).await.unwrap();
         let mut b = [0u8; 1];
         assert!(matches!(tokio::time::timeout(Duration::from_secs(2), over.read(&mut b)).await, Ok(Ok(0)) | Ok(Err(_))));
@@ -842,6 +1038,30 @@ mod tests {
             assert!(admit(&open, no.parse().unwrap()).is_none(), "{no}");
         }
         assert!(admit(&open, "192.168.1.20".parse().unwrap()).is_some());
+    }
+
+    #[test]
+    fn a_stream_belongs_to_the_connection_that_asked_for_it() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let c = Controller::default();
+        let closed = Arc::new(AtomicU32::new(0));
+        let close = || -> Box<dyn FnOnce() + Send> {
+            let closed = closed.clone();
+            Box::new(move || {
+                closed.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        c.claim("d", "old", &tx).unwrap();
+        c.claim("d", "new", &tx).unwrap();
+        // The older window's, finished after the newer one took over.
+        assert!(!c.attach("old", close()));
+        assert_eq!(closed.load(Ordering::SeqCst), 1);
+        assert!(c.attach("new", close()));
+        c.release("old");
+        assert_eq!(closed.load(Ordering::SeqCst), 1);
+        c.release("new");
+        assert_eq!(closed.load(Ordering::SeqCst), 2);
     }
 
     #[test]

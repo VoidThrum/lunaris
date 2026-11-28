@@ -207,7 +207,12 @@ struct Args {
 enum Command {
     /// Add a device (a browser): shows the code to type there, then asks
     /// whether to let it in
-    Pair,
+    Pair {
+        /// Do not compare the certificate: only where nobody can be between
+        /// the browser and this computer (the same machine, a VPN)
+        #[arg(long)]
+        trust_network: bool,
+    },
     /// The devices that may connect
     Devices,
     /// Remove a device; what it has open ends at once
@@ -389,7 +394,7 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
 
     match &args.command {
         Some(Command::Status { show_password }) => return cli::status(&config_path, *show_password).await,
-        Some(Command::Pair) => return cli::pair(&config_path),
+        Some(Command::Pair { trust_network }) => return cli::pair(&config_path, *trust_network),
         Some(Command::Devices) => return cli::devices(&config_path),
         Some(Command::Revoke { id }) => return cli::revoke(&config_path, id),
         Some(Command::Password { random }) => return cli::password(&config_path, *random),
@@ -771,6 +776,12 @@ pub async fn run_agent(
     // folder in unit tests.)
     let dir = (!cfg!(test)).then(config_dir);
     let site = match web::open(dir.as_deref()) {
+        // A config that asks for a person's yes each time: not served rather
+        // than served without it.
+        Ok(_) if approval::ApproveMode::parse(&config.approve_mode) == approval::ApproveMode::Click => {
+            report_error("The web page is not served: approve_mode \"click\" is not supported; remove it from the config".into());
+            None
+        }
         Ok(site) => Some(site),
         Err(e) => {
             // Never with an empty list instead: see web/access.rs.
@@ -822,7 +833,7 @@ pub async fn run_agent(
         // `inbound_tx` stays alive here, so the session logic runs until
         // this future is dropped (GUI stop) even when nothing is connected.
         let restart = tokio::select! {
-            _ = run_session_logic(for_browsers(config.clone()), agent_tx.clone(), &mut inbound_rx) => false,
+            _ = run_session_logic(for_browsers(config.clone()), agent_tx.clone(), &mut inbound_rx, site.as_ref().map(|s| s.web.clone())) => false,
             _ = settings_changes.changed() => true,
         };
         local.stop().await;
@@ -1838,6 +1849,7 @@ async fn run_session_logic(
     config: AgentConfig,
     agent_tx: mpsc::UnboundedSender<AgentMessage>,
     inbound: &mut mpsc::UnboundedReceiver<SignalingMessage>,
+    web: Option<Arc<web::listener::Web>>,
 ) {
     // Stream sessions, by client connection.
     let mut sessions: std::collections::HashMap<String, Arc<BridgeSession>> = std::collections::HashMap::new();
@@ -1847,6 +1859,9 @@ async fn run_session_logic(
         std::collections::HashMap::new();
 
     while let Some(sig) = inbound.recv().await {
+        if web.as_ref().is_some_and(|w| !w.controller.wants(&sig)) {
+            continue;
+        }
         // Answers, candidates and ends of file sessions go to them.
         let sig = match sig {
             SignalingMessage::IncomingFileSession { client_id, ref source_id, .. } if names_source(source_id.as_deref()) => {
@@ -2006,6 +2021,21 @@ async fn run_session_logic(
                         continue;
                     }
                 };
+
+                // Not in control any more (revoked, replaced, gone) since it
+                // asked; from here on losing it closes the connection at once.
+                if let Some(web) = web.as_ref().filter(|_| client_id.starts_with(web::CONN_PREFIX)) {
+                    let pc = session.peer_connection.clone();
+                    let runtime = tokio::runtime::Handle::current();
+                    let close = Box::new(move || {
+                        runtime.spawn(async move {
+                            let _ = pc.close().await;
+                        });
+                    });
+                    if !web.controller.attach(&client_id, close) {
+                        continue;
+                    }
+                }
 
                 // Generate SDP Offer
                 let offer = match session.peer_connection.create_offer(None).await {

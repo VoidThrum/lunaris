@@ -57,10 +57,13 @@ $('pair').addEventListener('submit', async (e) => {
   const key = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
   const publicKey = hex(await crypto.subtle.exportKey('raw', key.publicKey));
   const asked = await call('/api/pair', { code: $('code').value, password: $('pairPassword').value, name: browserName(), public_key: publicKey });
+  const code = $('code').value.replace(/[\s-]/g, '').toUpperCase();
   $('pairPassword').value = '';
   $('code').value = '';
   if (!asked) { say(DENIED); await waitForPairing(); return; }
-  $('number').textContent = asked.check;
+  // Worked out here, from the key made here.
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`lunaris-mini pair v1\n${publicKey}\n${code}`));
+  $('number').textContent = String(new DataView(digest).getUint32(0) % 1000000).padStart(6, '0');
   show('check');
   for (;;) {
     await new Promise((r) => setTimeout(r, 1000));
