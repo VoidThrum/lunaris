@@ -1,22 +1,7 @@
 name: Build and Release
 
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - '.github/workflows/release.yml'
-      - 'scripts/packaging/**'
-      - 'server/**'
-      - 'Dockerfile'
-      - 'agent/**'
-      - 'approval-channel/**'
-      - 'approval-helper/**'
-      - 'client-qml/**'
-      - 'client-desktop/**'
-      - 'updater/**'
-    tags:
-      - 'v*'
+  # Lunaris Mini: manual runs only until it has its own release signing key.
   workflow_dispatch:
 
 permissions:

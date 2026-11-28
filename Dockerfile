@@ -14,7 +14,7 @@
 # can be added and reached through the server itself. Building the agent here would
 # need FFmpeg, PipeWire, VA-API... development files, so the image takes the agent's
 # released x86_64 AppImage instead (unpacked; no FUSE needed), when asked for:
-#   docker build --build-arg AGENT_APPIMAGE_URL=https://github.com/collyn/lunaris/releases/download/v<version>/lunaris-agent-linux-x86_64.AppImage -t lunaris-server .
+#   docker build --build-arg AGENT_APPIMAGE_URL=https://github.com/VoidThrum/lunaris-mini/releases/download/v<version>/lunaris-agent-linux-x86_64.AppImage -t lunaris-server .
 # (the same version as the server; amd64 images only). Without it the image is as
 # before and the Server page says the gateway's agent is not found.
 

@@ -279,7 +279,7 @@ mod tests {
 
     #[test]
     fn only_github_urls_are_fetched() {
-        assert!(split_url("https://github.com/collyn/lunaris/releases/download/v1/SHA256SUMS").is_ok());
+        assert!(split_url("https://github.com/VoidThrum/lunaris-mini/releases/download/v1/SHA256SUMS").is_ok());
         assert!(split_url("https://release-assets.githubusercontent.com/x?y=1").is_ok());
         for bad in [
             "http://github.com/x",

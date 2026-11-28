@@ -118,13 +118,13 @@ mod tests {
     use super::*;
 
     const SAMPLE: &str = r#"{
-        "tag_name": "v0.6.4", "html_url": "https://github.com/collyn/lunaris/releases/tag/v0.6.4",
+        "tag_name": "v0.6.4", "html_url": "https://github.com/VoidThrum/lunaris-mini/releases/tag/v0.6.4",
         "draft": false, "prerelease": false, "body": "Fixes\r\n- one",
         "assets": [
             {"name": "lunaris-agent_0.6.4_amd64.deb", "size": 10,
-             "browser_download_url": "https://github.com/collyn/lunaris/releases/download/v0.6.4/lunaris-agent_0.6.4_amd64.deb"},
+             "browser_download_url": "https://github.com/VoidThrum/lunaris-mini/releases/download/v0.6.4/lunaris-agent_0.6.4_amd64.deb"},
             {"name": "evil.deb", "size": 1, "browser_download_url": "https://example.com/evil.deb"},
-            {"name": "../x", "size": 1, "browser_download_url": "https://github.com/collyn/lunaris/releases/download/v0.6.4/x"}
+            {"name": "../x", "size": 1, "browser_download_url": "https://github.com/VoidThrum/lunaris-mini/releases/download/v0.6.4/x"}
         ]}"#;
 
     #[test]

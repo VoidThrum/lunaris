@@ -7,7 +7,7 @@ services:
       # through the server itself): put the agent's AppImage of the same
       # release in the image (amd64; see the Dockerfile).
       # args:
-      #   AGENT_APPIMAGE_URL: https://github.com/collyn/lunaris/releases/download/v<version>/lunaris-agent-linux-x86_64.AppImage
+      #   AGENT_APPIMAGE_URL: https://github.com/VoidThrum/lunaris-mini/releases/download/v<version>/lunaris-agent-linux-x86_64.AppImage
     container_name: lunaris-server
     restart: unless-stopped
     ports:

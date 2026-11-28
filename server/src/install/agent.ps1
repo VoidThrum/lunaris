@@ -40,7 +40,7 @@ $CertSha256 = '@@CERT_SHA256@@'
 # SHA-256 of the installer, from the release's signed SHA256SUMS as the
 # server checked it (empty: from SHA256SUMS below).
 $PinnedInstaller = '@@SHA256_INSTALLER@@'
-$ReleaseBase = "https://github.com/collyn/lunaris/releases/download/v$Version"
+$ReleaseBase = "https://github.com/VoidThrum/lunaris-mini/releases/download/v$Version"
 $AppName = 'Lunaris Agent'
 
 function Fail([string]$Message) {

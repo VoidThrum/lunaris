@@ -64,7 +64,7 @@ test('how to update follows how the server was installed', async () => {
   assert.match(service, /sudo \.\/lunaris-server-linux-x86_64\/lunaris-server install/);
   assert.match(updateSteps('docker', 'x86_64', '0.8.1')[0].command!, /git checkout v0\.8\.1\ndocker compose up -d --build/);
   assert.equal(updateSteps('windows', 'x86_64', '0.8.1')[0].command, undefined);
-  assert.equal(windowsInstallerUrl('0.8.1'), 'https://github.com/collyn/lunaris/releases/download/v0.8.1/lunaris-server-installer-windows.exe');
+  assert.equal(windowsInstallerUrl('0.8.1'), 'https://github.com/VoidThrum/lunaris-mini/releases/download/v0.8.1/lunaris-server-installer-windows.exe');
   assert.deepEqual(parseServerInfo({ version: '0.8.1', install: { kind: 'service', arch: 'aarch64' } })!.install, { kind: 'service', arch: 'aarch64' });
   assert.equal(parseServerInfo({ version: '0.8.1', install: { kind: 'other' } })!.install, undefined, 'an unknown kind is left out');
 });

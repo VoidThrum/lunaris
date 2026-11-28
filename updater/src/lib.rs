@@ -12,13 +12,13 @@ pub mod verify;
 pub mod version;
 
 /// GitHub repository the releases come from.
-pub const REPO: &str = "collyn/lunaris";
+pub const REPO: &str = "VoidThrum/lunaris-mini";
 /// The latest stable release (GitHub leaves drafts and prereleases out).
-pub const LATEST_RELEASE_API: &str = "https://api.github.com/repos/collyn/lunaris/releases/latest";
+pub const LATEST_RELEASE_API: &str = "https://api.github.com/repos/VoidThrum/lunaris-mini/releases/latest";
 /// Where a person downloads a release by hand.
-pub const RELEASES_PAGE: &str = "https://github.com/collyn/lunaris/releases/latest";
+pub const RELEASES_PAGE: &str = "https://github.com/VoidThrum/lunaris-mini/releases/latest";
 /// Release files are only ever downloaded from under this address.
-pub const DOWNLOAD_PREFIX: &str = "https://github.com/collyn/lunaris/releases/download/";
+pub const DOWNLOAD_PREFIX: &str = "https://github.com/VoidThrum/lunaris-mini/releases/download/";
 /// Generic User-Agent: nothing about the user or the computer is sent.
 pub const USER_AGENT: &str = "lunaris-updater";
 /// This build's version (the workspace version, root Cargo.toml).

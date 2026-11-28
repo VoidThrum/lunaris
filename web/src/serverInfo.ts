@@ -58,9 +58,9 @@ export function parseGateway(body: unknown): GatewayInfo | undefined {
 export const gatewayRunning = (g: GatewayInfo | undefined): boolean => !!g && g.state === 'running';
 
 export const DEFAULT_LINKS: ServerLinks = {
-  website: 'https://github.com/collyn/lunaris',
-  issues: 'https://github.com/collyn/lunaris/issues',
-  releases: 'https://github.com/collyn/lunaris/releases',
+  website: 'https://github.com/VoidThrum/lunaris-mini',
+  issues: 'https://github.com/VoidThrum/lunaris-mini/issues',
+  releases: 'https://github.com/VoidThrum/lunaris-mini/releases',
 };
 
 const str = (v: unknown): string | undefined => (typeof v === 'string' ? v : undefined);
@@ -117,7 +117,7 @@ export const webVersion = (): string => (typeof __APP_VERSION__ === 'string' ? _
 /** One step of "How to update": a sentence, and a command to copy when there is one. */
 export type UpdateStep = { text: string; command?: string };
 
-const DOWNLOAD = 'https://github.com/collyn/lunaris/releases/download';
+const DOWNLOAD = 'https://github.com/VoidThrum/lunaris-mini/releases/download';
 
 /** What updates this server to `version` (its install kind and machine).
  *  The sentences are English keys for t(); `%1` in them is the version. */

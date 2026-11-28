@@ -1,3 +1,16 @@
+# Lunaris Mini
+
+A smaller, independent fork of [Lunaris](https://github.com/collyn/lunaris)
+by [collyn](https://github.com/collyn) and contributors.
+
+Not an official Lunaris release and not maintained by the Lunaris authors.
+Please report Lunaris Mini issues [here](https://github.com/VoidThrum/lunaris-mini/issues), not upstream.
+Licensed under GPL-3.0-or-later, same as Lunaris. Modified from Lunaris 0.8.10 since 2026-11-29.
+
+The original Lunaris README follows; its download links and install commands are for the original Lunaris.
+
+---
+
 <p align="center">
   <img src="client-qml/qml/icon.png" alt="Lunaris" width="128" />
 </p>

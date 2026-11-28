@@ -8,9 +8,9 @@ use axum::Json;
 
 use crate::{auth::AuthenticatedUser, paths, tls, update_notice};
 
-pub const WEBSITE: &str = "https://github.com/collyn/lunaris";
-pub const ISSUES: &str = "https://github.com/collyn/lunaris/issues";
-pub const RELEASES: &str = "https://github.com/collyn/lunaris/releases";
+pub const WEBSITE: &str = "https://github.com/VoidThrum/lunaris-mini";
+pub const ISSUES: &str = "https://github.com/VoidThrum/lunaris-mini/issues";
+pub const RELEASES: &str = "https://github.com/VoidThrum/lunaris-mini/releases";
 
 /// Where the database and keys are: LUNARIS_DATA_DIR, else the working directory.
 fn data_dir_text() -> String {

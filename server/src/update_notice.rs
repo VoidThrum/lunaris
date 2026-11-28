@@ -57,7 +57,7 @@ pub fn is_newer(latest: &str) -> bool {
 }
 
 const HOST: &str = "api.github.com";
-const PATH: &str = "/repos/collyn/lunaris/releases/latest";
+const PATH: &str = "/repos/VoidThrum/lunaris-mini/releases/latest";
 
 /// Turns the notice on (the standalone server binary).
 pub fn enable() {

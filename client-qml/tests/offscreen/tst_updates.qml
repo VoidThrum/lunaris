@@ -48,7 +48,7 @@ Item {
     function release(extra) {
         var s = { state: "available", current: "0.6.3", latest: "0.6.4",
                   notes: "Fixes\n- Faster video on Intel\n- The agent restarts after an update",
-                  releaseUrl: "https://github.com/collyn/lunaris/releases/tag/v0.6.4",
+                  releaseUrl: "https://github.com/VoidThrum/lunaris-mini/releases/tag/v0.6.4",
                   canInstall: true, manualReason: "", manualMessage: "", progress: 0,
                   error: "", errorKind: "", autoCheck: true, lastChecked: 0, installKind: "deb" };
         for (var k in extra) s[k] = extra[k];

@@ -425,7 +425,7 @@ mod tests {
         assert_eq!(path, dir.path().join(NAME));
         // Only the project's release addresses were asked, the list first.
         let asked = r.asked.borrow();
-        assert!(asked.iter().all(|u| u.starts_with("https://github.com/collyn/lunaris/releases/download/v0.9.0/")), "{asked:?}");
+        assert!(asked.iter().all(|u| u.starts_with("https://github.com/VoidThrum/lunaris-mini/releases/download/v0.9.0/")), "{asked:?}");
         assert!(asked[0].ends_with("/SHA256SUMS") && asked[2].ends_with(NAME));
     }
 
@@ -497,7 +497,7 @@ mod tests {
         for kind in [common::INSTALL_DEB, common::INSTALL_APPIMAGE, common::INSTALL_PACKAGE, common::INSTALL_MANUAL, ""] {
             assert!(!can_install(kind), "{kind}");
         }
-        assert_eq!(release_url("0.9.0", NAME), "https://github.com/collyn/lunaris/releases/download/v0.9.0/lunaris-agent-installer-windows.exe");
+        assert_eq!(release_url("0.9.0", NAME), "https://github.com/VoidThrum/lunaris-mini/releases/download/v0.9.0/lunaris-agent-installer-windows.exe");
         assert_eq!(update_dir(r"/var/lib/x/agent_config.json"), Path::new("/var/lib/x/update"));
     }
 

@@ -51,7 +51,7 @@ RELEASE_KEY='@@RELEASE_KEY@@'
 PINNED_AGENT_DEB='@@SHA256_AGENT_DEB@@'
 PINNED_HELPER_DEB='@@SHA256_HELPER_DEB@@'
 PINNED_APPIMAGE='@@SHA256_APPIMAGE@@'
-RELEASE_BASE="https://github.com/collyn/lunaris/releases/download/v${VERSION}"
+RELEASE_BASE="https://github.com/VoidThrum/lunaris-mini/releases/download/v${VERSION}"
 INSTALL_DIR=/opt/lunaris-agent
 SYSTEM_DATA=/var/lib/lunaris-agent
 
