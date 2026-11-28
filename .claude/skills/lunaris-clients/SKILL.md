@@ -20,6 +20,8 @@ A change to what is sent or shown usually belongs in `web` AND `client-qml`. Pai
 
 Chat and the dashboard are web only.
 
+Read before working there: [web-ui.md](web-ui.md) (App.tsx, CSS, texts), [native-video.md](native-video.md) (decoder, GPU presentation, QML window, native input).
+
 ## Data channels (the agent creates them)
 
 | Label | Delivery | Content |

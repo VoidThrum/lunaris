@@ -27,7 +27,7 @@ create_screen_capture -> MediaPipeline::run -> create_encoder -> MediaEvent
 | X11 capture | NvFBC, DRM/KMS, PipeWire, X11 |
 | Windows capture | DXGI Desktop Duplication |
 | Encoder, Linux | FFmpeg: NVENC, VAAPI, QSV, x264, SVT-AV1 |
-| Encoder, Windows | native D3D11: NVENC, AMF, QSV; see `WindowsAutoEncoder` for the fallback |
+| Encoder, Windows | by the GPU that captures: NVIDIA native NVENC (H.264 only), AMD FFmpeg AMF then native AMF, Intel native QSV. No software fallback unless FFmpeg is forced. Details: [encoders.md](encoders.md) |
 | Input, Wayland | uinput, then XTest (does not reach Wayland windows) |
 | Input, X11 | XTest, then uinput |
 | Input, Windows | SendInput; not elevated: blocked by UIPI without an error to the viewer |
