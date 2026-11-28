@@ -61,6 +61,8 @@ squashfs-root/
 # Claude/agent directory (except skill files)
 .claude/*
 !.claude/skills/
+!.claude/hooks/
+!.claude/settings.json
 # GitNexus skills are generated per machine by `gitnexus analyze`
 .claude/skills/gitnexus/
 
@@ -74,3 +76,4 @@ build-dir/
 *.pem
 agent.log*
 *.log.*
+__pycache__/

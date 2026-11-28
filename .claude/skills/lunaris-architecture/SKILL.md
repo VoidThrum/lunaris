@@ -1,0 +1,38 @@
+---
+name: lunaris-architecture
+description: Use when finding where something lives in Lunaris Mini, understanding how server, agent, web, client-qml, approval helper, common or updater fit together, or judging what a change reaches.
+---
+
+# Lunaris Mini architecture
+
+Remote desktop. The server signals and manages; picture, sound and input go over WebRTC between viewer and agent (through TURN when needed), never through the server's API.
+
+```
+web (React) / client-qml  --WebSocket /ws/client--> server <--/ws/agent-- agent
+          \______________ WebRTC: media + data channels ______________/
+server --links.rs--> agent direct.rs /ws/server    (computer added by address)
+server --gateway.rs--> child agent --bridge-only    (computers of other types)
+approval-helper <--approval-channel (local)--> agent
+```
+
+| Part | Start from | Notes |
+|---|---|---|
+| `common` | `src/lib.rs` | Every message: `SignalingMessage`, `AgentMessage`, `ServerToAgentMessage`, `ClientMessage` |
+| `server` | `src/lib.rs` | All routes. `signaling.rs` sessions, `links.rs` by address, `host_settings.rs`, `sources.rs`, `gateway.rs`, `security.rs`, `install.rs` |
+| `agent` | `src/lib.rs` | `run_agent`. `bridge.rs` one viewer's WebRTC session, `media_hub.rs` shared capture/encoder, `direct.rs` no-server access, `files.rs`, `settings.rs`, `pairing.rs` (`AgentConfig`), `cli.rs` |
+| agent as a *client* of other types | `agent/src/connector/` | `sunshine/`, `rustdesk.rs`, `rdp/`, `vnc/`; `media.rs` and `sources.rs` are shared by all of them |
+| agent as a RustDesk *host* | `agent/src/rustdesk/` | A listener, separate from the connector; says it is ported from AGPL-3.0 code |
+| `web` | `src/App.tsx` | `components/StreamPlayer.tsx` is the viewer; plain `.ts` modules hold the tested logic |
+| `client-qml` | `src/bridge.rs`, `qml/main.qml` | Native viewer; `client-desktop` is its program. Depends on `agent` |
+| `approval-helper` | `src/helper.rs` | Optional tray; channel in `approval-channel` |
+| `updater` | `src/lib.rs` | Release address, versions, signature check; used by agent and server |
+
+## Constraints that cross files
+
+- Old agents and old servers must keep working: messages only grow (lunaris-recipes).
+- Two copies kept in step by test vectors: the direct handshake, `agent/src/direct/handshake.rs` and `server/src/links.rs`.
+- Both viewers: a viewer feature usually needs `web` and `client-qml`.
+- Linux (X11, Wayland), Windows service (SYSTEM) and user agent differ. Check every `cfg(target_os)` branch beside the change.
+- What a person at the computer chose is never widened from the server (`remote_widening`).
+- Passwords and source fields are never logged and never returned in listings.
+- `lunaris-*` crate names stay: renaming them breaks upstream merges.
