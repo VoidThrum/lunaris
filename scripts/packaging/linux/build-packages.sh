@@ -92,13 +92,13 @@ build_binaries() {
     # approval helper and the client do.
     cargo build --release --locked -p agent -p approval-helper -p client-desktop \
         --features agent/static-ffmpeg,client-desktop/static-ffmpeg --target-dir "$TARGET"
-    for b in lunaris-agent client-desktop; do
+    for b in lunaris-mini client-desktop; do
         if ldd "$TARGET/release/$b" | grep -qE 'libav(codec|util)|libx264'; then
             echo "error: $b still links FFmpeg dynamically" >&2; exit 1
         fi
     done
-    if ldd "$TARGET/release/lunaris-agent" | grep -q 'libQt6'; then
-        echo "error: lunaris-agent links Qt" >&2; exit 1
+    if ldd "$TARGET/release/lunaris-mini" | grep -q 'libQt6'; then
+        echo "error: lunaris-mini links Qt" >&2; exit 1
     fi
 }
 
@@ -118,7 +118,7 @@ arch)
     version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)"
     id builder >/dev/null 2>&1 || useradd -m builder
     work="$(mktemp -d)"
-    cp scripts/packaging/arch/PKGBUILD scripts/packaging/arch/lunaris-agent.install "$work/"
+    cp scripts/packaging/arch/PKGBUILD scripts/packaging/arch/lunaris-mini.install "$work/"
     sed -i "s/^pkgver=.*/pkgver=$version/" "$work/PKGBUILD"
     git config --global --add safe.directory "$ROOT"
     git -C "$ROOT" archive --prefix="lunaris-$version/" -o "$work/lunaris-$version.tar.gz" HEAD

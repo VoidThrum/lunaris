@@ -1,12 +1,12 @@
 # Lunaris Mini: một bộ cài, điều khiển từ trình duyệt trong LAN/VPN
 
-Trạng thái: **chờ duyệt**. Chưa sửa code sản phẩm.
+Trạng thái: **đã duyệt 2026-11-29**. Cổng 6868; tên, thư mục, dịch vụ, socket riêng (`lunaris-mini`), cài song song bản gốc không đụng nhau. Không merge upstream, chỉ nhặt bản vá.
 
 ## Mục đích
 
 Người dùng cài một thứ lên máy cần điều khiển, rồi mở trình duyệt ở máy khác trong cùng LAN/VPN là điều khiển được. Không phải biết agent, server hay client. Chỉ làm remote, nhanh và mượt.
 
-**Không được xảy ra:** ai mở `ip:8443` cũng xem hay điều khiển được máy; phải cấu hình mới chạy; chậm hơn bản gốc trên cùng máy.
+**Không được xảy ra:** ai mở `ip:6868` cũng xem hay điều khiển được máy; phải cấu hình mới chạy; chậm hơn bản gốc trên cùng máy.
 
 **Không làm:** đi qua Internet, nhiều người dùng và phân quyền, quản lý nhiều máy, kết nối Sunshine/RustDesk/RDP/VNC.
 
@@ -25,7 +25,7 @@ Cách dựng A: **đưa web vào agent**, không nhét cả `server` hiện có 
 ```
 Máy bị điều khiển (cài Lunaris Mini)                 Máy điều khiển (trình duyệt)
 ┌────────────────────────────────────┐
-│ dịch vụ lunaris-mini               │   HTTPS/WSS :8443
+│ dịch vụ lunaris-mini               │   HTTPS/WSS :6868
 │  web + đăng nhập + signaling       │ <───────────────────  trang web
 │  quay hình, encoder, input         │ <═══════════════════> WebRTC (hình, tiếng, phím, chuột)
 └───────┬────────────────────────────┘
@@ -55,7 +55,7 @@ Máy gửi nonce; trình duyệt ký nonce, origin và vân tay chứng chỉ do
 - Mật khẩu: máy tự sinh, mạnh; tự đặt thì tối thiểu 12 ký tự. Lưu bằng Argon2id, không lưu chữ thường (hiện tại `direct_password` lưu chữ thường).
 - Phiên: cookie `__Host-`, Secure, HttpOnly, SameSite=Strict; hết sau 30 phút không dùng, tối đa 12 giờ; mất khi đổi mật khẩu hay thu hồi thiết bị, và cắt luôn kết nối đang chạy.
 
-### Cổng 8443 trước khi đăng nhập
+### Cổng 6868 trước khi đăng nhập
 
 - Chỉ có: trang tĩnh, ghép, đăng nhập. **Không** có tên máy, danh sách màn hình, signaling, WebSocket hay WebRTC.
 - Chỉ TLS. Bỏ hẳn `ws://` và mật khẩu trong URL (hiện **đang bật mặc định**).
@@ -75,7 +75,7 @@ Máy gửi nonce; trình duyệt ký nonce, origin và vân tay chứng chỉ do
 
 ### Cài đặt
 
-- Windows: luật tường lửa chỉ profile Private/Domain, chỉ cổng 8443 TCP và một dải UDP cố định cho WebRTC. Hiện luật mở **mọi** cổng của chương trình trên mọi profile.
+- Windows: luật tường lửa chỉ profile Private/Domain, chỉ cổng 6868 TCP và một dải UDP cố định cho WebRTC. Hiện luật mở **mọi** cổng của chương trình trên mọi profile.
 - Cổng nghe web tách khỏi tiến trình SYSTEM trên Windows nếu đo thấy không ảnh hưởng độ trễ; nếu chưa tách được thì ghi rõ là rủi ro còn lại.
 - Khóa và cấu hình chỉ chủ/Administrators đọc được. Chưa ghép thiết bị nào thì web chỉ nói "Mở Lunaris Mini trên máy này để thêm thiết bị".
 
@@ -138,4 +138,4 @@ Thư viện HTTP trong agent (dự kiến `axum`, đã có trong lock), cách ch
 
 ## Người viết tự quyết, sửa được
 
-Cổng 8443; tên lệnh `lunaris-mini`; bỏ file, chat, gamepad, game mouse, client native ở bản đầu; clipboard mặc định tắt; một người điều khiển; chỉ Windows và .deb.
+Cổng 6868; tên lệnh `lunaris-mini`; bỏ file, chat, gamepad, game mouse, client native ở bản đầu; clipboard mặc định tắt; một người điều khiển; chỉ Windows và .deb.

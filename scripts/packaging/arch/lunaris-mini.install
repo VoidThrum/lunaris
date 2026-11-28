@@ -5,9 +5,9 @@ post_install() {
   echo "Remote keyboard/mouse use /dev/uinput (udev rule installed)."
   # Unattended screen capture on Wayland (no portal prompt).
   systemctl daemon-reload 2>/dev/null || true
-  systemctl enable --now lunaris-capture.service 2>/dev/null || true
-  echo "Join a Lunaris server: lunaris-agent --enroll --server URL (as the desktop user),"
-  echo "or on a headless machine: sudo lunaris-agent --system --enroll --server URL."
+  systemctl enable --now lunaris-mini-capture.service 2>/dev/null || true
+  echo "Join a Lunaris server: lunaris-mini --enroll --server URL (as the desktop user),"
+  echo "or on a headless machine: sudo lunaris-mini --system --enroll --server URL."
 }
 post_upgrade() {
   modprobe uinput 2>/dev/null || true
@@ -15,11 +15,11 @@ post_upgrade() {
   udevadm trigger --subsystem-match=misc --sysname-match=uinput 2>/dev/null || true
   systemctl daemon-reload 2>/dev/null || true
   # Runs while enabled, also when something stopped it.
-  if systemctl -q is-enabled lunaris-capture.service 2>/dev/null; then
-    systemctl restart lunaris-capture.service 2>/dev/null || true
+  if systemctl -q is-enabled lunaris-mini-capture.service 2>/dev/null; then
+    systemctl restart lunaris-mini-capture.service 2>/dev/null || true
   fi
-  systemctl try-restart lunaris-agent-system.service 2>/dev/null || true
+  systemctl try-restart lunaris-mini-system.service 2>/dev/null || true
 }
 pre_remove() {
-  systemctl disable --now lunaris-capture.service lunaris-agent-system.service 2>/dev/null || true
+  systemctl disable --now lunaris-mini-capture.service lunaris-mini-system.service 2>/dev/null || true
 }

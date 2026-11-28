@@ -3,7 +3,7 @@
 //!
 //! Only when the person here allows it: "Allow the server to change this
 //! computer's settings" (`allow_server_settings` of the config, off by
-//! default) is set on the computer with `lunaris-agent set server-settings
+//! default) is set on the computer with `lunaris-mini set server-settings
 //! allow` or `--allow-server-settings`, and never from the server. While it is off the
 //! server gets the settings to read (never the access password) and every
 //! change is refused. The password is sent only when asked for on its own
@@ -48,7 +48,7 @@ pub struct Channel {
     /// That server proved the access password (always for the server this
     /// agent connects to itself).
     pub trusted: bool,
-    /// On this computer (`lunaris-agent set`), not from any server: only
+    /// On this computer (`lunaris-mini set`), not from any server: only
     /// this may widen what remote people reach (`remote_widening`).
     pub local: bool,
 }
@@ -63,7 +63,7 @@ impl Channel {
         Self { via, link: true, trusted, local: false }
     }
 
-    /// `lunaris-agent set` on this computer.
+    /// `lunaris-mini set` on this computer.
     pub fn local() -> Self {
         Self { via: "this computer".into(), link: false, trusted: true, local: true }
     }
@@ -122,8 +122,8 @@ fn invalid(text: &str) -> Refusal {
 
 const LINKED: &str = "This computer was added to the server by its address: direct access (on, port, password) cannot be changed from there, or the server could not reach it again. Change it on the computer.";
 
-const LOCAL_ONLY_FILES: &str = "File transfer can be given the whole disk only on that computer (`lunaris-agent set file-access full`)";
-const LOCAL_ONLY_SESSIONS: &str = "Sessions through the server are asked about at that computer: only the person there can change that (`lunaris-agent set server-sessions trusted`)";
+const LOCAL_ONLY_FILES: &str = "File transfer can be given the whole disk only on that computer (`lunaris-mini set file-access full`)";
+const LOCAL_ONLY_SESSIONS: &str = "Sessions through the server are asked about at that computer: only the person there can change that (`lunaris-mini set server-sessions trusted`)";
 
 /// A change from a server that would give remote people more than the
 /// person here chose: the whole disk (or a folder outside the home folder)

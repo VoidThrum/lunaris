@@ -6,7 +6,7 @@ license.workspace = true
 description = "Optional tray program that asks the person at a computer to accept connections for the Lunaris agent running as a daemon"
 
 [[bin]]
-name = "lunaris-approval-helper"
+name = "lunaris-mini-helper"
 path = "src/main.rs"
 
 [dependencies]

@@ -1,4 +1,4 @@
-//! `lunaris-agent status` and `lunaris-agent set`: what the agent window
+//! `lunaris-mini status` and `lunaris-mini set`: what the agent window
 //! once showed and changed, on the command line. The same settings are
 //! changed from the server's web page (settings.rs) when this computer
 //! allows it.
@@ -159,7 +159,7 @@ fn apply(config: &mut AgentConfig, key: SettingKey, value: &str, stdin: impl FnO
     Ok(())
 }
 
-/// `lunaris-agent set KEY VALUE`.
+/// `lunaris-mini set KEY VALUE`.
 pub fn set(config_path: &str, key: SettingKey, value: &str) -> Res<()> {
     let mut config = load_or_new(config_path)?;
     apply(&mut config, key, value, read_stdin_line)?;
@@ -181,17 +181,17 @@ fn server_warning(server_url: &str) -> Option<&'static str> {
         return None;
     }
     (crate::server_transport(&crate::server_ws_url(server_url)) == crate::ServerTransport::Plain)
-        .then_some("WARNING: unencrypted connection to the server (ws://); use its wss:// address: `lunaris-agent set server wss://...`")
+        .then_some("WARNING: unencrypted connection to the server (ws://); use its wss:// address: `lunaris-mini set server wss://...`")
 }
 
 fn restart_hint(config_path: &str) -> String {
     let system = crate::system_config_path().is_some_and(|p| p.to_string_lossy() == config_path);
     if cfg!(target_os = "windows") {
-        "restart the LunarisAgentService service (Restart-Service LunarisAgentService)".into()
+        "restart the LunarisMiniService service (Restart-Service LunarisMiniService)".into()
     } else if system {
-        "sudo systemctl restart lunaris-agent-system".into()
+        "sudo systemctl restart lunaris-mini-system".into()
     } else {
-        "systemctl --user restart lunaris-agent".into()
+        "systemctl --user restart lunaris-mini".into()
     }
 }
 
@@ -203,12 +203,12 @@ fn yes(b: bool) -> &'static str {
     }
 }
 
-/// `lunaris-agent status`.
+/// `lunaris-mini status`.
 pub async fn status(config_path: &str, show_password: bool) -> Res<()> {
     println!("Lunaris agent {}", env!("CARGO_PKG_VERSION"));
     println!("Config:          {config_path}");
     if !std::path::Path::new(config_path).exists() {
-        println!("Not set up: no config yet. Join a server with `lunaris-agent --enroll --server URL` (install token in LUNARIS_INSTALL_TOKEN).");
+        println!("Not set up: no config yet. Join a server with `lunaris-mini --enroll --server URL` (install token in LUNARIS_INSTALL_TOKEN).");
         return Ok(());
     }
     let config = crate::pairing::load_config(config_path).map_err(|e| format!("cannot read {config_path}: {e}"))?;

@@ -3,7 +3,7 @@
 # (see build-appimages.sh).
 #
 # Usage: make-appimage.sh <agent|client-desktop|client-qml> <binary> <output-dir>
-#   agent           Lunaris-Agent-<version>-x86_64.AppImage   (lunaris-agent: command line, no Qt)
+#   agent           Lunaris-Agent-<version>-x86_64.AppImage   (lunaris-mini: command line, no Qt)
 #   client-desktop  client-desktop-x86_64.AppImage            (the stream window, opened from the server's web page)
 #   client-qml      client-qml-x86_64.AppImage                (the same program, kept for old links)
 #
@@ -21,10 +21,10 @@ DEPS=/opt/deps
 
 case "$VARIANT" in
     agent)
-        NAME=lunaris-agent TITLE="Lunaris Agent" ICON_NAME=lunaris-agent
+        NAME=lunaris-mini TITLE="Lunaris Mini" ICON_NAME=lunaris-mini
         COMMENT="Share this computer with a Lunaris server (command line)"
         QML_DIR="" ICON_SRC="$ROOT/approval-helper/qml/icons/icon.png" ICON_SIZE=256
-        EXEC=lunaris-agent MIME="" CONFIG_DIR=lunaris-agent QT=0
+        EXEC=lunaris-mini MIME="" CONFIG_DIR=lunaris-mini QT=0
         OUTFILE="$OUT/Lunaris-Agent-${VERSION}-x86_64.AppImage" SMOKE_ARGS=()
         ;;
     client-desktop)

@@ -963,7 +963,7 @@ async fn handle_connection(stream: TcpStream, peer: SocketAddr, slot: UnauthSlot
         // Its password (if any) crossed the network readable by anyone.
         warn!(
             "Direct connection from {} is a legacy one: plain ws://, password in the URL, unencrypted (older client). \
-             Update that app; `lunaris-agent set legacy-direct off` refuses these",
+             Update that app; `lunaris-mini set legacy-direct off` refuses these",
             ip
         );
     }

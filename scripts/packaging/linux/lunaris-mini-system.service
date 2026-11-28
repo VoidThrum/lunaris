@@ -2,31 +2,31 @@
 # server without a desktop): reaches the computers of other types added
 # through it (RDP, VNC, Sunshine, ... "sources") and offers direct and
 # RustDesk access, managed from the Lunaris server's web page. It shares no
-# screen: there is no desktop session here (the lunaris-capture service only
+# screen: there is no desktop session here (the lunaris-mini-capture service only
 # serves the agent of the user at the local screen; desktops use the user
-# service lunaris-agent.service).
+# service lunaris-mini.service).
 #
-# Installed (not enabled) by the lunaris-agent package. Join a server and
+# Installed (not enabled) by the lunaris-mini package. Join a server and
 # start it with
-#   sudo LUNARIS_INSTALL_TOKEN=lit_... lunaris-agent --system --enroll --server https://SERVER
+#   sudo LUNARIS_INSTALL_TOKEN=lit_... lunaris-mini --system --enroll --server https://SERVER
 # which writes the config and runs `systemctl enable --now` on this unit.
-# Settings: sudo lunaris-agent --system status | set KEY VALUE
-# Data: /var/lib/lunaris-agent (config with the agent key, owned by the
-# lunaris-agent user). Log: journalctl -u lunaris-agent-system
+# Settings: sudo lunaris-mini --system status | set KEY VALUE
+# Data: /var/lib/lunaris-mini (config with the agent key, owned by the
+# lunaris-mini user). Log: journalctl -u lunaris-mini-system
 [Unit]
 Description=Lunaris agent (headless system service)
 Documentation=https://github.com/collyn/lunaris
 After=network-online.target
 Wants=network-online.target
-ConditionPathExists=/var/lib/lunaris-agent/agent_config.json
+ConditionPathExists=/var/lib/lunaris-mini/agent_config.json
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/lunaris-agent --cli --config /var/lib/lunaris-agent/agent_config.json
-User=lunaris-agent
-Group=lunaris-agent
-WorkingDirectory=/var/lib/lunaris-agent
-StateDirectory=lunaris-agent
+ExecStart=/usr/bin/lunaris-mini --cli --config /var/lib/lunaris-mini/agent_config.json
+User=lunaris-mini
+Group=lunaris-mini
+WorkingDirectory=/var/lib/lunaris-mini
+StateDirectory=lunaris-mini
 StateDirectoryMode=0700
 # always: a stray kill (`pkill lunaris`) brings it back; `systemctl stop`
 # still stops it.
@@ -41,8 +41,8 @@ ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 # Devices: GPU encoders (DRM render nodes, NVIDIA) and /dev/uinput for
-# remote input, nothing else. The lunaris-agent user is in the video,
-# render and input groups (lunaris-agent.sysusers).
+# remote input, nothing else. The lunaris-mini user is in the video,
+# render and input groups (lunaris-mini.sysusers).
 DevicePolicy=closed
 DeviceAllow=char-drm rw
 DeviceAllow=char-nvidia-frontend rw

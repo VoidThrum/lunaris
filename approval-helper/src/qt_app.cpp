@@ -40,7 +40,7 @@ void lunaris_helper_chat_send(const char *text, const char *file_path);
 namespace {
 // QApplication keeps references to argc/argv for its whole lifetime.
 int g_argc = 1;
-char g_arg0[] = "lunaris-approval-helper";
+char g_arg0[] = "lunaris-mini-helper";
 char *g_argv[] = {g_arg0, nullptr};
 QApplication *g_app = nullptr;
 QSystemTrayIcon *g_tray = nullptr;
@@ -274,7 +274,7 @@ void create_tray() {
     QObject::connect(quit, &QAction::triggered, [] { QApplication::quit(); });
 
     g_tray = new QSystemTrayIcon(QIcon(QStringLiteral(":/icons/icon.png")));
-    g_tray->setToolTip(QStringLiteral("Lunaris Agent"));
+    g_tray->setToolTip(QStringLiteral("Lunaris Mini"));
     g_tray->setContextMenu(menu);
     // A left click shows the same menu (Windows gives it only the right).
     QObject::connect(g_tray, &QSystemTrayIcon::activated, [menu](QSystemTrayIcon::ActivationReason reason) {

@@ -3,11 +3,11 @@ name = "agent"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The Lunaris agent: the library and the lunaris-agent command-line program (daemon, no GUI)"
+description = "The Lunaris agent: the library and the lunaris-mini command-line program (daemon, no GUI)"
 
 # The shipped program (Linux packages, Windows service and installer).
 [[bin]]
-name = "lunaris-agent"
+name = "lunaris-mini"
 path = "src/main.rs"
 
 [features]

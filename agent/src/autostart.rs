@@ -1,18 +1,18 @@
 //! Linux: how the agent gets started, set up by `--enroll`.
 //!
 //! - A desktop computer (`--enroll` as the desktop user): the systemd *user*
-//!   service `lunaris-agent.service`, started with the graphical session
+//!   service `lunaris-mini.service`, started with the graphical session
 //!   (`graphical-session.target`, which GNOME, KDE Plasma and other systemd
 //!   sessions start once their display variables are in the user manager),
 //!   so the agent captures that session. Enabled for this user only, as
 //!   `systemctl --user enable` does (a link in
 //!   ~/.config/systemd/user/graphical-session.target.wants), never for every
 //!   user: the package ships the unit, not a preset. The packaged unit
-//!   (/usr/lib/systemd/user) is used for /usr/bin/lunaris-agent with the
+//!   (/usr/lib/systemd/user) is used for /usr/bin/lunaris-mini with the
 //!   default config; otherwise (AppImage, another --config) a unit of the
 //!   user's own in ~/.config/systemd/user. Desktops that start no
 //!   graphical-session.target (Xfce, MATE, ...) run the login autostart
-//!   entry ~/.config/autostart/lunaris-agent.desktop instead: it carries
+//!   entry ~/.config/autostart/lunaris-mini.desktop instead: it carries
 //!   `X-systemd-skip=true` (systemd's autostart generator skips it; systemd
 //!   259 does not skip it for `X-GNOME-HiddenUnderSystemd=true` alone, and
 //!   KDE Plasma then ran a second agent beside the service, the two pushing
@@ -21,17 +21,17 @@
 //!   get the line when the agent starts (`repair_login_entry`). Without
 //!   systemd only that entry is written.
 //! - A headless computer (`--enroll --system`, as root): the *system*
-//!   service `lunaris-agent-system.service`, user `lunaris-agent`, data in
-//!   /var/lib/lunaris-agent.
+//!   service `lunaris-mini-system.service`, user `lunaris-mini`, data in
+//!   /var/lib/lunaris-mini.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const USER_UNIT: &str = "lunaris-agent.service";
-const SYSTEM_UNIT: &str = "lunaris-agent-system.service";
-const SYSTEM_USER: &str = "lunaris-agent";
+const USER_UNIT: &str = "lunaris-mini.service";
+const SYSTEM_UNIT: &str = "lunaris-mini-system.service";
+const SYSTEM_USER: &str = "lunaris-mini";
 /// The packaged program, which the packaged user unit starts.
-const PACKAGED_EXE: &str = "/usr/bin/lunaris-agent";
+const PACKAGED_EXE: &str = "/usr/bin/lunaris-mini";
 
 fn systemd_runs() -> bool {
     Path::new("/run/systemd/system").is_dir()
@@ -78,7 +78,7 @@ pub fn enable_user_start(config: &str) -> Result<String, String> {
     let exe = this_exe().map_err(|e| e.to_string())?;
     let config = canonical(config);
     let default_config = config_home()
-        .map(|d| canonical(&d.join("lunaris-agent").join("agent_config.json").to_string_lossy()))
+        .map(|d| canonical(&d.join("lunaris-mini").join("agent_config.json").to_string_lossy()))
         .ok();
     let config_home = config_home().map_err(|e| e.to_string())?;
     let is_default = default_config.as_deref() == Some(config.as_str());
@@ -87,11 +87,11 @@ pub fn enable_user_start(config: &str) -> Result<String, String> {
     // graphical-session.target (and the only start without systemd).
     let autostart_dir = config_home.join("autostart");
     std::fs::create_dir_all(&autostart_dir).map_err(|e| format!("{}: {e}", autostart_dir.display()))?;
-    let entry = autostart_dir.join("lunaris-agent.desktop");
+    let entry = autostart_dir.join("lunaris-mini.desktop");
     let systemd = systemd_runs();
     std::fs::write(&entry, autostart_entry(&exe, &config, systemd)).map_err(|e| format!("{}: {e}", entry.display()))?;
     // An entry an earlier --enroll wrote beside the agent window's.
-    let old = autostart_dir.join("lunaris-agent-cli.desktop");
+    let old = autostart_dir.join("lunaris-mini-cli.desktop");
     if std::fs::read_to_string(&old).is_ok_and(|e| e.contains("--cli --config")) {
         let _ = std::fs::remove_file(&old);
     }
@@ -129,8 +129,8 @@ pub fn enable_user_start(config: &str) -> Result<String, String> {
         entry.display()
     );
     match start_user_unit_now() {
-        Some(true) => note.push_str("\nStarted it now in your desktop session (systemctl --user status lunaris-agent)."),
-        Some(false) => note.push_str("\nIt starts at your next desktop login (or now, in the desktop: systemctl --user start lunaris-agent)."),
+        Some(true) => note.push_str("\nStarted it now in your desktop session (systemctl --user status lunaris-mini)."),
+        Some(false) => note.push_str("\nIt starts at your next desktop login (or now, in the desktop: systemctl --user start lunaris-mini)."),
         None => {}
     }
     Ok(note)
@@ -168,7 +168,7 @@ fn start_user_unit_now() -> Option<bool> {
 }
 
 /// In a unit `--enroll` wrote (not the packaged one).
-const OWN_UNIT_MARK: &str = "# Written by lunaris-agent --enroll";
+const OWN_UNIT_MARK: &str = "# Written by lunaris-mini --enroll";
 
 /// A word of a unit's command line (systemd.service(5) "Command lines"):
 /// double quotes, `\` and `"` escaped, `%` and `$` doubled.
@@ -188,7 +188,7 @@ fn unit_quote(s: &str) -> String {
 }
 
 /// The user's own unit: as the packaged one (scripts/packaging/linux/
-/// lunaris-agent.service), with this program and config.
+/// lunaris-mini.service), with this program and config.
 fn user_unit(exe: &str, config: &str) -> String {
     format!(
         "{OWN_UNIT_MARK} (this program or config is not the packaged one's).\n\
@@ -227,7 +227,7 @@ fn autostart_entry(exe: &str, config: &str, hidden_under_systemd: bool) -> Strin
         out.replace('\\', "\\\\").replace('%', "%%")
     };
     format!(
-        "[Desktop Entry]\nType=Application\nName=Lunaris Agent\nExec={} --cli --config {}\nTerminal=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n{}",
+        "[Desktop Entry]\nType=Application\nName=Lunaris Mini\nExec={} --cli --config {}\nTerminal=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n{}",
         quote(exe),
         quote(config),
         if hidden_under_systemd { "X-GNOME-HiddenUnderSystemd=true\nX-systemd-skip=true\n" } else { "" }
@@ -242,7 +242,7 @@ pub fn repair_login_entry() {
         return;
     }
     let Ok(dir) = config_home() else { return };
-    let entry = dir.join("autostart").join("lunaris-agent.desktop");
+    let entry = dir.join("autostart").join("lunaris-mini.desktop");
     let Ok(text) = std::fs::read_to_string(&entry) else { return };
     if let Some(fixed) = with_systemd_skip(&text) {
         match std::fs::write(&entry, fixed) {
@@ -269,7 +269,7 @@ fn with_systemd_skip(text: &str) -> Option<String> {
     Some(fixed)
 }
 
-/// The `lunaris-agent` user: (uid, gid).
+/// The `lunaris-mini` user: (uid, gid).
 fn system_user() -> Option<(libc::uid_t, libc::gid_t)> {
     let name = std::ffi::CString::new(SYSTEM_USER).ok()?;
     let pw = unsafe { libc::getpwnam(name.as_ptr()) };
@@ -279,20 +279,20 @@ fn system_user() -> Option<(libc::uid_t, libc::gid_t)> {
     Some(unsafe { ((*pw).pw_uid, (*pw).pw_gid) })
 }
 
-/// `--enroll --system`, before the config is written: /var/lib/lunaris-agent
-/// exists, is the `lunaris-agent` user's and closed to others (the config
+/// `--enroll --system`, before the config is written: /var/lib/lunaris-mini
+/// exists, is the `lunaris-mini` user's and closed to others (the config
 /// written there by root then gets that owner, pairing.rs write_private).
 pub fn prepare_system_dir() -> Result<(), String> {
     let (uid, gid) = system_user().ok_or_else(|| {
         format!(
-            "there is no `{SYSTEM_USER}` user for the system service: install the lunaris-agent package, \
+            "there is no `{SYSTEM_USER}` user for the system service: install the lunaris-mini package, \
              or create it: useradd --system --home-dir {} --shell /usr/sbin/nologin {SYSTEM_USER}",
             crate::SYSTEM_DATA_DIR
         )
     })?;
     let euid = unsafe { libc::geteuid() };
     if euid != 0 && euid != uid {
-        return Err("--system: run it as root (sudo lunaris-agent --system ...)".into());
+        return Err("--system: run it as root (sudo lunaris-mini --system ...)".into());
     }
     let dir = Path::new(crate::SYSTEM_DATA_DIR);
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -311,7 +311,7 @@ pub fn prepare_system_dir() -> Result<(), String> {
 pub fn enable_system_service() -> Result<String, String> {
     if !systemd_runs() {
         return Err(format!(
-            "systemd is not running: start `lunaris-agent --cli --config {}/agent_config.json` as the {SYSTEM_USER} user with your init system",
+            "systemd is not running: start `lunaris-mini --cli --config {}/agent_config.json` as the {SYSTEM_USER} user with your init system",
             crate::SYSTEM_DATA_DIR
         ));
     }
@@ -340,10 +340,10 @@ mod tests {
 
     #[test]
     fn autostart_entry_quotes() {
-        let e = autostart_entry("/opt/lunaris agent/x.AppImage", "/home/a/.config/lunaris-agent/agent_config.json", false);
-        assert!(e.contains("Exec=\"/opt/lunaris agent/x.AppImage\" --cli --config \"/home/a/.config/lunaris-agent/agent_config.json\"\n"));
+        let e = autostart_entry("/opt/lunaris agent/x.AppImage", "/home/a/.config/lunaris-mini/agent_config.json", false);
+        assert!(e.contains("Exec=\"/opt/lunaris agent/x.AppImage\" --cli --config \"/home/a/.config/lunaris-mini/agent_config.json\"\n"));
         assert!(!e.contains("HiddenUnderSystemd"));
-        let e = autostart_entry("/usr/bin/lunaris-agent", "/h/$x\"%", true);
+        let e = autostart_entry("/usr/bin/lunaris-mini", "/h/$x\"%", true);
         assert!(e.contains("--config \"/h/\\\\$x\\\\\"%%\""), "{e}");
         assert!(e.ends_with("X-GNOME-HiddenUnderSystemd=true\nX-systemd-skip=true\n"));
     }
@@ -355,7 +355,7 @@ mod tests {
         // Already there, or not an entry for a systemd desktop: left alone.
         assert_eq!(with_systemd_skip(&format!("{old}\nX-systemd-skip=true\n")), None);
         assert_eq!(with_systemd_skip("[Desktop Entry]\nExec=x\n"), None);
-        assert_eq!(with_systemd_skip(&autostart_entry("/usr/bin/lunaris-agent", "/c", true)), None);
+        assert_eq!(with_systemd_skip(&autostart_entry("/usr/bin/lunaris-mini", "/c", true)), None);
     }
 
     #[test]

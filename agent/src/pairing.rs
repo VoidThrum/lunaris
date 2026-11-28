@@ -69,7 +69,7 @@ pub struct AgentConfig {
     /// "full" (the whole disk) or an absolute folder. Empty (not set) means
     /// "home"; for the Windows service's agent (LocalSystem) the home folder
     /// of the person logged on at the screen (lib.rs `file_access`; before
-    /// 0.7.1 it meant the whole disk there). Only `lunaris-agent set` on
+    /// 0.7.1 it meant the whole disk there). Only `lunaris-mini set` on
     /// this computer may widen it to "full" or a folder outside the home
     /// folder (settings.rs).
     #[serde(default)]
@@ -121,7 +121,7 @@ pub struct AgentConfig {
     /// "Allow the server to change this computer's settings": the
     /// administrators of the Lunaris server may read and change the settings
     /// above (settings.rs) and see the access password. Off by default; set
-    /// here, with `lunaris-agent set server-settings allow` or
+    /// here, with `lunaris-mini set server-settings allow` or
     /// `--allow-server-settings`, never from the server. While it is off the
     /// server may only read them (without the password).
     #[serde(default)]
@@ -129,14 +129,14 @@ pub struct AgentConfig {
     /// Direct clients from before TLS (direct.rs) may still log in over
     /// plain `ws://` with the password in the URL, readable by anyone on the
     /// network. On by default so older apps keep working; turned off with
-    /// `lunaris-agent set legacy-direct off` (only on this computer). Every
+    /// `lunaris-mini set legacy-direct off` (only on this computer). Every
     /// such login is logged as a warning.
     #[serde(default = "default_true")]
     pub allow_legacy_plain_direct: bool,
     /// The administrators of the Lunaris server may update this agent from
     /// the web (remote_update.rs): it then downloads a release of the
     /// project and installs it only when its signature is right. On by
-    /// default; `lunaris-agent set server-update deny` turns it off (only on
+    /// default; `lunaris-mini set server-update deny` turns it off (only on
     /// this computer, never from the server).
     #[serde(default = "default_true")]
     pub allow_server_update: bool,
@@ -176,7 +176,7 @@ fn default_true() -> bool {
 }
 
 pub fn default_direct_port() -> u16 {
-    8091
+    6868
 }
 
 /// Bytes from the OS random source.
@@ -289,14 +289,14 @@ pub fn config_path() -> &'static str {
 
 /// `agent_config.json` in the working directory when one exists there (dev
 /// checkouts, older setups) and may be trusted (`working_dir_config_usable`);
-/// otherwise the per-user config directory (`%APPDATA%\lunaris-agent`,
-/// `~/.config/lunaris-agent`, ...), since the install location (e.g.
+/// otherwise the per-user config directory (`%APPDATA%\lunaris-mini`,
+/// `~/.config/lunaris-mini`, ...), since the install location (e.g.
 /// Program Files) is not writable. The services always pass `--config`.
 fn default_config_path() -> String {
     const NAME: &str = "agent_config.json";
     let here = std::path::Path::new(NAME);
     if here.exists() {
-        let per_user = dirs::config_dir().map(|d| d.join("lunaris-agent"));
+        let per_user = dirs::config_dir().map(|d| d.join("lunaris-mini"));
         match working_dir_config_usable(here, per_user.as_deref()) {
             Ok(()) => return NAME.to_string(),
             // Before logging starts: on standard error. The file is left alone.
@@ -310,7 +310,7 @@ fn default_config_path() -> String {
     }
     match dirs::config_dir() {
         Some(dir) => {
-            let dir = dir.join("lunaris-agent");
+            let dir = dir.join("lunaris-mini");
             let _ = fs::create_dir_all(&dir);
             dir.join(NAME).to_string_lossy().into_owned()
         }
@@ -496,7 +496,7 @@ pub fn enable_macos_login_start() {
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>com.lunaris.agent</string>
+    <string>com.lunaris.mini</string>
     <key>ProgramArguments</key>
     <array>
         <string>{}</string>
@@ -508,7 +508,21 @@ pub fn enable_macos_login_start() {
 </plist>"#,
         exe
     );
-    let _ = std::fs::write(dir.join("com.lunaris.agent.plist"), content);
+    let _ = std::fs::write(dir.join("com.lunaris.mini.plist"), content);
+}
+
+#[cfg(test)]
+mod identity_tests {
+    /// Installed beside the original Lunaris, nothing is shared with it.
+    #[test]
+    fn nothing_is_shared_with_the_original() {
+        let path = super::default_config_path();
+        assert!(path.contains("lunaris-mini") && !path.contains(concat!("lunaris", "-agent")), "{path}");
+        assert_eq!(super::default_direct_port(), 6868);
+        assert_eq!(crate::SYSTEM_DATA_DIR, "/var/lib/lunaris-mini");
+        assert!(approval_channel::PIPE_NAME.contains("lunaris-mini"));
+        assert_eq!(crate::capture_service::SOCKET_PATH, "/run/lunaris-mini/capture.sock");
+    }
 }
 
 #[cfg(test)]

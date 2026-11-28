@@ -8,22 +8,22 @@
 //!
 //! The only adaptations to Lunaris:
 //!  1. The child is not `Sunshine.exe` with no arguments but
-//!     `"<exe>" [agent] --cli --config "<ProgramData>\Lunaris\agent_config.json"`
+//!     `"<exe>" [agent] --cli --config "<ProgramData>\LunarisMini\agent_config.json"`
 //!     (`[agent]` when this program is the unified app, see [`agent_prefix`]),
-//!     and its log file is `<ProgramData>\Lunaris\agent-service.log`
+//!     and its log file is `<ProgramData>\LunarisMini\agent-service.log`
 //!     (Sunshine: `sunshine.log` in the temp folder, sunshinesvc.cpp:131-146).
 //!  2. `--install-service` copies and migrates nothing; it only says how to
 //!     import the calling user's settings.
 //!  3. Connection approval: nobody to ask on stdin; the person at the
 //!     console answers through the optional approval helper
-//!     (`lunaris-approval-helper`, started at logon), see the
+//!     (`lunaris-mini-helper`, started at logon), see the
 //!     approval-channel crate; without it only the password lets anyone in.
 //! Every other difference is listed at the function that has it.
 //!
 //! Command lines (the same for the standalone agent and, with the leading
 //! `agent`, for the unified app):
 //!   service binPath: `"<exe>" [agent] --service-run`
-//!   child:           `"<exe>" [agent] --cli --config "<ProgramData>\Lunaris\agent_config.json"`
+//!   child:           `"<exe>" [agent] --cli --config "<ProgramData>\LunarisMini\agent_config.json"`
 //!   terminate:       `"<exe>" [agent] --terminate <pid>`
 
 use std::ffi::{c_void, OsStr, OsString};
@@ -75,10 +75,10 @@ use windows::Win32::System::Threading::{
 };
 
 /// sunshinesvc.cpp:25 (`SERVICE_NAME = "SunshineService"`).
-const SERVICE_NAME: &str = "LunarisAgentService";
+const SERVICE_NAME: &str = "LunarisMiniService";
 /// Display name; Sunshine: `DisplayName= "Sunshine Service"`
 /// (src_assets/windows/misc/service/install-service.bat:61).
-const DISPLAY_NAME: &str = "Lunaris Agent Service";
+const DISPLAY_NAME: &str = "Lunaris Mini Service";
 /// Sunshine: `sc description` (install-service.bat:64).
 const DESCRIPTION: &str = "Lunaris is a remote desktop host: runs it in the console session as SYSTEM.";
 
@@ -173,12 +173,12 @@ fn command_line(exe: &OsStr, args: &[OsString]) -> OsString {
     cmd
 }
 
-/// `%ProgramData%\Lunaris`: the same three lines as `data_dir` in
+/// `%ProgramData%\LunarisMini`: the same three lines as `data_dir` in
 /// server/src/service.rs (`imp::data_dir`); duplicated because the `agent`
 /// crate does not depend on the `server` crate.
 pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("ProgramData").unwrap_or_else(|| "C:\\ProgramData".into());
-    Path::new(&base).join("Lunaris")
+    Path::new(&base).join("LunarisMini")
 }
 
 fn service_config_path() -> PathBuf {
@@ -327,7 +327,7 @@ impl Drop for SecurityDescriptor {
     }
 }
 
-/// Creates `%ProgramData%\Lunaris` for SYSTEM and Administrators only, or
+/// Creates `%ProgramData%\LunarisMini` for SYSTEM and Administrators only, or
 /// takes an existing one over (owner and permissions reset, also of the
 /// files in it: someone else may have made it before the service was
 /// installed). Refuses a folder that is, or holds, a link.
@@ -420,11 +420,11 @@ fn already_locked(path: &Path) -> bool {
 
 /// Where the service says why it did not start when its data folder can't
 /// be used (its own log is in that folder):
-/// `%SystemRoot%\Temp\LunarisAgentService-error.log`, for SYSTEM and
+/// `%SystemRoot%\Temp\LunarisMiniService-error.log`, for SYSTEM and
 /// Administrators only.
 fn startup_error_log() -> PathBuf {
     let base = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
-    Path::new(&base).join("Temp").join("LunarisAgentService-error.log")
+    Path::new(&base).join("Temp").join("LunarisMiniService-error.log")
 }
 
 fn record_startup_error(message: &str) {
@@ -655,7 +655,7 @@ fn rotate_log_file(log_file: &Path) -> std::io::Result<()> {
 }
 
 /// Port of `OpenLogFileHandle` (sunshinesvc.cpp:131-146). Adaptation 1: the log
-/// is `<ProgramData>\Lunaris\agent-service.log`, not `sunshine.log` in the
+/// is `<ProgramData>\LunarisMini\agent-service.log`, not `sunshine.log` in the
 /// temp folder (:134-136); the folder is created if missing.
 unsafe fn open_log_file_handle() -> windows::core::Result<HANDLE> {
     let _ = std::fs::create_dir_all(data_dir());

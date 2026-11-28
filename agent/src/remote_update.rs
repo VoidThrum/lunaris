@@ -4,7 +4,7 @@
 //! The server names a version, nothing else. This agent then
 //!
 //! 1. refuses unless the computer allows it (`allow_server_update`, on by
-//!    default, `lunaris-agent set server-update deny`), the agent was
+//!    default, `lunaris-mini set server-update deny`), the agent was
 //!    installed in a way it can redo by itself (below), and the version is
 //!    a release newer than its own (never a downgrade);
 //! 2. downloads `SHA256SUMS`, `SHA256SUMS.sig` and the installer of that
@@ -23,7 +23,7 @@
 //!
 //! Where: Windows, installed by the installer (Program Files, the service:
 //! the agent runs as SYSTEM and can run the silent installer). The Linux
-//! agent runs without root (a user service, or the `lunaris-agent` system
+//! agent runs without root (a user service, or the `lunaris-mini` system
 //! account) and cannot install a package: there the update command is run
 //! on the computer, as before.
 
@@ -34,7 +34,7 @@ use common::AgentMessage;
 use tracing::{info, warn};
 
 /// The release file that updates a Windows agent.
-pub const WINDOWS_INSTALLER: &str = "lunaris-agent-installer-windows.exe";
+pub const WINDOWS_INSTALLER: &str = "lunaris-mini-installer-windows.exe";
 /// Nothing larger is downloaded (the installer is about 60 MB).
 const MAX_INSTALLER_BYTES: u64 = 400 * 1024 * 1024;
 const MAX_LIST_BYTES: u64 = 256 * 1024;
@@ -81,7 +81,7 @@ pub fn check_request(own: &str, wanted: &str, allowed: bool, can: bool, trusted:
     if !allowed {
         return Err(refuse(
             common::UPDATE_NOT_ALLOWED,
-            "This computer does not allow its agent to be updated from the server (`lunaris-agent set server-update allow` there turns it on).",
+            "This computer does not allow its agent to be updated from the server (`lunaris-mini set server-update allow` there turns it on).",
         ));
     }
     if !can {
@@ -211,7 +211,7 @@ impl Fetch for Https {
 }
 
 /// The folder a release is downloaded into: `update` beside the config
-/// (under the service that is `%ProgramData%\Lunaris`, which only SYSTEM and
+/// (under the service that is `%ProgramData%\LunarisMini`, which only SYSTEM and
 /// administrators can write: nobody else can swap the checked file).
 fn update_dir(config_path: &str) -> PathBuf {
     Path::new(config_path).parent().unwrap_or(Path::new(".")).join("update")
@@ -219,7 +219,7 @@ fn update_dir(config_path: &str) -> PathBuf {
 
 /// The scheduled task that runs the installer (Windows).
 #[cfg_attr(not(windows), allow(dead_code))]
-const TASK_NAME: &str = "LunarisAgentUpdate";
+const TASK_NAME: &str = "LunarisMiniUpdate";
 
 #[cfg(windows)]
 fn schtasks(args: &[&str]) -> Result<(), String> {
@@ -497,7 +497,7 @@ mod tests {
         for kind in [common::INSTALL_DEB, common::INSTALL_APPIMAGE, common::INSTALL_PACKAGE, common::INSTALL_MANUAL, ""] {
             assert!(!can_install(kind), "{kind}");
         }
-        assert_eq!(release_url("0.9.0", NAME), "https://github.com/VoidThrum/lunaris-mini/releases/download/v0.9.0/lunaris-agent-installer-windows.exe");
+        assert_eq!(release_url("0.9.0", NAME), "https://github.com/VoidThrum/lunaris-mini/releases/download/v0.9.0/lunaris-mini-installer-windows.exe");
         assert_eq!(update_dir(r"/var/lib/x/agent_config.json"), Path::new("/var/lib/x/update"));
     }
 
@@ -511,11 +511,11 @@ mod tests {
         let dir = TempDir::new("real");
         let https = Https::new().unwrap();
         let key = updater::verify::RELEASE_SIGNING_PUBLIC_KEY_B64;
-        let name = "lunaris-approval-helper_0.8.2_amd64.deb";
+        let name = "lunaris-mini-helper_0.8.2_amd64.deb";
         let path = fetch_verified(key, "0.8.2", name, &https, dir.path()).unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() > 100_000);
         // The same release's list does not vouch for another version's address.
-        let e = fetch_verified(key, "0.8.1", "lunaris-approval-helper_0.8.2_amd64.deb", &https, dir.path()).unwrap_err();
+        let e = fetch_verified(key, "0.8.1", "lunaris-mini-helper_0.8.2_amd64.deb", &https, dir.path()).unwrap_err();
         assert!(e.text.contains("no entry"), "{}", e.text);
         // Not a release address: refused before any request.
         assert_eq!(https.small("https://example.com/SHA256SUMS").unwrap_err(), "not a release address");

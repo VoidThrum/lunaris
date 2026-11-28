@@ -67,18 +67,18 @@ use crate::pairing::AgentConfig;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "lunaris-agent",
+    name = "lunaris-mini",
     author,
     version,
     about = "The Lunaris agent: shares this computer with a Lunaris server (a daemon, no window)",
     long_about = "The Lunaris agent: shares this computer with a Lunaris server. It has no window: \
 it runs as a service and is managed from the server's web page.\n\n\
-  lunaris-agent --enroll --server URL     join a server (install token in LUNARIS_INSTALL_TOKEN)\n\
-  lunaris-agent --cli                     run the agent (what the services run)\n\
-  lunaris-agent status                    server, connection, addresses, settings\n\
-  lunaris-agent set KEY VALUE             change a setting (then restart the agent)\n\n\
---system uses the headless system service's config (Linux: /var/lib/lunaris-agent, \
-Windows: the LunarisAgentService's, %ProgramData%\\Lunaris); run it as root / administrator."
+  lunaris-mini --enroll --server URL     join a server (install token in LUNARIS_INSTALL_TOKEN)\n\
+  lunaris-mini --cli                     run the agent (what the services run)\n\
+  lunaris-mini status                    server, connection, addresses, settings\n\
+  lunaris-mini set KEY VALUE             change a setting (then restart the agent)\n\n\
+--system uses the headless system service's config (Linux: /var/lib/lunaris-mini, \
+Windows: the LunarisMiniService's, %ProgramData%\\LunarisMini); run it as root / administrator."
 )]
 struct Args {
     #[command(subcommand)]
@@ -107,16 +107,16 @@ struct Args {
     #[arg(long)]
     cli: bool,
 
-    /// Config file (default: ~/.config/lunaris-agent/agent_config.json,
-    /// %APPDATA%\lunaris-agent\agent_config.json, or ./agent_config.json
+    /// Config file (default: ~/.config/lunaris-mini/agent_config.json,
+    /// %APPDATA%\lunaris-mini\agent_config.json, or ./agent_config.json
     /// when it exists)
     #[arg(long, global = true, conflicts_with = "system")]
     config: Option<String>,
 
     /// Use the config of the system service instead of the user's: Linux
-    /// /var/lib/lunaris-agent/agent_config.json (lunaris-agent-system.service,
-    /// headless machines), Windows %ProgramData%\Lunaris\agent_config.json
-    /// (the LunarisAgentService service). Needs root / an elevated prompt.
+    /// /var/lib/lunaris-mini/agent_config.json (lunaris-mini-system.service,
+    /// headless machines), Windows %ProgramData%\LunarisMini\agent_config.json
+    /// (the LunarisMiniService service). Needs root / an elevated prompt.
     #[arg(long, global = true)]
     system: bool,
 
@@ -128,9 +128,9 @@ struct Args {
     /// one-line installer runs): saves --server, the token (from
     /// --install-token or LUNARIS_INSTALL_TOKEN), a new agent key and
     /// --name in the config, and sets up the start: Linux the systemd user
-    /// service lunaris-agent.service (desktop session; a login autostart
+    /// service lunaris-mini.service (desktop session; a login autostart
     /// entry where systemd is missing), or with --system the system service
-    /// lunaris-agent-system.service; on Windows the service does. The token
+    /// lunaris-mini-system.service; on Windows the service does. The token
     /// is used once, at the first connection.
     #[arg(long, requires = "server")]
     enroll: bool,
@@ -176,7 +176,7 @@ struct Args {
 
     /// The "accept this connection?" questions go to stdout and the answers
     /// come on stdin (see approval.rs); logs go to stderr. Without it the
-    /// approval helper (lunaris-approval-helper) answers, when one runs.
+    /// approval helper (lunaris-mini-helper) answers, when one runs.
     #[arg(long, hide = true)]
     approval_stdio: bool,
 
@@ -220,8 +220,8 @@ enum Command {
         show_password: bool,
     },
     /// Change one setting in the config. A running agent uses it once it
-    /// starts again (systemctl --user restart lunaris-agent, systemctl
-    /// restart lunaris-agent-system, or restart the Windows service).
+    /// starts again (systemctl --user restart lunaris-mini, systemctl
+    /// restart lunaris-mini-system, or restart the Windows service).
     /// The server's administrators change the same settings on its web
     /// page when this computer allows it (server-settings allow).
     Set {
@@ -270,19 +270,24 @@ pub fn system_config_path() -> Option<std::path::PathBuf> {
     }
 }
 
-/// Linux: the data folder of `lunaris-agent-system.service` (its
-/// StateDirectory), owned by the `lunaris-agent` user.
+/// Linux: the data folder of `lunaris-mini-system.service` (its
+/// StateDirectory), owned by the `lunaris-mini` user.
 #[cfg(target_os = "linux")]
-pub const SYSTEM_DATA_DIR: &str = "/var/lib/lunaris-agent";
+pub const SYSTEM_DATA_DIR: &str = "/var/lib/lunaris-mini";
 
 /// Runs the agent with command-line arguments (the first one is the program
-/// name): the `lunaris-agent` program.
+/// name): the `lunaris-mini` program.
 pub fn run<I, T>(args: I) -> std::process::ExitCode
 where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
     let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+    // Before any thread starts: frames come from this program's own service.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("LUNARIS_CAPTURE_SOCKET").is_none() {
+        std::env::set_var("LUNARIS_CAPTURE_SOCKET", capture_service::SOCKET_PATH);
+    }
     // The root capture service (Linux, see capture_service.rs).
     #[cfg(target_os = "linux")]
     if let Some(code) = capture_service::dispatch(&args) {
@@ -316,10 +321,10 @@ where
             win_service::service_run_main();
         }
         // The start at login of the agent window that once was (HKCU Run,
-        // `--minimized`): the LunarisAgentService service runs the agent
+        // `--minimized`): the LunarisMiniService service runs the agent
         // now, a second one in the user's session would only compete.
         if args.minimized && !args.cli {
-            eprintln!("The Lunaris agent has no window any more: it runs as the LunarisAgentService service.");
+            eprintln!("The Lunaris agent has no window any more: it runs as the LunarisMiniService service.");
             return std::process::ExitCode::SUCCESS;
         }
     }
@@ -409,7 +414,7 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
     if args.minimized && !args.cli {
         info!("Started by the agent window's old login entry (--minimized): running the agent without a window");
     }
-    info!("Launching Lunaris Agent in CLI mode...");
+    info!("Launching Lunaris Mini in CLI mode...");
 
     // --name, else the name saved by --enroll, else the host name.
     let saved_name = crate::pairing::load_config(&config_path).map(|c| c.name).unwrap_or_default();
@@ -480,12 +485,12 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
         }
         // Printed, not logged, and only to a terminal: when stdout is a file
         // or a pipe (the Windows service's log, the journal) it would be
-        // stored. `lunaris-agent status --show-password` shows it later.
+        // stored. `lunaris-mini status --show-password` shows it later.
         use std::io::IsTerminal;
         if std::io::stdout().is_terminal() {
             println!("Access password: {}", config.direct_password);
         } else {
-            println!("Access password: not shown here (output is not a terminal); see `lunaris-agent status --show-password`");
+            println!("Access password: not shown here (output is not a terminal); see `lunaris-mini status --show-password`");
         }
     }
 
@@ -503,7 +508,7 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
         updater::restart::watch_executable(std::time::Duration::from_secs(30));
     }
 
-    // For `lunaris-agent status`: whether this agent runs and is connected.
+    // For `lunaris-mini status`: whether this agent runs and is connected.
     let _status = status::RunState::start(&config_path, &config.server_url);
 
     run_agent(config, name).await
@@ -648,9 +653,9 @@ fn enroll(args: &Args, config_path: &str) -> Result<(), Box<dyn std::error::Erro
     crate::pairing::enable_macos_login_start();
     #[cfg(target_os = "windows")]
     println!(
-        "The LunarisAgentService service runs the agent with {}; restart it to join now (`{} --install-service` from an elevated prompt installs and restarts it).",
+        "The LunarisMiniService service runs the agent with {}; restart it to join now (`{} --install-service` from an elevated prompt installs and restarts it).",
         system_config_path().map(|p| p.display().to_string()).unwrap_or_default(),
-        std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "lunaris-agent.exe".into()),
+        std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "lunaris-mini.exe".into()),
     );
     println!("This computer joins the server the next time the agent starts (the install token is used then).");
     Ok(())
@@ -808,7 +813,7 @@ pub async fn run_agent(
     loop {
         // Before any session can create a capture backend. Like the other
         // settings, a change applies when the agent (re)starts (after
-        // `lunaris-agent set`, the service is restarted); a change from the
+        // `lunaris-mini set`, the service is restarted); a change from the
         // server (settings.rs) starts these local parts again.
         apply_wayland_capture(&config);
         let local = start_local_services(&mut config, &name, &hub, &inbound_tx, &links);
@@ -1142,7 +1147,7 @@ async fn connect_server_once(
         // Kept working (existing installs name ws:// servers), said every time.
         warn!(
             "Unencrypted connection to the server {}: the agent's key and the signaling cross the network \
-             readable by anyone on the way. Use the server's wss:// (https://) address: `lunaris-agent set server wss://...`",
+             readable by anyone on the way. Use the server's wss:// (https://) address: `lunaris-mini set server wss://...`",
             base_ws_url
         );
     }
@@ -1802,7 +1807,7 @@ fn service_home() -> Option<Result<std::path::PathBuf, String>> {
         return Some(win_service::console_user_profile_dir().ok_or_else(|| {
             "file transfer: nobody is logged on at this computer's screen, so there is no home folder to offer \
              (the agent runs as the Windows service). Log on, or set file_access to a folder with \
-             `lunaris-agent set file-access <folder>`"
+             `lunaris-mini set file-access <folder>`"
                 .to_string()
         }));
     }

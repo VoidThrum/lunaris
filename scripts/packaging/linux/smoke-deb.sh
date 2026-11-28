@@ -12,7 +12,7 @@
 #     approval helper with an agent to answer for) or prints one of the messages Qt emits when a QML
 #     module or a plugin is missing (the distro's Qt is newer than the one the
 #     package was built with), or
-#   - the server, with lunaris-agent installed too, does not start its gateway
+#   - the server, with lunaris-mini installed too, does not start its gateway
 #     (server/src/gateway.rs: the agent as its child, connected to).
 #
 # usage: smoke-deb.sh <dir with lunaris-*.deb> [seconds=8]
@@ -60,7 +60,7 @@ for deb in "${DEBS[@]}"; do
         QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 LUNARIS_ALLOW_SECOND_INSTANCE=1
         LUNARIS_DATA_DIR="$home/data" LUNARIS_ADMIN_PASSWORD=smoke-test-password)
     RUN=()
-    if [[ "$name" == lunaris-approval-helper ]]; then
+    if [[ "$name" == lunaris-mini-helper ]]; then
         # The helper starts Qt only once an agent of its own user lets it
         # answer (an agent running as root offers no channel): both run as
         # an ordinary user, the agent (no config: a new one, nothing
@@ -68,9 +68,9 @@ for deb in "${DEBS[@]}"; do
         id lunaris-smoke >/dev/null 2>&1 || useradd -M -d "$home" lunaris-smoke
         chown -R lunaris-smoke "$home"
         RUN=(runuser -u lunaris-smoke --)
-        "${RUN[@]}" "${ENV[@]}" timeout --kill-after=5 "$((SECONDS_TO_RUN + 4))" /usr/bin/lunaris-agent --cli \
+        "${RUN[@]}" "${ENV[@]}" timeout --kill-after=5 "$((SECONDS_TO_RUN + 4))" /usr/bin/lunaris-mini --cli \
             >"$home/agent.log" 2>&1 &
-        for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -S "$home/run/lunaris/approval.sock" ]] && break; sleep 0.5; done
+        for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -S "$home/run/lunaris-mini/approval.sock" ]] && break; sleep 0.5; done
     fi
     # The client quits without a lunaris:// link: one it ignores keeps its window up.
     ARGS=()
@@ -86,9 +86,9 @@ for deb in "${DEBS[@]}"; do
     elif grep -E "$FORBIDDEN" "$log"; then
         echo "smoke: FAILED: $name printed a missing-module message" >&2
         FAILED=1
-    elif [[ "$name" == lunaris-server && -x /usr/bin/lunaris-agent ]] \
+    elif [[ "$name" == lunaris-server && -x /usr/bin/lunaris-mini ]] \
         && ! sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -q 'Agent registered (added by address): .* (gateway)'; then
-        echo "smoke: FAILED: lunaris-server did not start and reach its gateway (lunaris-agent --bridge-only)" >&2
+        echo "smoke: FAILED: lunaris-server did not start and reach its gateway (lunaris-mini --bridge-only)" >&2
         FAILED=1
     else
         echo "smoke: OK: $name ran for ${SECONDS_TO_RUN}s on $PRETTY_NAME"

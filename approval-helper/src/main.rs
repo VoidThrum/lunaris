@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! `lunaris-approval-helper`: the optional tray program of the person at a
+//! `lunaris-mini-helper`: the optional tray program of the person at a
 //! computer whose Lunaris agent runs as a daemon (the Windows service; on
 //! Linux `--cli`, e.g. a systemd user service), which cannot show anything
 //! itself. It runs no agent: it connects to the agent's local channel (the
@@ -11,8 +11,8 @@
 //!
 //! Needs Qt 6 (Gui, Qml, Quick, QuickControls2, Widgets, Qt.labs.platform);
 //! the agent needs none of it. Started at login: on Windows by the agent's
-//! installer for every user (HKLM Run value `LunarisAgentApproval`); on
-//! Linux by `lunaris-approval-helper.desktop` in /etc/xdg/autostart. It
+//! installer for every user (HKLM Run value `LunarisMiniHelper`); on
+//! Linux by `lunaris-mini-helper.desktop` in /etc/xdg/autostart. It
 //! exits at once where there is nothing to answer for (no agent service on
 //! Windows, no desktop session on Linux) and starts Qt only once an agent
 //! lets it answer. On Windows it must be in the agent's folder: the agent

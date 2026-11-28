@@ -1,18 +1,18 @@
-; Lunaris Agent installer for Windows.
+; Lunaris Mini installer for Windows.
 ; Built in CI from the repository root:
 ;   makensis /DVERSION=<x.y.z> scripts\packaging\agent-installer.nsi
-; expecting the command-line agent (lunaris-agent.exe, FFmpeg and MSVC runtime
-; DLLs) in .\lunaris-agent\ and the approval helper (windeployqt'ed) in
-; .\lunaris-approval-helper\.
+; expecting the command-line agent (lunaris-mini.exe, FFmpeg and MSVC runtime
+; DLLs) in .\lunaris-mini\ and the approval helper (windeployqt'ed) in
+; .\lunaris-mini-helper\.
 ;
-; The agent has no window: it runs as the LunarisAgentService Windows service
+; The agent has no window: it runs as the LunarisMiniService Windows service
 ; (as SYSTEM in the console session, agent/src/win_service.rs), installed and
 ; started here, and is managed from the Lunaris server's web page. Join a
 ; server with the one-line installer of the server's web page, or from an
 ; elevated prompt:
-;   $env:LUNARIS_INSTALL_TOKEN='lit_...'; & "<install folder>\lunaris-agent.exe" --system --enroll --server https://SERVER
-;   Restart-Service LunarisAgentService
-; The optional component "Approval helper" (lunaris-approval-helper.exe, Qt)
+;   $env:LUNARIS_INSTALL_TOKEN='lit_...'; & "<install folder>\lunaris-mini.exe" --system --enroll --server https://SERVER
+;   Restart-Service LunarisMiniService
+; The optional component "Approval helper" (lunaris-mini-helper.exe, Qt)
 ; lets the person at the computer accept connections made without the
 ; password.
 
@@ -22,14 +22,14 @@
   !define VERSION "0.0.0"
 !endif
 
-!define APP     "Lunaris Agent"
-!define EXE     "lunaris-agent.exe"
+!define APP     "Lunaris Mini"
+!define EXE     "lunaris-mini.exe"
 !define UNINST  "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}"
 
 Name "${APP}"
 ; One LZMA stream over all files: about a third smaller than the default.
 SetCompressor /SOLID lzma
-OutFile "..\..\lunaris-agent-installer.exe"
+OutFile "..\..\lunaris-mini-installer.exe"
 InstallDir "$PROGRAMFILES64\${APP}"
 InstallDirRegKey HKLM "Software\${APP}" "InstallDir"
 RequestExecutionLevel admin
@@ -38,7 +38,7 @@ Unicode true
 !define MUI_ABORTWARNING
 !define MUI_ICON   "..\..\agent\icons\icon.ico"
 !define MUI_UNICON "..\..\agent\icons\icon.ico"
-!define MUI_FINISHPAGE_TEXT "Lunaris Agent is installed and runs as the $\"Lunaris Agent$\" Windows service (it starts at boot).$\r$\n$\r$\nJoin a Lunaris server with the install command shown on the server's web page (Computers, Add), or from an elevated prompt: lunaris-agent.exe --system --enroll --server <address> (install token in LUNARIS_INSTALL_TOKEN), then restart the service.$\r$\n$\r$\nlunaris-agent.exe --system status shows its state. Settings, log: %ProgramData%\Lunaris."
+!define MUI_FINISHPAGE_TEXT "Lunaris Mini is installed and runs as the $\"Lunaris Mini$\" Windows service (it starts at boot).$\r$\n$\r$\nJoin a Lunaris server with the install command shown on the server's web page (Computers, Add), or from an elevated prompt: lunaris-mini.exe --system --enroll --server <address> (install token in LUNARIS_INSTALL_TOKEN), then restart the service.$\r$\n$\r$\nlunaris-mini.exe --system status shows its state. Settings, log: %ProgramData%\LunarisMini."
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "..\..\LICENSE"
@@ -53,7 +53,7 @@ Unicode true
 !insertmacro MUI_LANGUAGE "English"
 
 
-; The agent's Windows service (LunarisAgentService, `--install-service`, see
+; The agent's Windows service (LunarisMiniService, `--install-service`, see
 ; agent/src/win_service.rs) runs the program from its install folder, which
 ; keeps the files in use. An install (also the app's silent update, `/S`)
 ; stops it before copying and starts it again afterwards when it was running.
@@ -172,7 +172,7 @@ Function un.BadRel
   Exch $R0
 FunctionEnd
 
-Section "Lunaris Agent (service)" SecAgent
+Section "Lunaris Mini (service)" SecAgent
   SectionIn RO
   Call CheckInstDir
   StrCmp $InstDirOk 1 +3
@@ -182,21 +182,21 @@ Section "Lunaris Agent (service)" SecAgent
   StrCpy $ServiceWasRunning 0
   StrCpy $ServiceExisted 0
   StrCpy $HelperChosen 0
-  nsExec::Exec 'sc query LunarisAgentService'
+  nsExec::Exec 'sc query LunarisMiniService'
   Pop $0
   StrCmp $0 0 0 +2
     StrCpy $ServiceExisted 1
-  nsExec::Exec 'net stop LunarisAgentService'
+  nsExec::Exec 'net stop LunarisMiniService'
   Pop $0
   StrCmp $0 0 0 svc_not_running
     StrCpy $ServiceWasRunning 1
   svc_not_running:
   ; Replace a running copy on upgrade.
   nsExec::Exec 'taskkill /IM "${EXE}" /F'
-  nsExec::Exec 'taskkill /IM "lunaris-approval-helper.exe" /F'
+  nsExec::Exec 'taskkill /IM "lunaris-mini-helper.exe" /F'
 
   SetOutPath "$INSTDIR"
-  File /r "..\..\lunaris-agent\*"
+  File /r "..\..\lunaris-mini\*"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   ; The service runs this folder's exe as SYSTEM and the approval channel
   ; trusts its folder: only SYSTEM and Administrators may change it, even
@@ -215,14 +215,14 @@ Section "Lunaris Agent (service)" SecAgent
   CreateDirectory "$SMPROGRAMS\${APP}"
   CreateShortcut "$SMPROGRAMS\${APP}\Uninstall ${APP}.lnk" "$INSTDIR\uninstall.exe"
   ; Set again by the helper component when it is chosen.
-  DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "LunarisAgentApproval"
+  DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "LunarisMiniHelper"
 
   ; Let peers reach the agent directly (WebRTC P2P / WebTransport).
   nsExec::Exec 'netsh advfirewall firewall delete rule name="${APP}"'
   nsExec::Exec 'netsh advfirewall firewall add rule name="${APP}" dir=in action=allow program="$INSTDIR\${EXE}" enable=yes'
 SectionEnd
 
-; The approval helper (optional, lunaris-approval-helper.exe beside the agent;
+; The approval helper (optional, lunaris-mini-helper.exe beside the agent;
 ; approval-helper/): the agent runs as the Windows service (SYSTEM, no
 ; window), so this tray asks the person at the computer to accept connections
 ; made without the password (approval-channel/). The agent only lets a helper
@@ -232,9 +232,9 @@ SectionEnd
 ; anyone in.
 Section "Approval helper (accept connections on this screen)" SecHelper
   SetOutPath "$INSTDIR"
-  File /r "..\..\lunaris-approval-helper\*"
+  File /r "..\..\lunaris-mini-helper\*"
   StrCpy $HelperChosen 1
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "LunarisAgentApproval" '"$INSTDIR\lunaris-approval-helper.exe"'
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "LunarisMiniHelper" '"$INSTDIR\lunaris-mini-helper.exe"'
 SectionEnd
 
 Section "-Service and records"
@@ -262,12 +262,12 @@ Section "-Service and records"
     StrCpy $1 0
     ReadEnvStr $2 ProgramData
     IfFileExists "$2\Lunaris\agent_config.json" +3
-    IfFileExists "$APPDATA\lunaris-agent\agent_config.json" 0 +2
+    IfFileExists "$APPDATA\lunaris-mini\agent_config.json" 0 +2
       StrCpy $1 1
     nsExec::ExecToLog '"$INSTDIR\${EXE}" --install-service'
     Pop $0
     StrCmp $0 0 +2
-      MessageBox MB_OK|MB_ICONEXCLAMATION "The Lunaris Agent service could not be installed (exit code $0). Run $\"$INSTDIR\${EXE}$\" --install-service from an elevated prompt." /SD IDOK
+      MessageBox MB_OK|MB_ICONEXCLAMATION "The Lunaris Mini service could not be installed (exit code $0). Run $\"$INSTDIR\${EXE}$\" --install-service from an elevated prompt." /SD IDOK
     StrCmp $1 1 0 svc_done
       ; That file is the user's own and any program of the user could have
       ; written it (another server address for the SYSTEM service): it is
@@ -275,30 +275,30 @@ Section "-Service and records"
       ; Administrators: earlier agents ran elevated), the server it names is
       ; shown in the details, and an interactive install asks first. The
       ; path goes through the environment (no quoting problems).
-      System::Call 'Kernel32::SetEnvironmentVariable(t "LUNARIS_IMPORT_CONFIG", t "$APPDATA\lunaris-agent\agent_config.json")i'
+      System::Call 'Kernel32::SetEnvironmentVariable(t "LUNARIS_IMPORT_CONFIG", t "$APPDATA\lunaris-mini\agent_config.json")i'
       nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$ErrorActionPreference = $\'Stop$\'; $$p = $$env:LUNARIS_IMPORT_CONFIG; if ((Get-Item -LiteralPath $$p -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { $\'a link$\'; exit 2 }; $$o = (Get-Acl -LiteralPath $$p).GetOwner([Security.Principal.SecurityIdentifier]).Value; $$me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value; if ($$o -ne $$me -and $$o -ne $\'S-1-5-32-544$\') { $\'owned by $\' + $$o; exit 3 }; $$u = (Get-Content -LiteralPath $$p -Raw | ConvertFrom-Json).server_url; if (-not $$u) { $$u = $\'(none)$\' }; [string]$$u"'
       Pop $0
       Pop $3
       StrCmp $0 0 imp_check_ok
-        DetailPrint "Not importing $APPDATA\lunaris-agent\agent_config.json: $3"
+        DetailPrint "Not importing $APPDATA\lunaris-mini\agent_config.json: $3"
         Goto svc_done
       imp_check_ok:
-      DetailPrint "Settings of this user's earlier Lunaris Agent: $APPDATA\lunaris-agent\agent_config.json, server $3"
+      DetailPrint "Settings of this user's earlier Lunaris Mini: $APPDATA\lunaris-mini\agent_config.json, server $3"
       IfSilent imp_do
-      MessageBox MB_YESNO|MB_ICONQUESTION "This user ran an earlier Lunaris Agent. Use its settings for the agent service?$\r$\n$\r$\nServer: $3$\r$\n$\r$\nChoose No unless you know this server. The agent can join a server later from the server's web page." /SD IDYES IDYES imp_do
+      MessageBox MB_YESNO|MB_ICONQUESTION "This user ran an earlier Lunaris Mini. Use its settings for the agent service?$\r$\n$\r$\nServer: $3$\r$\n$\r$\nChoose No unless you know this server. The agent can join a server later from the server's web page." /SD IDYES IDYES imp_do
         DetailPrint "Earlier settings not imported (declined)"
         Goto svc_done
       imp_do:
-      nsExec::ExecToLog '"$INSTDIR\${EXE}" --system --import-config "$APPDATA\lunaris-agent\agent_config.json" status'
+      nsExec::ExecToLog '"$INSTDIR\${EXE}" --system --import-config "$APPDATA\lunaris-mini\agent_config.json" status'
       Pop $0
-      nsExec::Exec 'net stop LunarisAgentService'
+      nsExec::Exec 'net stop LunarisMiniService'
       Pop $0
-      nsExec::Exec 'net start LunarisAgentService'
+      nsExec::Exec 'net start LunarisMiniService'
       Pop $0
     Goto svc_done
   svc_upgrade:
   StrCmp $ServiceWasRunning 1 0 svc_done
-    nsExec::Exec 'net start LunarisAgentService'
+    nsExec::Exec 'net start LunarisMiniService'
     Pop $0
   svc_done:
 
@@ -306,11 +306,11 @@ Section "-Service and records"
   ; everyone else gets it at their next logon.
   IfSilent +3
   StrCmp $HelperChosen 1 0 +2
-    Exec '"$WINDIR\explorer.exe" "$INSTDIR\lunaris-approval-helper.exe"'
+    Exec '"$WINDIR\explorer.exe" "$INSTDIR\lunaris-mini-helper.exe"'
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecAgent} "The agent (command line, no window), run by the Lunaris Agent Windows service."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecAgent} "The agent (command line, no window), run by the Lunaris Mini Windows service."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecHelper} "A tray program that asks the person at this computer before anyone connects without the password (needs Qt, about 40 MB)."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
@@ -318,10 +318,10 @@ Section "Uninstall"
   ; The service first (it runs the program from this folder).
   nsExec::ExecToLog '"$INSTDIR\${EXE}" --uninstall-service'
   nsExec::Exec 'taskkill /IM "${EXE}" /F'
-  nsExec::Exec 'taskkill /IM "lunaris-approval-helper.exe" /F'
+  nsExec::Exec 'taskkill /IM "lunaris-mini-helper.exe" /F'
   ; "Start at login" entry of the agent window of earlier versions (current user).
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "LunarisAgent"
-  DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "LunarisAgentApproval"
+  DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "LunarisMiniHelper"
   nsExec::Exec 'netsh advfirewall firewall delete rule name="${APP}"'
 
   Delete "$SMPROGRAMS\${APP}\${APP}.lnk"
@@ -367,6 +367,6 @@ Section "Uninstall"
   un_nolog:
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
-  ; Settings in %ProgramData%\Lunaris (the service's) and
-  ; %APPDATA%\lunaris-agent are kept.
+  ; Settings in %ProgramData%\LunarisMini (the service's) and
+  ; %APPDATA%\lunaris-mini are kept.
 SectionEnd

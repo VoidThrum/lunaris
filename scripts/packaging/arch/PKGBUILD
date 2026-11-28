@@ -1,13 +1,13 @@
 # Maintainer: Lunaris <noreply@lunaris.invalid>
 #
-# Builds lunaris-agent (command line, no Qt), lunaris-approval-helper and
+# Builds lunaris-mini (command line, no Qt), lunaris-mini-helper and
 # lunaris-client from the release source. FFmpeg is
 # built trimmed and linked statically (scripts/packaging/build-ffmpeg-static.sh);
 # Qt, PipeWire, libva and the rest come from Arch.
 # CI builds from a local tarball of the checkout with the same name as `source`.
 
 pkgbase=lunaris
-pkgname=(lunaris-agent lunaris-approval-helper lunaris-client)
+pkgname=(lunaris-mini lunaris-mini-helper lunaris-client)
 pkgver=0.8.10
 pkgrel=1
 pkgdesc="Low-latency remote desktop"
@@ -39,25 +39,25 @@ build() {
   cargo build --release --frozen -p agent -p approval-helper -p client-desktop --features agent/static-ffmpeg,client-desktop/static-ffmpeg
 }
 
-package_lunaris-agent() {
+package_lunaris-mini() {
   pkgdesc="Lunaris remote desktop agent (command line and services, no GUI)"
   depends=("${_common_depends[@]}" libpipewire libx11 libxtst libxfixes libxext)
   optdepends=('xdg-desktop-portal: screen capture on Wayland'
               'pipewire: screen capture on Wayland'
               'libva-mesa-driver: VAAPI encoding on AMD'
               'intel-media-driver: VAAPI/Quick Sync encoding on Intel'
-              'lunaris-approval-helper: accept connections on this screen')
-  install=lunaris-agent.install
+              'lunaris-mini-helper: accept connections on this screen')
+  install=lunaris-mini.install
   cd "$pkgbase-$pkgver"
-  bash scripts/packaging/linux/stage.sh agent target/release/lunaris-agent "$pkgdir" "$srcdir/ffmpeg"
+  bash scripts/packaging/linux/stage.sh agent target/release/lunaris-mini "$pkgdir" "$srcdir/ffmpeg"
 }
 
-package_lunaris-approval-helper() {
+package_lunaris-mini-helper() {
   pkgdesc="Lunaris agent: tray that accepts connections"
-  depends=(gcc-libs glibc "${_qt_depends[@]}" lunaris-agent)
+  depends=(gcc-libs glibc "${_qt_depends[@]}" lunaris-mini)
   optdepends=('qt6-wayland: native Wayland window')
   cd "$pkgbase-$pkgver"
-  bash scripts/packaging/linux/stage.sh approval-helper target/release/lunaris-approval-helper "$pkgdir"
+  bash scripts/packaging/linux/stage.sh approval-helper target/release/lunaris-mini-helper "$pkgdir"
 }
 
 package_lunaris-client() {

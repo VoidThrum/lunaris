@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import com.lunaris.approval 1.0
 
-// lunaris-approval-helper (src/main.rs): the tray of the person at this
+// lunaris-mini-helper (src/main.rs): the tray of the person at this
 // computer for the Lunaris agent running as a daemon (the Windows service,
 // `--cli` on Linux). No settings, no agent: a small window that comes up
 // only to ask "accept this connection?" (ApprovalDialog.qml).
@@ -13,7 +13,7 @@ ApplicationWindow {
     minimumWidth: 360
     minimumHeight: 240
     visible: false
-    title: "Lunaris Agent"
+    title: "Lunaris Mini"
     color: Theme.bg
     flags: Qt.Window
 

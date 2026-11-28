@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds the lunaris-agent (no Qt), lunaris-approval-helper and lunaris-client
+# Builds the lunaris-mini (no Qt), lunaris-mini-helper and lunaris-client
 # RPMs (Fedora) from prebuilt binaries.
 #
 # Usage: make-rpm.sh <cargo target dir> <output dir> <static ffmpeg prefix>
@@ -12,10 +12,10 @@ VERSION="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' "
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-"$HERE/stage.sh" agent "$TARGET/release/lunaris-agent" "$WORK/agent" "$FFMPEG"
-"$HERE/stage.sh" approval-helper "$TARGET/release/lunaris-approval-helper" "$WORK/approval-helper" "$FFMPEG"
+"$HERE/stage.sh" agent "$TARGET/release/lunaris-mini" "$WORK/agent" "$FFMPEG"
+"$HERE/stage.sh" approval-helper "$TARGET/release/lunaris-mini-helper" "$WORK/approval-helper" "$FFMPEG"
 "$HERE/stage.sh" client "$TARGET/release/client-desktop" "$WORK/client" "$FFMPEG"
-strip --strip-unneeded "$WORK/agent/usr/bin/lunaris-agent" "$WORK/approval-helper/usr/bin/lunaris-approval-helper" \
+strip --strip-unneeded "$WORK/agent/usr/bin/lunaris-mini" "$WORK/approval-helper/usr/bin/lunaris-mini-helper" \
     "$WORK/client/usr/bin/lunaris-client"
 
 rpmbuild -bb "$HERE/lunaris.spec" \

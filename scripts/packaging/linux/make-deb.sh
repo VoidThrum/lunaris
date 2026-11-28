@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds the Linux .debs (Ubuntu 24.04+, Debian 13+):
-#   lunaris-agent_<ver>_<arch>.deb            the agent: command line and services, no Qt
+#   lunaris-mini_<ver>_<arch>.deb            the agent: command line and services, no Qt
 #                                             (desktops and headless servers alike)
-#   lunaris-approval-helper_<ver>_<arch>.deb  optional tray that accepts connections (Qt)
+#   lunaris-mini-helper_<ver>_<arch>.deb  optional tray that accepts connections (Qt)
 #   lunaris-client_<ver>_<arch>.deb           the stream window (Qt)
 # Run on the build distro: dpkg-shlibdeps computes the shared-library
 # dependencies (Qt, PipeWire, libva, ...) against it.
@@ -48,7 +48,7 @@ INTEL_VA="intel-media-va-driver | intel-media-va-driver-non-free"
 # Maintainer scripts of the agent: the service account, remote input
 # (uinput), the capture service (unattended capture on Wayland without the
 # portal prompt, docs/linux-capture-service.md) and the system service
-# (headless computers: installed, enabled only by `lunaris-agent --system
+# (headless computers: installed, enabled only by `lunaris-mini --system
 # --enroll`). The user service is enabled per user by `--enroll`.
 agent_scripts() {
     local root="$1"
@@ -57,13 +57,13 @@ agent_scripts() {
 set -e
 if [ "$1" = configure ]; then
     if command -v systemd-sysusers >/dev/null; then
-        systemd-sysusers lunaris-agent.conf >/dev/null 2>&1 || true
+        systemd-sysusers lunaris-mini.conf >/dev/null 2>&1 || true
     fi
-    if ! getent passwd lunaris-agent >/dev/null; then
-        adduser --system --group --home /var/lib/lunaris-agent --no-create-home \
-            --shell /usr/sbin/nologin lunaris-agent >/dev/null 2>&1 || true
+    if ! getent passwd lunaris-mini >/dev/null; then
+        adduser --system --group --home /var/lib/lunaris-mini --no-create-home \
+            --shell /usr/sbin/nologin lunaris-mini >/dev/null 2>&1 || true
         for g in video render input; do
-            if getent group "$g" >/dev/null; then adduser lunaris-agent "$g" >/dev/null 2>&1 || true; fi
+            if getent group "$g" >/dev/null; then adduser lunaris-mini "$g" >/dev/null 2>&1 || true; fi
         done
     fi
     modprobe uinput 2>/dev/null || true
@@ -74,16 +74,16 @@ if [ "$1" = configure ]; then
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload >/dev/null 2>&1 || true
         if [ -z "$2" ]; then
-            systemctl enable --now lunaris-capture.service >/dev/null 2>&1 || true
+            systemctl enable --now lunaris-mini-capture.service >/dev/null 2>&1 || true
         else
             # Upgrade: keep the admin's choices, run the new binary. (Agents
             # run by users restart themselves once their file is replaced.)
             # The capture service runs while enabled, also when something
             # stopped it (try-restart alone would leave it off).
-            if systemctl -q is-enabled lunaris-capture.service 2>/dev/null; then
-                systemctl restart lunaris-capture.service >/dev/null 2>&1 || true
+            if systemctl -q is-enabled lunaris-mini-capture.service 2>/dev/null; then
+                systemctl restart lunaris-mini-capture.service >/dev/null 2>&1 || true
             fi
-            systemctl try-restart lunaris-agent-system.service >/dev/null 2>&1 || true
+            systemctl try-restart lunaris-mini-system.service >/dev/null 2>&1 || true
         fi
     fi
 fi
@@ -92,7 +92,7 @@ EOF
 #!/bin/sh
 set -e
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
-    systemctl disable --now lunaris-capture.service lunaris-agent-system.service >/dev/null 2>&1 || true
+    systemctl disable --now lunaris-mini-capture.service lunaris-mini-system.service >/dev/null 2>&1 || true
 fi
 EOF
     cat > "$root/DEBIAN/postrm" <<'EOF'
@@ -102,9 +102,9 @@ if [ -d /run/systemd/system ]; then
     systemctl daemon-reload >/dev/null 2>&1 || true
 fi
 # Purge: the system service's data (its config holds the agent key) goes
-# too; the users' own configs (~/.config/lunaris-agent) stay.
+# too; the users' own configs (~/.config/lunaris-mini) stay.
 if [ "$1" = purge ]; then
-    rm -rf /var/lib/lunaris-agent
+    rm -rf /var/lib/lunaris-mini
 fi
 EOF
     chmod 755 "$root/DEBIAN/postinst" "$root/DEBIAN/prerm" "$root/DEBIAN/postrm"
@@ -180,24 +180,24 @@ ONLY="${ONLY:-agent approval-helper client}"
 # PipeWire, hardware encoding the VA-API drivers: only where there is a
 # screen, so recommended, not required (a VPS installs none of it).
 if [[ " $ONLY " == *" agent "* ]]; then
-build agent "$TARGET/release/lunaris-agent" no "" \
+build agent "$TARGET/release/lunaris-mini" no "" \
     ", xdg-desktop-portal, pipewire, mesa-va-drivers, $INTEL_VA" \
-    "lunaris-approval-helper" \
+    "lunaris-mini-helper" \
     "Lunaris remote desktop agent (command line and services, no GUI)
  Shares this computer with a Lunaris server and is managed from its web
- page. On a desktop it runs as the systemd user service lunaris-agent:
- unattended KMS capture through the lunaris-capture service (Wayland
+ page. On a desktop it runs as the systemd user service lunaris-mini:
+ unattended KMS capture through the lunaris-mini-capture service (Wayland
  without the portal prompt), PipeWire/portal or X11 otherwise, hardware
  encoding (VAAPI, NVENC, Quick Sync) and remote keyboard/mouse through
  uinput. On a headless server it runs as the system service
- lunaris-agent-system (RDP, VNC and Sunshine sources, direct access).
- Join a server with lunaris-agent --enroll (see lunaris-agent --help)."
+ lunaris-mini-system (RDP, VNC and Sunshine sources, direct access).
+ Join a server with lunaris-mini --enroll (see lunaris-mini --help)."
 fi
 
 if [[ " $ONLY " == *" approval-helper "* ]]; then
-build approval-helper "$TARGET/release/lunaris-approval-helper" yes ", lunaris-agent (>= $VERSION)" "" "" \
+build approval-helper "$TARGET/release/lunaris-mini-helper" yes ", lunaris-mini (>= $VERSION)" "" "" \
     "Lunaris agent: tray that accepts connections
- Optional companion of lunaris-agent on a desktop: started at login, it
+ Optional companion of lunaris-mini on a desktop: started at login, it
  asks the person at the computer to accept or decline a connection made
  without the access password. Without it only the password lets anyone in."
 fi
@@ -210,5 +210,5 @@ build client "$TARGET/release/client-desktop" yes \
  The low-latency window for the computers of a Lunaris server, opened from
  its web page (Connect), with hardware video decoding (VAAPI, NVDEC), sound,
  clipboard, file transfer and game controllers. Computers are managed on the
- server's web page; lunaris-agent shares this computer."
+ server's web page; lunaris-mini shares this computer."
 fi

@@ -291,7 +291,7 @@ pub struct TlsServer {
 }
 
 pub fn make_tls_server() -> anyhow::Result<TlsServer> {
-    let made = rcgen::generate_simple_self_signed(vec!["lunaris-agent".to_string()])?;
+    let made = rcgen::generate_simple_self_signed(vec!["lunaris-mini".to_string()])?;
     let cert: CertificateDer<'static> = made.cert.der().clone();
     let cert_hash = sha256(&cert);
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(made.signing_key.serialize_der()));
@@ -334,7 +334,7 @@ pub fn load_or_make_tls_server(dir: &std::path::Path) -> anyhow::Result<TlsServe
         }
         _ => {}
     }
-    let made = rcgen::generate_simple_self_signed(vec!["lunaris-agent".to_string()])?;
+    let made = rcgen::generate_simple_self_signed(vec!["lunaris-mini".to_string()])?;
     let (cert, key) = (made.cert.der().to_vec(), made.signing_key.serialize_der());
     // The key first: a certificate is never kept without its key.
     let saved = crate::pairing::write_private(&key_path, &key).and_then(|()| crate::pairing::write_private(&cert_path, &cert));
@@ -517,7 +517,7 @@ fn server_name(address: &str) -> ServerName<'static> {
         address.rsplit_once(':').map(|(h, _)| h).unwrap_or(address)
     };
     ServerName::try_from(host.to_string())
-        .unwrap_or_else(|_| ServerName::try_from("lunaris-agent").expect("valid DNS name"))
+        .unwrap_or_else(|_| ServerName::try_from("lunaris-mini").expect("valid DNS name"))
 }
 
 /// A direct connection, handshake done (always TLS).

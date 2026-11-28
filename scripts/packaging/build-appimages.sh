@@ -86,7 +86,7 @@ fi
     bash -c 'set -e
              cargo build $CARGO_ARGS
              for v in $ONLY; do
-                 bin=/target/release/client-desktop; [ "$v" = agent ] && bin=/target/release/lunaris-agent
+                 bin=/target/release/client-desktop; [ "$v" = agent ] && bin=/target/release/lunaris-mini
                  /src/scripts/packaging/make-appimage.sh "$v" "$bin" /out
              done'
 

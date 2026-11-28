@@ -17,7 +17,7 @@
 //! - the agent's own window, which runs the agent in its process: it is
 //!   handed each [`Event`] and answers with [`answer`] ([`attach`]).
 //!
-//! - the approval helper (`lunaris-approval-helper`, an optional tray
+//! - the approval helper (`lunaris-mini-helper`, an optional tray
 //!   program), for the agent running as a daemon (`--cli`, the Windows
 //!   service): the same lines over a local channel only the person at this
 //!   computer can open (the approval-channel crate, [`spawn_helper_listener`]).

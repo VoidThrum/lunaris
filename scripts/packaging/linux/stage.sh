@@ -3,9 +3,9 @@
 # .deb, .rpm and Arch builds).
 #
 # Usage: stage.sh agent|client|approval-helper <built binary> <destdir> [<ffmpeg prefix with share/licenses>]
-#   agent            lunaris-agent: the command-line agent and its services (no GUI)
+#   agent            lunaris-mini: the command-line agent and its services (no GUI)
 #   client           lunaris-client: the stream window
-#   approval-helper  lunaris-approval-helper: the optional tray that accepts connections
+#   approval-helper  lunaris-mini-helper: the optional tray that accepts connections
 set -euo pipefail
 
 KIND="$1"; BIN="$2"; DEST="$3"; FFMPEG_PREFIX="${4:-}"
@@ -19,15 +19,15 @@ case "$KIND" in
         # No window, no launcher: a daemon. The systemd user service for a
         # desktop session, the system service for headless computers and its
         # account (see the units); --enroll enables the right one.
-        install -Dm644 "$HERE/lunaris-agent.service" "$DEST/usr/lib/systemd/user/lunaris-agent.service"
-        install -Dm644 "$HERE/lunaris-agent-system.service" "$DEST/usr/lib/systemd/system/lunaris-agent-system.service"
-        install -Dm644 "$HERE/lunaris-agent.sysusers" "$DEST/usr/lib/sysusers.d/lunaris-agent.conf"
+        install -Dm644 "$HERE/lunaris-mini.service" "$DEST/usr/lib/systemd/user/lunaris-mini.service"
+        install -Dm644 "$HERE/lunaris-mini-system.service" "$DEST/usr/lib/systemd/system/lunaris-mini-system.service"
+        install -Dm644 "$HERE/lunaris-mini.sysusers" "$DEST/usr/lib/sysusers.d/lunaris-mini.conf"
         # Remote keyboard/mouse via /dev/uinput (same files as scripts/linux-host).
         install -Dm644 "$ROOT/scripts/linux-host/60-lunaris-input.rules" "$DEST/usr/lib/udev/rules.d/60-lunaris-input.rules"
         install -Dm644 "$ROOT/scripts/linux-host/60-lunaris.conf" "$DEST/usr/lib/modules-load.d/lunaris.conf"
         # Unattended screen capture on Wayland (no portal prompt): the root
         # capture service, see docs/linux-capture-service.md.
-        install -Dm644 "$ROOT/scripts/linux-host/lunaris-capture.service" "$DEST/usr/lib/systemd/system/lunaris-capture.service"
+        install -Dm644 "$ROOT/scripts/linux-host/lunaris-mini-capture.service" "$DEST/usr/lib/systemd/system/lunaris-mini-capture.service"
         ;;
     client)
         # The stream window only: no uinput access (that is the agent's).
@@ -37,7 +37,7 @@ case "$KIND" in
     approval-helper)
         # Started at every desktop login; it waits quietly while no agent
         # runs for that user (approval-channel/).
-        install -Dm644 "$ROOT/approval-helper/lunaris-approval-helper.desktop" "$DEST/etc/xdg/autostart/$NAME.desktop"
+        install -Dm644 "$ROOT/approval-helper/lunaris-mini-helper.desktop" "$DEST/etc/xdg/autostart/$NAME.desktop"
         install -Dm644 "$ROOT/approval-helper/qml/icons/icon.png" "$DEST/usr/share/icons/hicolor/256x256/apps/$NAME.png"
         ;;
     *) echo "unknown package kind: $KIND" >&2; exit 1 ;;

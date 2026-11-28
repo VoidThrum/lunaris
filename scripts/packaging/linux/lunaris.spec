@@ -15,29 +15,29 @@ URL:            https://github.com/collyn/lunaris
 %description
 Lunaris remote desktop.
 
-%package -n lunaris-agent
+%package -n lunaris-mini
 Summary:        Lunaris remote desktop agent (command line and services, no GUI)
 Recommends:     xdg-desktop-portal
 Recommends:     pipewire
 Recommends:     mesa-va-drivers
-Suggests:       lunaris-approval-helper
+Suggests:       lunaris-mini-helper
 
-%description -n lunaris-agent
+%description -n lunaris-mini
 Shares this computer with a Lunaris server and is managed from its web page.
-On a desktop it runs as the systemd user service lunaris-agent (KMS capture
-through the lunaris-capture service, PipeWire/portal or X11 otherwise,
+On a desktop it runs as the systemd user service lunaris-mini (KMS capture
+through the lunaris-mini-capture service, PipeWire/portal or X11 otherwise,
 hardware encoding, remote keyboard/mouse through uinput); on a headless server
-as the system service lunaris-agent-system. Join a server with
-lunaris-agent --enroll (see lunaris-agent --help).
+as the system service lunaris-mini-system. Join a server with
+lunaris-mini --enroll (see lunaris-mini --help).
 
-%package -n lunaris-approval-helper
+%package -n lunaris-mini-helper
 Summary:        Lunaris agent: tray that accepts connections
-Requires:       lunaris-agent >= %{version}
+Requires:       lunaris-mini >= %{version}
 Requires:       qt6-qtdeclarative
 Recommends:     qt6-qtwayland
 
-%description -n lunaris-approval-helper
-Optional companion of lunaris-agent on a desktop: started at login, it asks
+%description -n lunaris-mini-helper
+Optional companion of lunaris-mini on a desktop: started at login, it asks
 the person at the computer to accept or decline a connection made without the
 access password.
 
@@ -52,16 +52,16 @@ Recommends:     qt6-qtwayland
 %description -n lunaris-client
 The low-latency stream window for the computers of a Lunaris server, opened
 from its web page, with hardware video decoding (VAAPI, NVDEC). Computers are
-managed on the server's web page; lunaris-agent shares this computer.
+managed on the server's web page; lunaris-mini shares this computer.
 
 %install
 cp -a %{stage_agent}/. %{buildroot}/
 cp -a %{stage_helper}/. %{buildroot}/
 cp -a %{stage_client}/. %{buildroot}/
 
-%post -n lunaris-agent
-# The account of the headless system service (lunaris-agent-system.service).
-systemd-sysusers lunaris-agent.conf >/dev/null 2>&1 || :
+%post -n lunaris-mini
+# The account of the headless system service (lunaris-mini-system.service).
+systemd-sysusers lunaris-mini.conf >/dev/null 2>&1 || :
 modprobe uinput >/dev/null 2>&1 || :
 udevadm control --reload-rules >/dev/null 2>&1 || :
 udevadm trigger --subsystem-match=misc --sysname-match=uinput >/dev/null 2>&1 || :
@@ -70,41 +70,41 @@ udevadm trigger --subsystem-match=misc --sysname-match=uinput >/dev/null 2>&1 ||
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload >/dev/null 2>&1 || :
     if [ "$1" -eq 1 ]; then
-        systemctl enable --now lunaris-capture.service >/dev/null 2>&1 || :
+        systemctl enable --now lunaris-mini-capture.service >/dev/null 2>&1 || :
     else
         # Runs while enabled, also when something stopped it.
-        if systemctl -q is-enabled lunaris-capture.service 2>/dev/null; then
-            systemctl restart lunaris-capture.service >/dev/null 2>&1 || :
+        if systemctl -q is-enabled lunaris-mini-capture.service 2>/dev/null; then
+            systemctl restart lunaris-mini-capture.service >/dev/null 2>&1 || :
         fi
-        systemctl try-restart lunaris-agent-system.service >/dev/null 2>&1 || :
+        systemctl try-restart lunaris-mini-system.service >/dev/null 2>&1 || :
     fi
 fi
 
-%preun -n lunaris-agent
+%preun -n lunaris-mini
 if [ "$1" -eq 0 ] && [ -d /run/systemd/system ]; then
-    systemctl disable --now lunaris-capture.service lunaris-agent-system.service >/dev/null 2>&1 || :
+    systemctl disable --now lunaris-mini-capture.service lunaris-mini-system.service >/dev/null 2>&1 || :
 fi
 
-%postun -n lunaris-agent
+%postun -n lunaris-mini
 if [ -d /run/systemd/system ]; then
     systemctl daemon-reload >/dev/null 2>&1 || :
 fi
 
-%files -n lunaris-agent
-%license /usr/share/licenses/lunaris-agent
-/usr/bin/lunaris-agent
-/usr/lib/systemd/user/lunaris-agent.service
-/usr/lib/systemd/system/lunaris-agent-system.service
-/usr/lib/sysusers.d/lunaris-agent.conf
+%files -n lunaris-mini
+%license /usr/share/licenses/lunaris-mini
+/usr/bin/lunaris-mini
+/usr/lib/systemd/user/lunaris-mini.service
+/usr/lib/systemd/system/lunaris-mini-system.service
+/usr/lib/sysusers.d/lunaris-mini.conf
 /usr/lib/udev/rules.d/60-lunaris-input.rules
 /usr/lib/modules-load.d/lunaris.conf
-/usr/lib/systemd/system/lunaris-capture.service
+/usr/lib/systemd/system/lunaris-mini-capture.service
 
-%files -n lunaris-approval-helper
-%license /usr/share/licenses/lunaris-approval-helper
-/usr/bin/lunaris-approval-helper
-%config(noreplace) /etc/xdg/autostart/lunaris-approval-helper.desktop
-/usr/share/icons/hicolor/256x256/apps/lunaris-approval-helper.png
+%files -n lunaris-mini-helper
+%license /usr/share/licenses/lunaris-mini-helper
+/usr/bin/lunaris-mini-helper
+%config(noreplace) /etc/xdg/autostart/lunaris-mini-helper.desktop
+/usr/share/icons/hicolor/256x256/apps/lunaris-mini-helper.png
 
 %files -n lunaris-client
 %license /usr/share/licenses/lunaris-client
