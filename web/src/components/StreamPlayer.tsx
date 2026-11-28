@@ -5,6 +5,8 @@ import { t } from '../i18n';
 import { WebShare, readClipboardSync, readFileTransfer } from '../share';
 import { GamepadSender } from '../gamepad';
 import FileManager from './FileManager';
+import ChatPanel from './ChatPanel';
+import { addChatLine, chatLineFrom, chatPayload, newChatId, type ChatFile, type ChatLine } from '../chat';
 import { TouchGestures, type GestureActions, type TouchPoint } from '../touchGestures';
 import { accessRefusal } from '../accessRequest';
 import { PictureReader, PointerInPictureDrag, looksForPointerInPicture, SentPositions, buildTemplates, matchRegion, searchGroups, type Template } from '../pointerInPicture';
@@ -764,6 +766,28 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
   // File manager on its own connection (FileManager.tsx); files dropped on
   // the stream go to the remote computer's Downloads/Lunaris through it.
   const [fileManager, setFileManager] = useState<{ uploads?: File[] } | null>(null);
+  // The chat of the computer's sessions (ChatPanel.tsx): its lines come and
+  // go on the stream's own connection. Not for a source of the host (a
+  // computer it shows through a connector): the chat is the host's.
+  const chatOffered = !sourceId;
+  const [chatOpen, setChatOpen] = useState(false);
+  const chatOpenRef = useRef(false);
+  chatOpenRef.current = chatOpen;
+  const [chatLines, setChatLines] = useState<ChatLine[]>([]);
+  const [chatUnread, setChatUnread] = useState(0);
+  const [chatDropped, setChatDropped] = useState<File[] | undefined>(undefined);
+  const chatSentRef = useRef<Set<string>>(new Set());
+  const sendChat = useCallback((text: string, file?: ChatFile): boolean => {
+    const ws = wsRef.current;
+    const id = newChatId();
+    const msg = chatPayload(hostId, id, text, file);
+    if (!msg || !ws || ws.readyState !== WebSocket.OPEN) return false;
+    chatSentRef.current.add(id);
+    ws.send(JSON.stringify({ event: 'Signaling', data: msg }));
+    return true;
+  }, [hostId]);
+  const openChat = useCallback(() => { setChatOpen(true); setChatUnread(0); }, []);
+  const chatDroppedTaken = useCallback(() => setChatDropped(undefined), []);
 
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
@@ -1703,6 +1727,15 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
                 : t('The other computer ended the session: %1', t(reason)));
               setStatus("Error");
             }
+            break;
+          }
+
+          case "ChatMessage": {
+            // A line of the computer's chat (its writer's own come back too).
+            const line = chatLineFrom(payload, chatSentRef.current);
+            if (!line) break;
+            setChatLines(lines => addChatLine(lines, line));
+            if (!chatOpenRef.current && !line.mine) setChatUnread(n => n + 1);
             break;
           }
 
@@ -4577,7 +4610,13 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
         e.preventDefault();
         if (!filesOffered) return;
         if (!fileTransfer) { showShareToast(t('File transfer is turned off in Settings')); return; }
-        setFileManager({ uploads: Array.from(e.dataTransfer.files) });
+        if (chatOffered) {
+          // Into the chat: sent to Downloads/Lunaris there, and named in it.
+          setChatDropped(Array.from(e.dataTransfer.files));
+          openChat();
+        } else {
+          setFileManager({ uploads: Array.from(e.dataTransfer.files) });
+        }
       }}
     >
       {isDraggingFiles && (
@@ -4592,6 +4631,21 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
           sourceId={sourceId}
           initialUploads={fileManager.uploads}
           onClose={() => setFileManager(null)}
+        />
+      )}
+      {chatOffered && (
+        <ChatPanel
+          open={chatOpen && !fileManager}
+          hostId={hostId}
+          hostName={hostName}
+          wsUrl={`${getBackendProtocol().ws}//${getBackendHost()}/ws/client?token=${encodeURIComponent(token)}`}
+          lines={chatLines}
+          onSend={sendChat}
+          files={filesOffered && fileTransfer}
+          dropped={chatDropped}
+          onDroppedTaken={chatDroppedTaken}
+          onBrowse={() => fileTransfer ? setFileManager({}) : showShareToast(t('File transfer is turned off in Settings'))}
+          onClose={() => setChatOpen(false)}
         />
       )}
       {/* Settings Modal Overlay */}
@@ -4955,9 +5009,26 @@ export const StreamPlayer: React.FC<StreamPlayerProps> = ({
           )}
         </button>}
 
-        {/* Send files to the remote computer */}
+        {/* Chat with the computer and everyone watching it; files go through it */}
+        {chatOffered && (
+          <button
+            onClick={() => (chatOpen ? setChatOpen(false) : openChat())}
+            className={`stream-action-btn${chatOpen ? ' active' : ''}`}
+            style={{ position: 'relative' }}
+            title={t('Chat and files (or drop files on the stream)')}
+            aria-label={chatUnread ? t('Chat and files, %1 new', chatUnread) : t('Chat and files')}
+            aria-pressed={chatOpen}
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21 12a8 8 0 0 1-11.8 7L4 20l1.1-4.6A8 8 0 1 1 21 12z" />
+            </svg>
+            {chatUnread > 0 && <span className="chat-badge" aria-hidden="true">{chatUnread > 9 ? '9+' : chatUnread}</span>}
+          </button>
+        )}
+
+        {/* Send files to the remote computer (a source has no chat) */}
         <button
-          style={filesOffered ? undefined : { display: 'none' }}
+          style={filesOffered && !chatOffered ? undefined : { display: 'none' }}
           onClick={() => fileTransfer ? setFileManager({}) : showShareToast(t('File transfer is turned off in Settings'))}
           className="stream-action-btn"
           title={t('Files on the remote computer (or drop files on the stream)')}

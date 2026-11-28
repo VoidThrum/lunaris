@@ -177,7 +177,8 @@ pub fn target_of(sig: &SignalingMessage) -> Option<&str> {
         | EncoderStatus { target_id, .. }
         | SourceStatus { target_id, .. }
         | AccessRequest { target_id, .. } => Some(target_id),
-        Error { .. } => None,
+        // A chat line is for everyone in the chat, not for one connection.
+        ChatMessage { .. } | Error { .. } => None,
     }
 }
 
@@ -199,7 +200,7 @@ pub fn with_target(mut sig: SignalingMessage, target: &str) -> SignalingMessage 
         | EncoderStatus { target_id, .. }
         | SourceStatus { target_id, .. }
         | AccessRequest { target_id, .. } => *target_id = target.to_string(),
-        Error { .. } => {}
+        ChatMessage { .. } | Error { .. } => {}
     }
     sig
 }

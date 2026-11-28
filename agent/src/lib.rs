@@ -13,6 +13,7 @@ use common::{
 use webrtc::peer_connection::{PeerConnection, RTCIceCandidateInit, RTCSessionDescription};
 
 pub mod approval;
+mod chat;
 #[cfg(target_os = "linux")]
 mod autostart;
 mod cli;
@@ -1154,7 +1155,7 @@ async fn connect_server_once(
     // Connect to Signaling Server
     let mut server_ws_url = if let Some(support) = codec_support {
         format!(
-            "{}/ws/agent?id={}&name={}&codec_support={}&multi_viewer=true&token={}",
+            "{}/ws/agent?id={}&name={}&codec_support={}&multi_viewer=true&chat=true&token={}",
             base_ws_url.trim_end_matches('/'),
             config.client_unique_id,
             urlencoding::encode(name),
@@ -1163,7 +1164,7 @@ async fn connect_server_once(
         )
     } else {
         format!(
-            "{}/ws/agent?id={}&name={}&multi_viewer=true&token={}",
+            "{}/ws/agent?id={}&name={}&multi_viewer=true&chat=true&token={}",
             base_ws_url.trim_end_matches('/'),
             config.client_unique_id,
             urlencoding::encode(name),
@@ -1220,6 +1221,7 @@ async fn connect_server_once(
     let (mut ws_write, mut ws_read) = ws_stream.split();
     let (server_tx, mut server_rx) = mpsc::unbounded_channel::<AgentMessage>();
     hub.set_server(Some(server_tx.clone()));
+    chat::set_server(Some(server_tx.clone()));
     // The server is told which other computers this one shows, and which
     // kinds it can show (again whenever it changes them).
     // `server_sessions` as the agent's local parts run with it now (a
@@ -1291,6 +1293,12 @@ async fn connect_server_once(
             Ok(ServerToAgentMessage::Registered { success }) => {
                 info!("Registration success: {}", success);
             }
+            // The chat of this computer's sessions: to the person here.
+            Ok(ServerToAgentMessage::Signaling(sig @ SignalingMessage::ChatMessage { .. })) => {
+                if let Some(entry) = chat::entry_of(&sig) {
+                    chat::received(entry);
+                }
+            }
             Ok(ServerToAgentMessage::Signaling(sig)) => gate.pass(sig),
             Ok(ServerToAgentMessage::ChangeSource { request_id, change, requester }) => {
                 // A computer that asks at its screen before each connection
@@ -1332,6 +1340,7 @@ async fn connect_server_once(
 
     write_task.abort();
     hub.set_server(None);
+    chat::set_server(None);
     CONNECTED_TO_SERVER.store(false, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
