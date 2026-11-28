@@ -100,8 +100,12 @@ pub fn sha256_of(sums: &[u8], name: &str) -> Option<String> {
 /// (SubjectPublicKeyInfo of an Ed25519 key), for `openssl pkeyutl` in
 /// agent.sh; empty when this build has no key.
 pub fn release_key_spki_b64() -> String {
+    spki_b64(verify::RELEASE_SIGNING_PUBLIC_KEY_B64)
+}
+
+fn spki_b64(key_b64: &str) -> String {
     const ED25519_SPKI_PREFIX: [u8; 12] = [0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
-    match verify::public_key(verify::RELEASE_SIGNING_PUBLIC_KEY_B64) {
+    match verify::public_key(key_b64) {
         Ok(raw) => {
             let mut der = ED25519_SPKI_PREFIX.to_vec();
             der.extend_from_slice(&raw);
@@ -266,12 +270,13 @@ mod tests {
 
     #[test]
     fn release_key_pem_body_is_an_ed25519_spki() {
-        let b64 = release_key_spki_b64();
+        assert_eq!(spki_b64(verify::PLACEHOLDER_PUBLIC_KEY), "");
+        let b64 = spki_b64("epmKZg8tkNrvsbcR/E/LM3ONIvy30YoUjgEhLdkZqI0=");
         // 12 bytes of prefix + 32 of key = 44 bytes = 60 base64 characters.
         assert_eq!(b64.len(), 60);
         assert!(b64.starts_with("MCowBQYDK2VwAyEA"), "{b64}");
-        // Its key part is the built-in key.
-        let raw = verify::public_key(verify::RELEASE_SIGNING_PUBLIC_KEY_B64).unwrap();
+        // Its key part is the given key.
+        let raw = verify::public_key("epmKZg8tkNrvsbcR/E/LM3ONIvy30YoUjgEhLdkZqI0=").unwrap();
         let mut der = vec![0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00];
         der.extend_from_slice(&raw);
         assert_eq!(b64, base64(&der));

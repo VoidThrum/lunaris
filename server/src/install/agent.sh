@@ -151,8 +151,7 @@ download() {
 }
 
 # The release's SHA256SUMS, checked once: its signature with the release key
-# (OpenSSL 3 can check Ed25519; without it only the HTTPS download from
-# GitHub vouches for the list) and its first line, which names the version.
+# (needs OpenSSL 3 for Ed25519; without it nothing is installed) and its first line, which names the version.
 SUMS=""
 load_sums() {
     [ -n "$SUMS" ] && return 0
@@ -168,7 +167,7 @@ load_sums() {
             || die "the signature of SHA256SUMS of release $VERSION is not valid: nothing is installed"
         info "SHA256SUMS: signature checked"
     else
-        echo "warning: OpenSSL 3 is not installed: the release's checksum list is trusted for coming from GitHub over HTTPS, its signature is not checked" >&2
+        die "the signature of the release's checksum list can't be checked (the server has no release key, or OpenSSL 3 is not installed): nothing is installed"
     fi
     [ "$(head -n 1 "$SUMS")" = "# lunaris $VERSION" ] \
         || die "SHA256SUMS is not the list of release $VERSION: nothing is installed"

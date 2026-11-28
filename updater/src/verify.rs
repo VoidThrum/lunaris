@@ -14,7 +14,8 @@ use base64::Engine as _;
 /// While it is the placeholder, this build installs no update (it still
 /// says when one exists). The release workflow refuses to publish when the
 /// key here does not match the signing key. See docs/release-signing.md.
-pub const RELEASE_SIGNING_PUBLIC_KEY_B64: &str = "epmKZg8tkNrvsbcR/E/LM3ONIvy30YoUjgEhLdkZqI0=";
+// Lunaris Mini has no release key yet: the original project's key must not vouch for it.
+pub const RELEASE_SIGNING_PUBLIC_KEY_B64: &str = PLACEHOLDER_PUBLIC_KEY;
 
 /// The value of [`RELEASE_SIGNING_PUBLIC_KEY_B64`] before a key is set.
 pub const PLACEHOLDER_PUBLIC_KEY: &str = "UNSET-RELEASE-SIGNING-PUBLIC-KEY";
@@ -290,11 +291,10 @@ mod tests {
     }
 
     #[test]
-    fn the_built_in_key_is_a_real_key() {
-        // A valid 32-byte key: builds can install signed updates.
-        let r = public_key(RELEASE_SIGNING_PUBLIC_KEY_B64);
-        assert!(r.is_ok(), "{r:?}");
-        assert!(signing_configured(RELEASE_SIGNING_PUBLIC_KEY_B64));
+    fn the_built_in_key_is_the_placeholder_or_a_real_key() {
+        // The placeholder installs nothing; anything else must be a valid 32-byte key.
+        let key = RELEASE_SIGNING_PUBLIC_KEY_B64;
+        assert_eq!(signing_configured(key), key != PLACEHOLDER_PUBLIC_KEY);
     }
 
     /// The commands of docs/release-signing.md and release.yml, with a
