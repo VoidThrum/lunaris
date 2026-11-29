@@ -67,7 +67,7 @@ Architecture: $ARCH
 Maintainer: Lunaris Mini <noreply@lunaris.invalid>
 Section: net
 Priority: optional
-Homepage: https://github.com/VoidThrum/lunaris-mini
+Homepage: https://github.com/VoidThrum/lunaris
 Installed-Size: $(du -sk "$ROOTFS" | cut -f1)
 Depends: $DEPENDS
 Recommends: $WINDOW, $QML, $DESKTOP

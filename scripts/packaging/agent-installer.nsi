@@ -245,7 +245,7 @@ Section "-Service and records"
   WriteRegStr HKLM "${UNINST}" "Publisher" "Lunaris Mini"
   WriteRegStr HKLM "${UNINST}" "DisplayIcon" '"$INSTDIR\${EXE}"'
   WriteRegStr HKLM "${UNINST}" "UninstallString" '"$INSTDIR\uninstall.exe"'
-  WriteRegStr HKLM "${UNINST}" "URLInfoAbout" "https://github.com/VoidThrum/lunaris-mini"
+  WriteRegStr HKLM "${UNINST}" "URLInfoAbout" "https://github.com/VoidThrum/lunaris"
   WriteRegDWORD HKLM "${UNINST}" "NoModify" 1
   WriteRegDWORD HKLM "${UNINST}" "NoRepair" 1
 
