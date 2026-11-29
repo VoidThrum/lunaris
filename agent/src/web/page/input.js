@@ -147,6 +147,14 @@ export const text = (value) => {
   });
 };
 
+/** A long text (pasted) in parts a packet can hold: its length is 16 bits. */
+export const pieces = (value) => {
+  const all = [...value];
+  const out = [];
+  for (let i = 0; i < all.length; i += 4000) out.push(all.slice(i, i + 4000).join(''));
+  return out;
+};
+
 /** What the field phones type into begins with: an empty one does not say
  *  that Backspace was pressed. */
 export const BLANK = '\u200b';

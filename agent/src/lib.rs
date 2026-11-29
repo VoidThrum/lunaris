@@ -538,10 +538,7 @@ async fn close_stream(sessions: &mut std::collections::HashMap<String, Arc<Bridg
 ///
 /// Any number of clients stream at once, as with RustDesk: viewers of the
 /// same display share its capture and encoder (media_hub.rs), each with its
-/// own connection and input. A source shown through a connector is the one
-/// exception: what is known of it is the agent's (connector/media.rs), so
-/// its session is alone; it replaces the others, and another session
-/// replaces it.
+/// own connection and input.
 async fn run_session_logic(
     agent_tx: mpsc::UnboundedSender<SignalingMessage>,
     inbound: &mut mpsc::UnboundedReceiver<SignalingMessage>,

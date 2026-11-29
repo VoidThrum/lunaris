@@ -83,6 +83,22 @@ check('in by the password', await until(PICTURE));
 // Seen by the computer: text, as a phone's keyboard sends it.
 await ev(`(()=>{const k=document.getElementById('typing');document.getElementById('keys').click();k.value+='ab';k.dispatchEvent(new InputEvent('input'));})()`); await sleep(500);
 check('text arrives', /KeyPress.*\n[^]*KeyPress/.test(readFileSync(`${H}/events`, 'utf8').split('\n').slice(-12).join('\n')));
+// Copy and paste, turned on at the computer: from the next connection on.
+for (const name of ['clipboard-read', 'clipboard-write']) await c('Browser.setPermission', { permission: { name }, setting: 'granted', origin: SITE }, undefined);
+await ctl({ cmd: 'clipboard', on: true });
+await ev(`document.getElementById('leave').click()`); await until(on('in'));
+await ev(`document.getElementById('go').click()`); await until(PICTURE); await sleep(500);
+await c('Page.bringToFront');
+console.log('clipboard here:', await ev(`document.getElementById('video').focus();navigator.clipboard.writeText('from the browser').then(()=>navigator.clipboard.readText()).then((t)=>t+' focus '+document.hasFocus())`));
+const seen = readFileSync(`${H}/events`, 'utf8').split('\n').length;
+const press = (type, code, key, vk, modifiers) => c('Input.dispatchKeyEvent', { type, code, key, windowsVirtualKeyCode: vk, modifiers });
+// As fast as a person never is: Ctrl must not overtake the V.
+await press('rawKeyDown', 'ControlLeft', 'Control', 17, 2); await press('rawKeyDown', 'KeyV', 'v', 86, 2);
+await press('keyUp', 'KeyV', 'v', 86, 2); await press('keyUp', 'ControlLeft', 'Control', 17, 0); await sleep(700);
+const keys = readFileSync(`${H}/events`, 'utf8').split('\n').slice(seen - 1).filter((l) => /^\S+ Key/.test(l)).map((l) => { const p = l.split(' '); return `${p[1]} ${p.at(-1)}`; }).join(', ');
+check('Ctrl+V arrives in order', keys === 'KeyPress Control_L, KeyPress v, KeyRelease v, KeyRelease Control_L', keys);
+let clip = ''; try { clip = readFileSync(`${H}/clip`, 'utf8'); } catch { /* nothing pasted */ }
+check('what was copied is there', clip === 'from the browser', clip);
 await ctl({ cmd: 'disconnect' });
 check('ended at the computer: password asked', await until(on('login')), await text('message'));
 await login(pw);

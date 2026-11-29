@@ -88,12 +88,21 @@ ApplicationWindow {
                 if (s.devices) window.firstLook = false;
                 if (["code", "invite"].indexOf(window.step) >= 0 && window.waitingFor === "" && !s.open && !s.pending) window.leave();
                 if (s.pending && !window.visible) window.bringUp();
+            } else if (window.answered) {
+                // The agent went away: nothing of it is true any more, and
+                // what it was asked is not answered.
+                window.state = ({});
+                window.wasControlledBy = "";
+                window.waitingFor = "";
+                window.inviteNext = false;
+                window.leave();
             }
             var r = window.parse(bridge.takeReply());
             if (r) {
-                var asked = window.waitingFor;
-                window.waitingFor = "";
-                if (r.error) { window.problem = window.said(r.error); window.inviteNext = false }
+                var asked = r.asked;
+                r = r.answer;
+                if (asked === window.waitingFor) window.waitingFor = "";
+                if (r.error) { window.problem = window.said(r.error); if (asked === "new_password") window.inviteNext = false }
                 else if (asked === "answer") { window.leave(); if (window.secret !== "") window.step = "added" }
                 else if (asked === "invite") { window.step = "invite"; window.link = r.link; window.copy(r.link, "link") }
                 else if (asked === "pair") { window.step = "code"; window.shown = r.code; typed.text = "" }
@@ -228,6 +237,11 @@ ApplicationWindow {
                 visible: window.step === "invite" && !window.state.pending
                 Title { Layout.topMargin: 0; text: window.t("The link is copied", "Đã copy link") }
                 Label { font.pixelSize: 14; text: window.t("1. Send it to the other device (chat, mail, ...).\n2. Open it there, in Chrome or Edge.\n3. Click Allow here.", "1. Gửi sang máy kia (Zalo, Messenger, email...).\n2. Mở ở đó bằng Chrome hoặc Edge.\n3. Bấm Cho phép ở đây.") }
+                Label {
+                    visible: Qt.platform.os === "windows"
+                    color: Theme.textMuted
+                    text: window.t("The other device cannot find this one? In Windows' Settings, Network, set this Wi-Fi or cable to Private.", "Máy kia không tìm thấy máy này? Vào Cài đặt Windows, mục Mạng, đặt Wi-Fi hoặc dây mạng này là Riêng tư (Private).")
+                }
                 Label { color: Theme.textMuted; text: window.t("Same Wi-Fi or VPN. Works once, for ten minutes: send it to nobody else.", "Hai máy chung Wi-Fi hoặc VPN. Link dùng một lần trong 10 phút, đừng gửi cho người khác.") }
                 RowLayout {
                     BusyIndicator { implicitWidth: 24; implicitHeight: 24; running: window.step === "invite" && window.visible }

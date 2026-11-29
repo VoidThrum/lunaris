@@ -25,8 +25,13 @@ let way = DIRECT ? null : new Served();
 /** Who this browser is to the computer at hand: {id, cert, key}; on PhoLink's
  *  page also {name, addresses, port, hashes}. */
 let me = null;
-/** Raised by everything the person starts: what still runs of before, stops. */
+/** Raised by everything the person starts: what still runs of before, stops.
+ *  After each wait what goes on looks (`still`); and what is sent goes to the
+ *  computer it was meant for, never to whichever is at hand by then: `way` and
+ *  `me` are read once, before the first wait. */
 let turn = 0;
+class Stopped extends Error {}
+const still = (mine) => { if (mine !== turn) throw new Stopped(); };
 
 const db = () => new Promise((done, fail) => {
   const open = indexedDB.open('pholink', 1);
@@ -74,13 +79,15 @@ const newKey = async () => {
 
 /** Shows the number and waits for the person at the computer. Worked out
  *  here, from the key made here. */
-const accepted = async (request, publicKey, code, mine) => {
+const accepted = async (w, request, publicKey, code, mine) => {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`pholink pair v1\n${publicKey}\n${code}`));
   $('number').textContent = String(new DataView(digest).getUint32(0) % 1000000).padStart(6, '0');
+  still(mine);
   show('check');
   for (const until = Date.now() + 600000; mine === turn && Date.now() < until;) {
     await new Promise((r) => setTimeout(r, 1000));
-    const status = await way.status(request).catch(() => null);
+    still(mine);
+    const status = await w.status(request).catch(() => null);
     if (!status || status.state === 'waiting') continue;
     return status.state === 'accepted' ? status : null;
   }
@@ -88,12 +95,14 @@ const accepted = async (request, publicKey, code, mine) => {
 };
 
 /** Signs in with the password, or once with the ticket of a link. */
-const signIn = async (proof) => {
-  const nonce = await way.nonce();
+const signIn = async (w, who, proof, mine) => {
+  const nonce = await w.nonce();
+  still(mine);
   if (!nonce) return null;
-  const text = `pholink login v1\n${way.origin}\n${me.cert}\n${me.id}\n${nonce}`;
-  const signature = hex(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, me.key, new TextEncoder().encode(text)));
-  return way.login({ device: me.id, nonce, signature, ...proof });
+  const text = `pholink login v1\n${w.origin}\n${who.cert}\n${who.id}\n${nonce}`;
+  const signature = hex(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, who.key, new TextEncoder().encode(text)));
+  still(mine);
+  return w.login({ device: who.id, nonce, signature, ...proof });
 };
 
 const askPassword = (text = '') => {
@@ -102,21 +111,28 @@ const askPassword = (text = '') => {
   $('username').value = me.name ?? location.host;
   $('reveal').checked = false;
   $('password').type = 'password';
+  if ($('login').hidden) $('password').value = '';
   show('login');
   $('password').focus();
 };
 
+const WRONG = () => t('Sai mật khẩu, hoặc đã thử quá nhiều lần. Nếu chắc là đúng thì đợi ít phút, hoặc đổi mật khẩu ở máy kia.');
 const REMOVED = () => t('Máy kia đã xóa thiết bị này. Ở máy đó, mở PhoLink, bấm “Cho máy khác điều khiển” để thêm lại.');
-const removed = async () => {
-  await forget(me);
+const removed = async (who, mine) => {
+  await forget(who);
+  still(mine);
   me = null;
   await begin(REMOVED());
 };
+
+const NO_LINKS = () => t('Trình duyệt này chưa mở link được. Dùng Chrome hoặc Edge bản mới, hoặc ở máy kia bấm “Cách khác”.');
 
 /** Why the computer at hand cannot be reached, for a person. */
 const unreachable = async () => {
   if (!DIRECT) return t('Không kết nối được.');
   if ((await localNetwork()) === 'denied') return t('Trình duyệt đang chặn trang này truy cập mạng nội bộ. Bấm biểu tượng bên trái địa chỉ trang, bật quyền mạng nội bộ, rồi thử lại.');
+  // (It has WebTransport, and refuses these connections.)
+  if (/Firefox\//.test(navigator.userAgent)) return NO_LINKS();
   return t('Không tìm thấy {0}. Kiểm tra máy đó đang bật, PhoLink đang chạy, và hai máy chung mạng Wi-Fi hoặc VPN.', me?.name ?? '');
 };
 
@@ -130,58 +146,71 @@ const run = async (work) => {
   }
 };
 
-const reach = async (computer) => {
+const reach = async (computer, mine) => {
+  way?.close();
+  const w = new Direct(computer);
   me = computer;
-  way = new Direct(computer);
+  way = w;
   busy(t('Đang kết nối tới {0}…', computer.name));
   if ((await localNetwork()) === 'prompt') $('ask').hidden = false;
-  await way.wire();
+  still(mine);
+  await w.wire();
+  still(mine);
+  return w;
 };
 
 const byLink = async (link, mine) => {
   say('');
   let secret = link;
+  let w = way;
   if (DIRECT) {
     if (link === 'broken') { await begin(t('Link này hỏng. Xin link mới từ máy kia.')); return; }
-    await reach(link);
+    w = await reach(link, mine);
     secret = link.secret;
   }
   const { key, publicKey } = await newKey();
-  const asked = await way.pairLink(secret, browserName(), publicKey);
-  const status = asked && await accepted(asked.request, publicKey, secret, mine);
-  if (mine !== turn) return;
+  still(mine);
+  const asked = await w.pairLink(secret, browserName(), publicKey);
+  const status = asked && await accepted(w, asked.request, publicKey, secret, mine);
+  still(mine);
   if (!status) { await begin(asked ? t('Máy kia đã từ chối, hoặc hết giờ.') : t('Link đã dùng, hết hạn hoặc sai. Xin link mới từ máy kia.')); return; }
-  me = { id: status.device, cert: status.cert, key };
+  const who = { id: status.device, cert: status.cert, key };
   if (DIRECT) {
-    Object.assign(me, { place: crypto.randomUUID(), name: link.name, addresses: link.addresses, port: link.port, hashes: link.hashes });
+    Object.assign(who, { place: crypto.randomUUID(), name: link.name, addresses: link.addresses, port: link.port, hashes: link.hashes });
     // Paired again: in the place of the old one. The same computer is who has
     // a certificate of it, which the browser just checked; not who says so.
     for (const old of await all()) if (link.hashes.every((h) => old.hashes.includes(h))) await forget(old);
   }
-  await keep(me);
-  const about = status.ticket ? await signIn({ ticket: asked.request }) : null;
-  if (about) await entered(about);
+  await keep(who);
+  still(mine);
+  me = who;
+  const about = status.ticket ? await signIn(w, who, { ticket: asked.request }, mine) : null;
+  still(mine);
+  if (about) await entered(w, who, about, mine);
   else askPassword();
 };
 
 /** Where one starts: the computers here, or this computer's sign-in. */
 const begin = async (text = '') => {
+  const mine = turn;
   if (DIRECT) {
+    way?.close();
     way = null;
     const list = await all();
+    still(mine);
     $('computers').replaceChildren(...list.map((m) => {
       const row = document.createElement('li');
       const open = document.createElement('button');
       open.type = 'button';
       open.textContent = m.name;
-      open.addEventListener('click', () => run(() => choose(m)));
+      open.addEventListener('click', () => run((now) => choose(m, now)));
       const drop = document.createElement('button');
       drop.type = 'button';
       drop.className = 'quiet';
       drop.textContent = '✕';
       drop.title = t('Xóa khỏi danh sách');
       drop.setAttribute('aria-label', `${t('Xóa khỏi danh sách')}: ${m.name}`);
-      drop.addEventListener('click', () => run(async () => { await forget(m); await begin(); }));
+      drop.addEventListener('click', () => run(async (now) => { await forget(m); still(now); await begin(); }));
       row.append(open, drop);
       return row;
     }));
@@ -190,15 +219,19 @@ const begin = async (text = '') => {
     show('home');
     return;
   }
-  me = await load();
+  const who = await load();
+  still(mine);
+  me = who;
   if (me) { askPassword(text); return; }
   say(text);
-  await waitForPairing(turn);
+  await waitForPairing(mine);
 };
 
-const choose = async (computer) => {
-  await reach(computer);
-  if (!await way.known(me.id)) { await removed(); return; }
+const choose = async (computer, mine) => {
+  const w = await reach(computer, mine);
+  const known = await w.known(computer.id);
+  still(mine);
+  if (!known) { await removed(computer, mine); return; }
   askPassword();
 };
 
@@ -214,16 +247,20 @@ $('pair').addEventListener('submit', (e) => {
   e.preventDefault();
   run(async (mine) => {
     say('');
+    const w = way;
     const { key, publicKey } = await newKey();
-    const asked = await way.pair($('code').value, $('pairPassword').value, browserName(), publicKey);
+    still(mine);
+    const asked = await w.pair($('code').value, $('pairPassword').value, browserName(), publicKey);
     const code = $('code').value.replace(/[\s-]/g, '').toUpperCase();
     $('pairPassword').value = '';
     $('code').value = '';
-    const status = asked && await accepted(asked.request, publicKey, code, mine);
-    if (mine !== turn) return;
-    if (!status) { await begin(asked ? t('Máy kia đã từ chối, hoặc hết giờ.') : t('Sai mật khẩu, hoặc thử quá nhiều lần. Đợi một phút nếu chắc là đúng.')); return; }
-    me = { id: status.device, cert: status.cert, key };
-    await keep(me);
+    const status = asked && await accepted(w, asked.request, publicKey, code, mine);
+    still(mine);
+    if (!status) { await begin(asked ? t('Máy kia đã từ chối, hoặc hết giờ.') : WRONG()); return; }
+    const who = { id: status.device, cert: status.cert, key };
+    await keep(who);
+    still(mine);
+    me = who;
     askPassword();
   });
 });
@@ -232,61 +269,76 @@ $('reveal').addEventListener('change', () => { $('password').type = $('reveal').
 
 $('login').addEventListener('submit', (e) => {
   e.preventDefault();
-  run(async () => {
+  run(async (mine) => {
     say('');
+    const w = way;
+    const who = me;
     const password = $('password').value;
-    const about = await signIn({ password });
+    const about = await signIn(w, who, { password }, mine);
+    still(mine);
     if (!about) {
       // Removed there, or that computer was set up anew.
-      if (!await way.known(me.id)) { await removed(); return; }
-      askPassword(t('Sai mật khẩu, hoặc thử quá nhiều lần. Đợi một phút nếu chắc là đúng.'));
+      const known = await w.known(who.id);
+      still(mine);
+      if (!known) { await removed(who, mine); return; }
+      askPassword(WRONG());
       $('password').select();
       return;
     }
     $('password').value = '';
-    await entered(about);
+    await entered(w, who, about, mine);
   });
 });
 
-const control = (about) => {
+const control = (w, who, about) => {
   say('');
   document.querySelector('main').hidden = true;
   $('session').hidden = false;
   $('name').textContent = about.computer;
-  viewer = new Viewer(way, about, (reason) => run(async () => {
+  viewer = new Viewer(w, about, (reason) => run(async (mine) => {
     viewer = null;
     $('session').hidden = true;
     document.querySelector('main').hidden = false;
     $('computer').textContent = about.computer;
     say(reason);
     show('in');
-    const still = await way.resume().catch(() => undefined);
-    if (still === null) {
-      if (await way.known(me.id).catch(() => true)) askPassword(reason);
-      else await removed();
+    const there = await w.resume().catch(() => undefined);
+    still(mine);
+    if (there === null) {
+      const known = await w.known(who.id).catch(() => true);
+      still(mine);
+      if (known) askPassword(reason);
+      else await removed(who, mine);
     }
   }));
   window.lunaris = { stats: () => viewer?.stats() };
 };
 
-const entered = async (about) => {
+const entered = async (w, who, about, mine) => {
   if (DIRECT) {
     // Where it is now, and the certificates to come.
-    const now = readPlace({ n: me.name, p: about.port, a: about.addresses, h: about.hashes });
-    if (now) me = { ...me, ...now };
-    await keep(me);
-    way.computer = me;
+    const now = readPlace({ n: who.name, p: about.port, a: about.addresses, h: about.hashes });
+    const found = now ? { ...who, ...now } : who;
+    await keep(found);
+    still(mine);
+    me = found;
+    w.computer = found;
+    who = found;
   }
-  control(about);
+  control(w, who, about);
 };
 
-$('go').addEventListener('click', () => run(async () => {
-  const about = await way.resume();
-  if (about) await entered(about);
+$('go').addEventListener('click', () => run(async (mine) => {
+  const w = way;
+  const who = me;
+  const about = await w.again();
+  still(mine);
+  if (about) await entered(w, who, about, mine);
   else askPassword();
 }));
-$('out').addEventListener('click', () => run(async () => {
+$('out').addEventListener('click', () => run(async (mine) => {
   await way.logout().catch(() => {});
+  still(mine);
   if (DIRECT) await begin();
   else location.reload();
 }));
@@ -294,12 +346,18 @@ $('back').addEventListener('click', () => run(() => begin()));
 
 const start = async (mine) => {
   if (!window.isSecureContext || !crypto.subtle) { say(t('Trình duyệt này không đủ an toàn để dùng.')); return; }
-  if (DIRECT && !('WebTransport' in window)) { say(t('Trình duyệt này chưa mở link được. Dùng Chrome hoặc Edge bản mới.')); return; }
+  // (Out of the address bar also where it cannot be opened.)
   const link = takeLink();
+  if (DIRECT && !('WebTransport' in window)) { say(NO_LINKS()); return; }
   if (link) { await byLink(link, mine); return; }
   if (!DIRECT) {
     const about = await way.resume();
-    if (about) { me = await load(); await entered(about); return; }
+    still(mine);
+    const who = about && await load();
+    still(mine);
+    if (who) { me = who; await entered(way, who, about, mine); return; }
+    // Signed in, but what this browser was is gone (its data was cleared).
+    if (about) { await way.logout().catch(() => {}); still(mine); }
   }
   await begin();
 };

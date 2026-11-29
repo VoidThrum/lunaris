@@ -1,7 +1,6 @@
 // The picture, sound and input of a session.
 import * as input from './input.js';
 import { t } from './text.js';
-import { Unreachable } from './way.js';
 
 const $ = (id) => document.getElementById(id);
 const signal = (type, payload) => JSON.stringify({ type, payload });
@@ -68,11 +67,19 @@ export class Viewer {
     this.line = mine;
     const current = () => this.line === mine && !this.stop.signal.aborted;
     try {
-      const line = await this.way.connect((text) => { if (current()) this.message(JSON.parse(text)); }, () => { if (current()) this.lost(); });
+      const line = await this.way.connect((text) => { if (current()) this.message(JSON.parse(text)).catch((e) => this.unusable(e)); }, () => { if (current()) this.lost(); });
       if (!current()) { line.close(); return; }
       Object.assign(mine, line);
       this.send('GetCapabilities', { target_id: HERE });
     } catch { if (current()) this.lost(); }
+  }
+
+  /** What came could not be used (a codec this browser refuses, say). */
+  unusable(e) {
+    console.error(e);
+    this.closePeer();
+    this.send('EndSession', { target_id: HERE });
+    this.status(t('Máy kia không lấy được hình. Thử Chất lượng khác hoặc kết nối lại.'));
   }
 
   /** The way to the computer is gone: back when there still is a session. */
@@ -83,7 +90,7 @@ export class Viewer {
     const until = Date.now() + 60000;
     while (Date.now() < until && !this.stop.signal.aborted) {
       await new Promise((done) => setTimeout(done, 1000));
-      const about = await this.way.resume().catch((e) => (e instanceof Unreachable ? undefined : null));
+      const about = await this.way.resume().catch(() => undefined);
       if (this.stop.signal.aborted) return;
       if (about) { this.connect(); return; }
       if (about === null) break;
@@ -122,6 +129,8 @@ export class Viewer {
       this.status(p.status === 'waiting' ? t('Chờ người ở máy kia cho phép…') : t('Người ở máy kia không cho phép.'));
     } else if (m.type === 'Error' && p.message === 'busy') {
       this.end(t('Thiết bị khác đang điều khiển máy này.'));
+    } else if (m.type === 'Error' && p.message === 'too many') {
+      this.end(t('Đang mở ở quá nhiều cửa sổ. Đóng bớt rồi thử lại.'));
     } else if (m.type === 'Error' && p.message === 'too fast') {
       clearTimeout(this.again);
       this.again = setTimeout(() => this.request(), 1100);
@@ -310,6 +319,7 @@ export class Viewer {
   }
 
   letGo() {
+    this.pasting = null;
     const { keys, buttons } = this.held.release();
     for (const [vk, down] of keys) this.out('keyboard', input.key(vk, down, 0));
     for (const b of buttons) this.out('mouse_reliable', input.button(b, false));
@@ -429,24 +439,29 @@ export class Viewer {
 
     const mac = /Mac/.test(navigator.platform);
     const typed = (e, down) => {
-      if (document.activeElement !== v && document.activeElement !== document.body ) return;
+      if (document.activeElement !== v && document.activeElement !== document.body) return;
       const vk = input.KEY_TO_VK[e.code];
       if (!vk) return;
       e.preventDefault();
-      if (!down && !this.held.keys.includes(vk) && !this.pasting) return;
       const m = input.modifiersOf(e);
+      // While what was copied here goes over, keys wait in order: Ctrl let go
+      // quickly must not overtake the V it belongs to.
+      if (this.pasting) { this.pasting.push([vk, down, m]); return; }
+      if (!down && !this.held.keys.includes(vk)) return;
       if (this.clipboard && down && e.code === 'KeyV' && (e.ctrlKey || e.metaKey)) {
-        this.offerClipboard().then(() => {
-          // (Let go meanwhile: pressed and let go now.)
-          this.key(vk, true, m);
-          if (!e.repeat && this.pasteUp) { this.pasteUp = false; this.key(vk, false, m); }
-          this.pasting = false;
+        const waiting = [[vk, true, m]];
+        if (mac && e.metaKey) waiting.push([vk, false, m]);
+        this.pasting = waiting;
+        // (A browser that asks whether it may read it answers late or never.)
+        const late = new Promise((done) => setTimeout(done, 2000));
+        Promise.race([this.offerClipboard().catch(() => {}), late]).then(() => {
+          // (Everything was let go meanwhile: nothing is pressed any more.)
+          if (this.pasting !== waiting) return;
+          this.pasting = null;
+          for (const k of waiting) this.key(...k);
         });
-        this.pasting = true;
-        this.pasteUp = false;
         return;
       }
-      if (this.pasting && !down && e.code === 'KeyV') { this.pasteUp = true; return; }
       this.key(vk, down, m);
       // macOS says nothing of keys let go while Command is held.
       if (down && mac && e.metaKey && !e.code.startsWith('Meta')) this.key(vk, false, m);
@@ -468,7 +483,7 @@ export class Viewer {
       typing.setSelectionRange(1, 1);
     });
     // (Or the button would take the focus, and the keyboard go, before the click.)
-    on($('keys'), 'pointerdown', (e) => e.preventDefault());
+    for (const id of ['keys', 'menuButton', 'full']) on($(id), 'pointerdown', (e) => e.preventDefault());
     let before = input.BLANK;
     on(typing, 'focus', () => { before = input.BLANK; });
     on(typing, 'input', (e) => {
@@ -476,7 +491,7 @@ export class Viewer {
       before = typing.value;
       for (let i = 0; i < erase; i++) { this.key(8, true); this.key(8, false); }
       for (const part of text.split(/(\n)/)) {
-        if (part === '\n') { this.key(13, true); this.key(13, false); } else if (part) this.out('keyboard', input.text(part));
+        if (part === '\n') { this.key(13, true); this.key(13, false); } else for (const piece of input.pieces(part)) this.out('keyboard', input.text(piece));
       }
       // Never empty (an empty one says nothing of Backspace), never long.
       if (!e.isComposing && (!typing.value.startsWith(input.BLANK) || typing.value.length > 200)) {

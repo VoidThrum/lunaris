@@ -70,6 +70,14 @@ test('text from a phone is told as what changed', () => {
   assert.deepEqual(input.typed(`${B}a😀`, `${B}a`), { erase: 1, text: '' });
 });
 
+test('a long text goes in parts that fit', () => {
+  const long = '😀'.repeat(20000);
+  const parts = input.pieces(long);
+  assert.equal(parts.join(''), long);
+  for (const p of parts) assert.ok(list(input.text(p)).length < 65535);
+  assert.deepEqual(input.pieces(''), []);
+});
+
 test('a zoomed picture fills the window and keeps the place under the fingers', () => {
   const none = { scale: 1, x: 0, y: 0 };
   const two = input.pinched(none, 2, 400, 300, 0, 0, 800, 600);

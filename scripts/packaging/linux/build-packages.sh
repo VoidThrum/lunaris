@@ -5,6 +5,7 @@
 # Usage (as root in the container, repo at the working directory):
 #   scripts/packaging/linux/build-packages.sh <output dir>
 # Env: FFMPEG_PREFIX  where the static FFmpeg is built/cached (default /opt/lunaris-ffmpeg)
+#      PHOLINK_TEST=1  also run the unit tests
 #      CARGO_TARGET_DIR  cargo target dir (default ./target)
 set -euo pipefail
 
@@ -65,5 +66,13 @@ build_binaries() {
     fi
 }
 
+# With no display, sound or input: nothing of the machine is touched.
+test_all() {
+    env -u DISPLAY -u WAYLAND_DISPLAY LUNARIS_TEST_NO_LOCAL_INPUT=1 \
+        cargo test --release --locked -p agent -p approval-channel -p approval-helper -p common -p updater --lib --bins \
+        --features agent/static-ffmpeg --target-dir "$TARGET"
+}
+
 install_deps; install_rust; build_ffmpeg; build_binaries
+if [[ "${PHOLINK_TEST:-}" = 1 ]]; then test_all; fi
 bash scripts/packaging/linux/make-deb.sh "$TARGET" "$OUT" "$FFMPEG_PREFIX"

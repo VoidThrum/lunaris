@@ -5,7 +5,7 @@ description: Use when working on the browser page of PhoLink - viewer.js, input.
 
 # The page
 
-Plain ES modules, no build step. `node --check` and `node --test 'agent/tests/page/*.mjs'`. Put logic without DOM in `input.js`. Every text goes through `t()` (`text.js`, a test finds what is missing); what reaches the computer through `way.js` (`Served`, `Direct`). `agent/tests/session/direct.mjs` runs the page as it is on GitHub.
+Plain ES modules, no build step. `agent/tests/page/run.sh`. Put logic without DOM in `input.js`. Every text goes through `t()` (`text.js`, a test finds what is missing); what reaches the computer through `way.js` (`Served`, `Direct`). `agent/tests/session/direct.mjs` runs the page as it is on GitHub.
 
 ## Data channels (the agent creates them)
 
@@ -26,4 +26,5 @@ Packets, big-endian. Mouse: 0 relative (i16 dx, dy), 1 absolute (i16 x, y, width
 - mDNS candidates cost about 1 s, DTLS opened by the browser another: `candidate_of` puts in the connection's address, the answer says `setup:passive`.
 - Sound only after a gesture: the video starts muted and is unmuted at the first click.
 - Every handler checks that it still is the current connection (`this.pc !== pc`, `this.line === mine`, `turn` in app.js).
+- What the person does while the page waits: read `way` and `me` once, look with `still(mine)` after every wait (`races.mjs`). A link's secret and a password went to another computer.
 - WebTransport with `serverCertificateHashes`: P-256, 14 days at most. Chrome asks for local network access first; until it is answered the connection waits. Firefox 158 refuses.

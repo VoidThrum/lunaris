@@ -300,6 +300,9 @@ impl Access {
         }
         state.pairing = Pairing::Closed;
         state.ticket = None;
+        // Tries at the old one say nothing about the new one: the person here
+        // changes it because a device does not get in.
+        state.device_failures.clear();
         self.end_sessions(&mut state, |_| true);
         info!("Web: the password was changed; every session ended");
         Ok(())
@@ -449,10 +452,11 @@ impl Access {
     // ---- The network ----
 
     fn address_locked(state: &State, ip: IpAddr, now: Instant) -> bool {
-        state.addresses.get(&ip).is_some_and(|(n, at)| *n >= ADDRESS_TRIES && now.duration_since(*at) < ADDRESS_LOCK)
+        state.addresses.get(&super::listener::share(ip)).is_some_and(|(n, at)| *n >= ADDRESS_TRIES && now.duration_since(*at) < ADDRESS_LOCK)
     }
 
     fn address_failed(state: &mut State, ip: IpAddr, now: Instant) {
+        let ip = super::listener::share(ip);
         if state.addresses.len() >= MAX_ADDRESSES && !state.addresses.contains_key(&ip) {
             state.addresses.retain(|_, (_, at)| now.duration_since(*at) < ADDRESS_LOCK);
             if state.addresses.len() >= MAX_ADDRESSES {
@@ -979,6 +983,33 @@ pub(crate) mod tests {
         }
         // Even from the same address.
         assert!(b.login(&a, PW, now).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_new_password_lets_a_locked_device_try_again() {
+        let a = access();
+        let b = paired(&a).await;
+        let now = Instant::now();
+        for _ in 0..DEVICE_TRIES {
+            assert!(b.login(&a, "wrong-password", now).await.is_err());
+        }
+        assert!(b.login(&a, PW, now).await.is_err(), "locked");
+        a.set_password("another-long-password").unwrap();
+        assert!(b.login(&a, PW, now).await.is_err(), "the old one");
+        assert!(b.login(&a, "another-long-password", now).await.is_ok());
+    }
+
+    #[test]
+    fn an_ipv6_host_is_one_address() {
+        let a = access();
+        let now = Instant::now();
+        a.open_direct(now).unwrap();
+        for n in 1..=ADDRESS_TRIES {
+            let ip = format!("fd00:1:2:3::{n}").parse().unwrap();
+            assert!(a.pair_direct(&"00".repeat(16), "x", &Browser::new().public(), ip, now).is_err());
+        }
+        let locked = |ip: &str| Access::address_locked(&a.lock(), ip.parse().unwrap(), now);
+        assert!(locked("fd00:1:2:3::ffff") && !locked("fd00:1:2:4::1") && !locked("192.168.1.2"));
     }
 
     #[tokio::test]

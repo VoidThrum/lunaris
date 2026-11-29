@@ -29,7 +29,10 @@ export class Served {
   nonce() { return this.call('/api/nonce').then((r) => r?.nonce); }
   async login(login) { return (await this.call('/api/login', login)) ? this.resume() : null; }
   resume() { return this.call('/api/session'); }
+  /** As `resume`, with what is true now. */
+  again() { return this.resume(); }
   logout() { return this.call('/api/logout', {}); }
+  close() {}
 
   /** The signaling of a signed-in page: {send, close}. */
   connect(message, closed) {
@@ -66,8 +69,9 @@ class Wire {
       clearTimeout(timer);
       for (const { transport, ready } of tries) if (transport !== first) ready.then(() => transport.close(), () => {});
     }
-    const stream = await first.createBidirectionalStream();
-    return new Wire(first, stream);
+    try {
+      return new Wire(first, await first.createBidirectionalStream());
+    } catch { throw new Unreachable(); }
   }
 
   constructor(transport, stream) {
@@ -140,10 +144,13 @@ export class Direct {
   }
 
   async wire() {
+    if (this.over) throw new Unreachable();
     if (!this.open || this.open.gone) {
       // (As long as the person reads the browser's question.)
       const wait = (await localNetwork()) === 'prompt' ? 120000 : 8000;
-      this.open = await Wire.open(this.computer, wait);
+      const open = await Wire.open(this.computer, wait);
+      if (this.over) { open.close(); throw new Unreachable(); }
+      this.open = open;
     }
     return this.open;
   }
@@ -173,10 +180,25 @@ export class Direct {
     return about;
   }
 
-  async logout() {
+  again() {
+    this.drop();
+    return this.resume();
+  }
+
+  drop() {
     this.open?.close();
     this.open = null;
     this.ready = false;
+  }
+
+  /** Not used any more: nothing is sent from here on. */
+  close() {
+    this.over = true;
+    this.drop();
+  }
+
+  async logout() {
+    this.drop();
     const token = this.token;
     this.token = null;
     if (token) await this.ask('logout', { token }).catch(() => {});

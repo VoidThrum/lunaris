@@ -18,4 +18,5 @@ sleep 3
 export DEV_CHROME_SLOT=lm; DISPLAY=:98 dev-chrome start about:blank >/dev/null; sleep 2
 timeout 220 node "$D/session.mjs" "$H" "$(dev-chrome port)" "$H/events"
 timeout 200 node "$D/direct.mjs" "$H" "$(dev-chrome port)" "$D/../../src/web/page"
+timeout 120 node "$D/races.mjs" "$(dev-chrome port)" "$D/../../src/web/page"
 dev-chrome stop >/dev/null; kill $A $T $X1 $X2 2>/dev/null

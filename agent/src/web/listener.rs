@@ -29,6 +29,8 @@ pub(super) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PER_ADDRESS: usize = 32;
 // (Fewer in tests: opening them takes time.)
 const MAX_CONNECTIONS: usize = if cfg!(test) { 40 } else { 256 };
+/// Addresses a page takes from a link or after signing in (readPlace, way.js).
+pub(super) const MAX_ADDRESSES_TOLD: usize = 16;
 const MAX_BODY: usize = 4 * 1024;
 pub(super) const MAX_MESSAGE: usize = 64 * 1024;
 /// Candidates a browser may name for one session.
@@ -225,7 +227,7 @@ impl Web {
     /// What a device is told of this computer when it signed in.
     pub(super) fn about(&self) -> serde_json::Value {
         use std::sync::atomic::Ordering::Relaxed;
-        let addresses: Vec<String> = self.ips().iter().map(|ip| ip.to_string()).collect();
+        let addresses: Vec<String> = self.ips().iter().take(MAX_ADDRESSES_TOLD).map(|ip| ip.to_string()).collect();
         let hashes = self.certs.as_ref().map(|c| c.hashes(unix_now())).unwrap_or_default();
         json!({ "computer": self.computer, "clipboard": self.clipboard.load(Relaxed), "addresses": addresses, "port": self.direct_port.load(Relaxed), "hashes": hashes })
     }
@@ -272,7 +274,7 @@ impl Shared {
 
 /// Whose share a connection takes: an IPv6 host has a /64 to choose its
 /// address from.
-fn share(ip: IpAddr) -> IpAddr {
+pub(super) fn share(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V6(v6) => {
             let mut s = v6.segments();
@@ -751,6 +753,18 @@ impl Outgoing {
         }
     }
 
+    /// The last word before the connection is closed: it has to arrive.
+    async fn last(&mut self, message: SignalingMessage) {
+        let Ok(text) = serde_json::to_string(&message) else { return };
+        if self.text(text).await.is_err() {
+            return;
+        }
+        if let Outgoing::Direct(out) = self {
+            let _ = out.finish();
+            let _ = tokio::time::timeout(Duration::from_secs(1), out.stopped()).await;
+        }
+    }
+
     /// A browser that answers no ping is gone. (QUIC sees to that itself.)
     async fn ping(&mut self) -> Result<(), ()> {
         match self {
@@ -774,10 +788,11 @@ impl Incoming {
     }
 }
 
-pub(super) async fn run_session(out: Outgoing, incoming: Incoming, shared: Shared, token: String, device: String, peer: IpAddr, known: &Known) {
+pub(super) async fn run_session(mut out: Outgoing, incoming: Incoming, shared: Shared, token: String, device: String, peer: IpAddr, known: &Known) {
     let conn = format!("{}{}", super::CONN_PREFIX, uuid::Uuid::new_v4());
     if !shared.web.controller.enter(&conn, &device) {
         info!("Web: device {device} has too many connections open");
+        out.last(SignalingMessage::Error { message: "too many".into() }).await;
         return;
     }
     // Only now, and as long as it runs: a session token alone holds no place.

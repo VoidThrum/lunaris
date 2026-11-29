@@ -138,8 +138,8 @@ fn default_config_path() -> String {
 }
 
 /// Whether `agent_config.json` found in the working directory may be used
-/// without `--config`: someone else's file there would choose the server,
-/// the password and the sources of this agent. Unix: a regular file (not a
+/// without `--config`: someone else's file there would choose this agent's
+/// settings, and where its devices and certificates are kept. Unix: a regular file (not a
 /// link) owned by this user that nobody else may write. Windows: only in
 /// the per-user folder itself (`per_user_dir`), whose permissions are the
 /// user's; elsewhere `--config` names it.
@@ -182,8 +182,7 @@ pub fn load_config(path: &str) -> Result<AgentConfig, anyhow::Error> {
     Ok(config)
 }
 
-/// Saves the config. It holds the access password, the server token and
-/// the agent key, so on unix it is created owner-only (0600) from the start,
+/// Saves the config: on unix created owner-only (0600) from the start,
 /// written to a new file next to it and renamed over the old one; on Windows
 /// it gets the folder's permissions (win_service.rs locks the service's).
 pub fn save_config(config: &AgentConfig, path: &str) -> Result<(), anyhow::Error> {

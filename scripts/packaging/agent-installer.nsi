@@ -8,7 +8,7 @@
 ; The agent runs as the PhoLinkService Windows service (as SYSTEM in the
 ; console session, agent/src/win_service.rs), installed and started here. The
 ; tray and window (pholink-helper.exe, Qt) start at logon. Devices are
-; added by an administrator: pholink.exe --system pair.
+; added by an administrator, in the window or with pholink.exe --system pair.
 
 !include "MUI2.nsh"
 
@@ -166,6 +166,8 @@ FunctionEnd
 
 Section "PhoLink (service)" SecAgent
   SectionIn RO
+  ; Shortcuts for everybody, also on an upgrade (and gone for everybody).
+  SetShellVarContext all
   Call CheckInstDir
   StrCmp $InstDirOk 1 +3
     MessageBox MB_OK|MB_ICONSTOP "The install folder $INSTDIR is not empty and is not a previous install. Choose an empty folder." /SD IDOK
@@ -189,7 +191,6 @@ Section "PhoLink (service)" SecAgent
   ; A first install: settings found already may be another user's plant (any
   ; user can create a folder there, and keep it open). Set aside, not used.
   StrCmp $ServiceExisted 1 data_ok
-    SetShellVarContext all
     IfFileExists "$APPDATA\PhoLink\*.*" 0 data_ok
     System::Call 'kernel32::GetTickCount()i.r0'
     ClearErrors
@@ -272,6 +273,7 @@ Section "-Service and records"
 SectionEnd
 
 Section "Uninstall"
+  SetShellVarContext all
   ; The service first (it runs the program from this folder).
   nsExec::ExecToLog '"$INSTDIR\${EXE}" --uninstall-service'
   nsExec::Exec 'taskkill /IM "${EXE}" /F'

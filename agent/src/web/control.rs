@@ -86,7 +86,7 @@ pub fn answer(web: &Web, request: Request) -> Value {
                     // The certificate in use and the next one (it may change
                     // before the link is opened).
                     let hashes: Vec<String> = certs.hashes(super::access::unix_now()).into_iter().take(3).collect();
-                    let ips: Vec<String> = ips.iter().map(|ip| ip.to_string()).collect();
+                    let ips: Vec<String> = ips.iter().take(super::listener::MAX_ADDRESSES_TOLD).map(|ip| ip.to_string()).collect();
                     let link = json!({ "n": web.computer, "p": port, "a": ips, "h": hashes, "s": secret });
                     use base64::Engine;
                     let link = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(link.to_string());

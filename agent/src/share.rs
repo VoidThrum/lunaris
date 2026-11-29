@@ -6,8 +6,7 @@
 //! never echoing back what it just set.
 //!
 //! Can be turned off on this computer (AgentConfig allow_clipboard); the
-//! client is told why when it tries. Files have their own connection
-//! (files.rs).
+//! client is told why when it tries.
 
 use std::sync::{mpsc as std_mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};

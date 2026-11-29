@@ -17,9 +17,9 @@ static REMOTE: Mutex<Option<UnboundedSender<HelperRequest>>> = Mutex::new(None);
 /// answers to what the person asked for, oldest first.
 static STATUS: Mutex<String> = Mutex::new(String::new());
 static REPLIES: Mutex<Vec<String>> = Mutex::new(Vec::new());
-/// What was asked and not answered yet, oldest first: whether it was for the
-/// state (answers come in the order of the questions).
-static ASKED: Mutex<std::collections::VecDeque<bool>> = Mutex::new(std::collections::VecDeque::new());
+/// What was asked and not answered yet, oldest first: its name (answers come
+/// in the order of the questions).
+static ASKED: Mutex<std::collections::VecDeque<String>> = Mutex::new(std::collections::VecDeque::new());
 
 /// What the agent is asked for its state.
 pub const STATUS_REQUEST: &str = r#"{"cmd":"status"}"#;
@@ -30,18 +30,28 @@ pub fn on_info(_info: AgentInfo) {}
 /// An answer of the agent.
 pub fn on_reply(reply: String) {
     match ASKED.lock().unwrap_or_else(|e| e.into_inner()).pop_front() {
-        Some(true) => *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = reply,
-        Some(false) => REPLIES.lock().unwrap_or_else(|e| e.into_inner()).push(reply),
+        Some(asked) if asked == "status" => *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = reply,
+        Some(asked) => answered(&asked, &reply),
         None => {}
     }
 }
 
-/// Asks the agent for something; nothing without one.
+/// For the window: which request it was that got this answer.
+fn answered(asked: &str, reply: &str) {
+    let reply: serde_json::Value = serde_json::from_str(reply).unwrap_or_else(|_| serde_json::json!({ "error": "not understood" }));
+    let text = serde_json::json!({ "asked": asked, "answer": reply }).to_string();
+    REPLIES.lock().unwrap_or_else(|e| e.into_inner()).push(text);
+}
+
+/// Asks the agent for something; without one that is the answer.
 pub fn control(request: &str) {
+    let asked = serde_json::from_str::<serde_json::Value>(request).ok().and_then(|r| Some(r["cmd"].as_str()?.to_string())).unwrap_or_default();
     let remote = REMOTE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(remote) = remote.as_ref() {
-        ASKED.lock().unwrap_or_else(|e| e.into_inner()).push_back(request == STATUS_REQUEST);
+        ASKED.lock().unwrap_or_else(|e| e.into_inner()).push_back(asked);
         let _ = remote.send(HelperRequest::Control(request.to_string()));
+    } else if asked != "status" {
+        answered(&asked, r#"{"error":"not running"}"#);
     }
 }
 
@@ -139,14 +149,25 @@ mod tests {
         assert_eq!(rx.recv().await, Some(HelperRequest::Control(STATUS_REQUEST.into())));
         assert_eq!(rx.recv().await, Some(HelperRequest::Control(r#"{"cmd":"pair"}"#.into())));
         on_reply("state".into());
-        on_reply("code".into());
-        assert_eq!((status().as_str(), take_reply().as_str(), take_reply().as_str()), ("state", "code", ""));
+        // Two asked one after the other: each answer says whose it is.
+        control(r#"{"cmd":"disconnect"}"#);
+        assert_eq!(rx.recv().await, Some(HelperRequest::Control(r#"{"cmd":"disconnect"}"#.into())));
+        on_reply(r#"{"code":"AB"}"#.into());
+        on_reply(r#"{"ok":true}"#.into());
+        let reply = || serde_json::from_str::<serde_json::Value>(&take_reply()).unwrap();
+        assert_eq!(status(), "state");
+        assert_eq!(reply(), serde_json::json!({ "asked": "pair", "answer": { "code": "AB" } }));
+        assert_eq!(reply(), serde_json::json!({ "asked": "disconnect", "answer": { "ok": true } }));
+        assert_eq!(take_reply(), "");
         assert_eq!(rx.recv().await, Some(HelperRequest::Control(STATUS_REQUEST.into())));
         // The agent went away: what was shown goes, late answers go nowhere.
         on_event(Event::Ask(q(7, "files")));
         set_remote(None);
         assert!(listed().is_empty());
         assert_eq!(status(), "", "nothing of an agent that is gone");
+        // Asked for something then: not waited for in vain.
+        control(r#"{"cmd":"invite"}"#);
+        assert_eq!(take_reply(), r#"{"answer":{"error":"not running"},"asked":"invite"}"#);
         answer(7, true);
         assert!(rx.recv().await.is_none());
     }

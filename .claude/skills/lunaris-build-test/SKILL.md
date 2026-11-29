@@ -14,7 +14,7 @@ export CARGO_TARGET_DIR=~/.cache/pholink-target PKG_CONFIG_PATH=~/.cache/lunaris
 | agent | `cargo test --locked -p agent --features static-ffmpeg --lib --no-run`, then run the test program isolated (below) |
 | common, updater, approval-channel | `cargo test --locked -p common -p updater -p approval-channel` |
 | window | `cargo test --locked -p approval-helper` |
-| page | `node --check` each file, `node --test 'agent/tests/page/*.mjs'` |
+| page | `agent/tests/page/run.sh`; in a browser with made-up computers `agent/tests/session/races.mjs` (part of `run.sh` there) |
 | a real session | `agent/tests/session/run.sh <release pholink>` |
 | Windows, as far as it goes here | `cargo check --locked -p approval-channel --target x86_64-pc-windows-msvc` |
 | package | `bash scripts/packaging/linux/make-deb.sh $CARGO_TARGET_DIR <out> ~/.cache/lunaris-ffmpeg` |

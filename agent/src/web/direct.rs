@@ -36,6 +36,8 @@ const PERIOD: u64 = 12 * DAY;
 /// How far ahead they are made: a paired device is told them, and finds this
 /// computer after being away for so long.
 const AHEAD: u64 = 730 * DAY;
+/// More than the clock may have been wrong for: then the old ones go.
+const MANY: usize = 600;
 const FILE: &str = "direct_certs.json";
 
 /// How long one that is not signed in may say nothing, and stay at all.
@@ -67,11 +69,15 @@ impl Certs {
             Some(Err(e)) => return Err(format!("{FILE}: {e}")),
         };
         let before = kept.len();
-        kept.retain(|k| k.from + PERIOD + DAY > now);
+        // By the clock alone nothing goes: one that is wrong for a moment (a
+        // flat battery) must not cost the certificates devices were told.
+        if kept.len() > MANY {
+            kept.retain(|k| k.from + PERIOD + DAY > now);
+        }
         let mut changed = kept.len() != before;
         let first = now / PERIOD * PERIOD;
         // (A quarter of what is ahead may be used up before more is made.)
-        if kept.iter().map(|k| k.from).max().is_none_or(|last| last < now + AHEAD * 3 / 4) || !kept.iter().any(|k| k.from == first) {
+        if kept.iter().map(|k| k.from).filter(|from| *from < now + AHEAD).max().is_none_or(|last| last < now + AHEAD * 3 / 4) || !kept.iter().any(|k| k.from == first) {
             let mut from = first;
             while from < now + AHEAD {
                 if !kept.iter().any(|k| k.from == from) {
@@ -93,9 +99,10 @@ impl Certs {
         self.0.iter().find(|k| k.from == now / PERIOD * PERIOD)
     }
 
-    /// SHA-256 of the one in use and those to come, hex.
+    /// SHA-256 of the one in use and those to come, hex. (Not those made while
+    /// the clock was far ahead.)
     pub fn hashes(&self, now: u64) -> Vec<String> {
-        self.0.iter().filter(|k| k.from + PERIOD + DAY > now).map(|k| crate::pairing::to_hex(ring::digest::digest(&ring::digest::SHA256, &k.cert).as_ref())).collect()
+        self.0.iter().filter(|k| k.from + PERIOD + DAY > now && k.from < now + AHEAD).map(|k| crate::pairing::to_hex(ring::digest::digest(&ring::digest::SHA256, &k.cert).as_ref())).collect()
     }
 
     fn server(&self, now: u64) -> Result<quinn::ServerConfig, String> {
@@ -756,6 +763,54 @@ mod tests {
         std::fs::write(dir.join(FILE), "{").unwrap();
         assert!(Certs::open(Some(&dir), now).is_err(), "not replaced: devices would be shut out");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_wrong_clock_costs_no_certificate() {
+        let now = 1_800_000_000;
+        let dir = std::env::temp_dir().join(format!("pholink-clock-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let told = Certs::open(Some(&dir), now).unwrap().hashes(now);
+        for wrong in [now + 20 * 365 * DAY, now + 30 * 365 * DAY, 0] {
+            assert!(Certs::open(Some(&dir), wrong).unwrap().server(wrong).is_ok(), "{wrong}");
+        }
+        let again = Certs::open(Some(&dir), now).unwrap();
+        let used = again.current(now).unwrap();
+        let hash = crate::pairing::to_hex(ring::digest::digest(&ring::digest::SHA256, &used.cert).as_ref());
+        assert!(told.contains(&hash));
+        // And what a device is told stays what it takes (readPlace, way.js).
+        assert!(again.hashes(now).len() <= 128, "{}", again.hashes(now).len());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The page served here needs none of this: it goes on without.
+    #[test]
+    fn unreadable_certificates_leave_the_served_page() {
+        let dir = std::env::temp_dir().join(format!("pholink-site-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(FILE), "{").unwrap();
+        let site = super::super::open(Some(&dir)).unwrap();
+        assert!(site.web.certs.is_none());
+        assert_eq!(std::fs::read(dir.join(FILE)).unwrap(), b"{", "left as it is");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn one_window_too_many_is_told_so() {
+        let s = site().await;
+        let b = paired(&s.web.access).await;
+        let mut pages = Vec::new();
+        for _ in 0..4 {
+            let mut page = s.page().await;
+            assert!(page.login(&s.web, &b, PW, None).await["token"].is_string());
+            pages.push(page);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mut page = s.page().await;
+        assert!(page.login(&s.web, &b, PW, None).await["token"].is_string());
+        let last = page.next().await.expect("told");
+        assert_eq!((last["type"].as_str(), last["payload"]["message"].as_str()), (Some("Error"), Some("too many")), "{last}");
+        page.gone().await;
     }
 
     /// A bare QUIC connection, for what no browser does.
