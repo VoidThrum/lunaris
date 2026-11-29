@@ -1,13 +1,10 @@
 [workspace]
 members = [
-    "server",
     "agent",
     "approval-channel",
     "approval-helper",
     "common",
     "updater",
-    "client-desktop",
-    "client-qml",
 ]
 resolver = "2"
 

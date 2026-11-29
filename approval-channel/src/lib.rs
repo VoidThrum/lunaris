@@ -1041,7 +1041,7 @@ mod pipe {
     /// The service's own pipe only: an administrator's prompt and their
     /// ordinary programs run as the same user, so "this user's" is no proof.
     pub fn connect_admin() -> io::Result<NamedPipeClient> {
-        connect_to(ADMIN_PIPE_NAME, service_installed())
+        connect_to(ADMIN_PIPE_NAME, true)
     }
 
     fn connect_to(name: &str, system_only: bool) -> io::Result<NamedPipeClient> {

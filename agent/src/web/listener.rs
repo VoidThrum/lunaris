@@ -13,7 +13,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use common::{ClientMessage, ServerToClientMessage, SignalingMessage};
+use common::SignalingMessage;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
@@ -23,7 +23,7 @@ use tracing::{debug, info, warn};
 
 use super::access::{unix_now, Access, Denied, Login};
 use super::net;
-use crate::hub::{from_direct_client, Hub};
+use crate::hub::Hub;
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_PER_ADDRESS: usize = 32;
@@ -67,7 +67,7 @@ struct Control {
 struct Holder {
     device: String,
     conn: String,
-    tx: mpsc::UnboundedSender<ServerToClientMessage>,
+    tx: mpsc::UnboundedSender<SignalingMessage>,
     /// Closes the stream, once there is one.
     close: Option<Box<dyn FnOnce() + Send>>,
 }
@@ -141,7 +141,7 @@ impl Controller {
     /// Whether the session logic still has to look at `sig`: not at what a
     /// browser that is gone (or no longer in control) left in the queue.
     pub fn wants(&self, sig: &SignalingMessage) -> bool {
-        let Some(target) = crate::hub::target_of(sig).filter(|t| t.starts_with(super::CONN_PREFIX)) else { return true };
+        let Some(target) = sig.target().filter(|t| t.starts_with(super::CONN_PREFIX)) else { return true };
         match sig {
             SignalingMessage::EndSession { .. } => true,
             SignalingMessage::GetCapabilities { .. } => self.lock().open.contains_key(target),
@@ -169,13 +169,13 @@ impl Controller {
     /// Takes control for `conn`. The same device takes over from itself
     /// (the connection replaced is returned); another device does not, unless
     /// the person here `allowed` it: over that connection, no later one.
-    fn claim(&self, device: &str, conn: &str, tx: &mpsc::UnboundedSender<ServerToClientMessage>, allowed: Option<&str>) -> Result<Option<String>, ()> {
+    fn claim(&self, device: &str, conn: &str, tx: &mpsc::UnboundedSender<SignalingMessage>, allowed: Option<&str>) -> Result<Option<String>, ()> {
         let mut control = self.lock();
         let replaced = match control.holder.as_ref() {
             Some(h) if h.conn == conn => return Ok(None),
             Some(h) if h.device != device && allowed != Some(h.conn.as_str()) => return Err(()),
             Some(h) => {
-                let _ = h.tx.send(ServerToClientMessage::Signaling(SignalingMessage::EndSession { target_id: "this".into() }));
+                let _ = h.tx.send(SignalingMessage::EndSession { target_id: "this".into() });
                 Some(h.conn.clone())
             }
             None => None,
@@ -208,6 +208,8 @@ pub struct Web {
     pub computer: String,
     /// Where the page is reached, for the person here.
     pub addresses: Mutex<Vec<String>>,
+    /// Clipboard sharing is on here (the page then offers its own).
+    pub clipboard: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Clone)]
@@ -290,7 +292,7 @@ pub async fn serve(
     let mut connections = tokio::task::JoinSet::new();
     connections.spawn(async move {
         loop {
-            let here = crate::direct::local_addresses().await;
+            let here = net::local_addresses().await;
             *page.addresses.lock().unwrap_or_else(|p| p.into_inner()) = here.iter().map(|a| format!("https://{a}:{port}")).collect();
             tokio::time::sleep(Duration::from_secs(30)).await;
         }
@@ -500,7 +502,7 @@ async fn logout(State(s): State<Shared>, headers: HeaderMap) -> Response {
 
 async fn session(State(s): State<Shared>, headers: HeaderMap) -> Response {
     match token(&headers).and_then(|t| s.web.access.session(t, Instant::now())) {
-        Some(device) => Json(json!({ "device": device.name, "computer": s.web.computer })).into_response(),
+        Some(device) => Json(json!({ "device": device.name, "computer": s.web.computer, "clipboard": s.web.clipboard.load(std::sync::atomic::Ordering::Relaxed) })).into_response(),
         None => denied(),
     }
 }
@@ -568,14 +570,11 @@ fn sdp_of(sdp: &str) -> String {
 fn admitted(sig: SignalingMessage, conn: &str, peer: IpAddr) -> Option<SignalingMessage> {
     use SignalingMessage::*;
     match &sig {
-        RequestSession { source_id, .. } if source_id.as_deref().unwrap_or("").is_empty() => {}
-        Sdp { .. } | IceCandidate { .. } | EndSession { .. } | GetCapabilities { .. } => {}
+        RequestSession { .. } | Sdp { .. } | IceCandidate { .. } | EndSession { .. } | GetCapabilities { .. } => {}
         _ => return None,
     }
-    let mut sig = from_direct_client(sig, conn)?;
+    let mut sig = sig.with_target(conn);
     match &mut sig {
-        // No STUN or TURN: nothing outside the LAN or VPN is asked.
-        IncomingSession { ice_servers, .. } => *ice_servers = Some(Vec::new()),
         // (An empty one says there are no more.)
         IceCandidate { candidate, .. } if !candidate.candidate.is_empty() => {
             candidate.candidate = candidate_of(&candidate.candidate, peer)?;
@@ -594,7 +593,7 @@ struct Gone {
 
 impl Drop for Gone {
     fn drop(&mut self) {
-        self.shared.hub.remove_direct_client(&self.conn);
+        self.shared.hub.remove(&self.conn);
         self.shared.web.controller.leave(&self.conn);
         let _ = self.shared.inbound.send(SignalingMessage::EndSession { target_id: self.conn.clone() });
         info!("Web: connection {} closed", self.conn);
@@ -607,8 +606,8 @@ async fn run_socket(socket: WebSocket, shared: Shared, token: String, device: St
         info!("Web: device {device} has too many connections open");
         return;
     }
-    let (tx, rx) = mpsc::unbounded_channel::<ServerToClientMessage>();
-    shared.hub.add_direct_client(conn.clone(), tx.clone());
+    let (tx, rx) = mpsc::unbounded_channel::<SignalingMessage>();
+    shared.hub.add(conn.clone(), tx.clone());
     let _gone = Gone { shared: shared.clone(), conn: conn.clone() };
     info!("Web: device {device} connected ({conn})");
     // Beside each other: a browser that takes nothing holds up its own
@@ -651,8 +650,8 @@ async fn pump(
     socket: WebSocket,
     shared: &Shared,
     who: &Who<'_>,
-    tx: mpsc::UnboundedSender<ServerToClientMessage>,
-    mut rx: mpsc::UnboundedReceiver<ServerToClientMessage>,
+    tx: mpsc::UnboundedSender<SignalingMessage>,
+    mut rx: mpsc::UnboundedReceiver<SignalingMessage>,
 ) {
     let (mut out, mut incoming) = socket.split();
     let mut ping = tokio::time::interval(PING);
@@ -675,11 +674,11 @@ async fn pump(
                 if accepted {
                     if matches!(take(shared, who, &tx, sig, Some(&holder)), Taken::Ask(_)) {
                         // Somebody else has control by now: the yes was not about them.
-                        let _ = tx.send(ServerToClientMessage::Signaling(SignalingMessage::Error { message: "busy".into() }));
+                        let _ = tx.send(SignalingMessage::Error { message: "busy".into() });
                     }
                 } else {
                     let status = decision.status().to_string();
-                    let _ = tx.send(ServerToClientMessage::Signaling(SignalingMessage::AccessRequest { target_id: "this".into(), status }));
+                    let _ = tx.send(SignalingMessage::AccessRequest { target_id: "this".into(), status });
                 }
             }
             message = rx.recv() => {
@@ -700,13 +699,13 @@ async fn pump(
                 }
                 tokens -= 1.0;
                 let Message::Text(text) = message else { continue };
-                let Ok(ClientMessage::Signaling(sig)) = serde_json::from_str::<ClientMessage>(&text) else { continue };
+                let Ok(sig) = serde_json::from_str::<SignalingMessage>(&text) else { continue };
                 // What takes the session logic long is not asked in a row.
                 let wants_in = matches!(sig, SignalingMessage::RequestSession { .. });
                 if wants_in || matches!(sig, SignalingMessage::GetCapabilities { .. }) {
                     let kind = std::mem::discriminant(&sig);
                     if slow.get(&kind).is_some_and(|at| at.elapsed() < SLOW_EVERY) {
-                        let _ = tx.send(ServerToClientMessage::Signaling(SignalingMessage::Error { message: "too fast".into() }));
+                        let _ = tx.send(SignalingMessage::Error { message: "too fast".into() });
                         continue;
                     }
                     // (One that was refused did not take long.)
@@ -726,13 +725,13 @@ async fn pump(
                             let holder = if crate::approval::attended() { shared.web.controller.may_ask(who.conn, who.device, heard) } else { None };
                             let Some(holder) = holder else {
                                 info!("Web: {} refused: another device controls this computer", who.conn);
-                                let _ = tx.send(ServerToClientMessage::Signaling(SignalingMessage::Error { message: "busy".into() }));
+                                let _ = tx.send(SignalingMessage::Error { message: "busy".into() });
                                 continue;
                             };
                             let name = shared.web.access.devices().into_iter().find(|d| d.id == who.device).map(|d| d.name).unwrap_or_default();
                             let requester = format!("{} ({})", name, who.peer.to_canonical());
                             let status = "waiting".to_string();
-                            let _ = tx.send(ServerToClientMessage::Signaling(SignalingMessage::AccessRequest { target_id: "this".into(), status }));
+                            let _ = tx.send(SignalingMessage::AccessRequest { target_id: "this".into(), status });
                             asking = Some((sig, holder, Box::pin(async move { crate::approval::ask(&requester, crate::approval::Kind::Control).await })));
                         }
                         Taken::Dropped => {}
@@ -766,11 +765,11 @@ enum Taken {
 }
 
 /// Passes a message on to the session logic, when it may be.
-fn take(shared: &Shared, who: &Who<'_>, tx: &mpsc::UnboundedSender<ServerToClientMessage>, sig: SignalingMessage, allowed: Option<&str>) -> Taken {
+fn take(shared: &Shared, who: &Who<'_>, tx: &mpsc::UnboundedSender<SignalingMessage>, sig: SignalingMessage, allowed: Option<&str>) -> Taken {
     let Who { conn, device, peer } = *who;
     let sig = match sig {
         // (Asked for before: only `take` itself makes one.)
-        sig @ SignalingMessage::IncomingSession { .. } if allowed.is_some() => sig,
+        sig @ SignalingMessage::RequestSession { .. } if allowed.is_some() => sig,
         sig => match admitted(sig, conn, peer) {
             Some(sig) => sig,
             None => return Taken::Dropped,
@@ -779,7 +778,7 @@ fn take(shared: &Shared, who: &Who<'_>, tx: &mpsc::UnboundedSender<ServerToClien
     let controller = &shared.web.controller;
     match &sig {
         SignalingMessage::GetCapabilities { .. } => {}
-        SignalingMessage::IncomingSession { .. } => match controller.claim(device, conn, tx, allowed) {
+        SignalingMessage::RequestSession { .. } => match controller.claim(device, conn, tx, allowed) {
             Ok(None) => {}
             Ok(Some(old)) => {
                 let _ = shared.inbound.send(SignalingMessage::EndSession { target_id: old });
@@ -808,15 +807,15 @@ mod tests {
     }
 
     async fn site() -> Site {
-        let tls = crate::direct::handshake::make_tls_server().unwrap();
+        let tls = crate::tls::make_tls_server().unwrap();
         let cert = tls.cert_hash.iter().map(|b| format!("{b:02x}")).collect();
         let access = Arc::new(Access::open(None, cert).unwrap());
         access.set_password(PW).unwrap();
-        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into(), addresses: Default::default() });
+        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into(), addresses: Default::default(), clipboard: Default::default() });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, inbound) = mpsc::unbounded_channel();
-        let task = tokio::spawn(serve(listener, tls.acceptor, web.clone(), Hub::new("AGENT".into()), tx));
+        let task = tokio::spawn(serve(listener, tls.acceptor, web.clone(), Hub::new(), tx));
         Site { web, addr, inbound, _task: task }
     }
 
@@ -828,7 +827,7 @@ mod tests {
         }
 
         async fn tls(&self) -> Tls {
-            let config = crate::direct::handshake::client_tls_config().unwrap();
+            let config = crate::tls::test_client::client_tls_config().unwrap();
             let name = rustls::pki_types::ServerName::try_from("lunaris-mini").unwrap();
             tokio_rustls::TlsConnector::from(config).connect(name, TcpStream::connect(self.addr).await.unwrap()).await.unwrap()
         }
@@ -884,15 +883,12 @@ mod tests {
         }
     }
 
-    fn request_session(source: Option<&str>) -> SignalingMessage {
-        SignalingMessage::RequestSession {
-            host_id: "x".into(), width: None, height: None, fps: None, bitrate: None, codec: None, app_id: None, encoder: None,
-            display_id: None, chroma: None, encoder_csc_mode: None, microphone: None, source_id: source.map(str::to_string), decode_codecs: None,
-        }
+    fn request_session() -> SignalingMessage {
+        SignalingMessage::RequestSession { client_id: "other".into(), request: Default::default() }
     }
 
     async fn say(ws: &mut tokio_tungstenite::WebSocketStream<Tls>, sig: SignalingMessage) {
-        let text = serde_json::to_string(&ClientMessage::Signaling(sig)).unwrap();
+        let text = serde_json::to_string(&sig).unwrap();
         ws.send(tokio_tungstenite::tungstenite::Message::Text(text.into())).await.unwrap();
     }
 
@@ -928,7 +924,7 @@ mod tests {
         for path in ["/api/session", "/ws"] {
             assert_eq!(s.get(path, &format!("Origin: {}\r\n", s.origin())).await.0, 401, "{path}");
         }
-        for path in ["/ws/client", "/ws/server", "/api/hosts", "/api/devices", "/..%2f..%2fetc/passwd", "/../../etc/passwd", "/api/", "/index.html", "/.env"] {
+        for path in ["/ws/client", "/ws/server", "/ws/agent", "/api/hosts", "/api/devices", "/..%2f..%2fetc/passwd", "/../../etc/passwd", "/api/", "/index.html", "/.env"] {
             assert_eq!(s.get(path, "").await.0, 404, "{path}");
         }
         assert_eq!(s.post("/", "", "").await.0, 405);
@@ -1024,19 +1020,13 @@ mod tests {
         let mut ws = s.socket(&cookie).await;
         // Before it has control.
         say(&mut ws, SignalingMessage::EndSession { target_id: "x".into() }).await;
-        say(&mut ws, SignalingMessage::StopActiveStream { target_id: "x".into() }).await;
-        say(&mut ws, SignalingMessage::RequestFileSession { host_id: "x".into(), source_id: None }).await;
-        say(&mut ws, request_session(Some("den-pc"))).await;
-        say(&mut ws, SignalingMessage::IncomingSession {
-            client_id: "other".into(), width: None, height: None, fps: None, bitrate: None, codec: None, app_id: None, encoder: None, display_id: None,
-            chroma: None, encoder_csc_mode: None, microphone: None, source_id: None, decode_codecs: None, ice_servers: None, requester: None,
-        }).await;
+        say(&mut ws, SignalingMessage::Failed { target_id: "x".into(), reason: "x".into() }).await;
+        say(&mut ws, SignalingMessage::AccessRequest { target_id: "x".into(), status: "accepted".into() }).await;
+        say(&mut ws, SignalingMessage::CapabilitiesResponse { target_id: "x".into(), displays: Vec::new(), host_os: "x".into() }).await;
         assert!(hears(&mut s.inbound).await.is_none());
-        say(&mut ws, request_session(None)).await;
+        say(&mut ws, request_session()).await;
         match hears(&mut s.inbound).await {
-            Some(SignalingMessage::IncomingSession { client_id, ice_servers: Some(servers), .. }) => {
-                assert!(client_id.starts_with("web-") && servers.is_empty());
-            }
+            Some(SignalingMessage::RequestSession { client_id, .. }) => assert!(client_id.starts_with("web-"), "not what it said"),
             other => panic!("{other:?}"),
         }
         say(&mut ws, SignalingMessage::EndSession { target_id: "someone-else".into() }).await;
@@ -1052,16 +1042,16 @@ mod tests {
         let (one, two) = (paired(&s.web.access).await, paired(&s.web.access).await);
         let (c1, c2) = (s.cookie(&one).await, s.cookie(&two).await);
         let mut first = s.socket(&c1).await;
-        say(&mut first, request_session(None)).await;
-        assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::IncomingSession { .. })));
+        say(&mut first, request_session()).await;
+        assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::RequestSession { .. })));
         assert_eq!(s.web.controller.device().as_deref(), Some(one.id.as_str()));
         let mut other = s.socket(&c2).await;
-        say(&mut other, request_session(None)).await;
+        say(&mut other, request_session()).await;
         assert!(hears(&mut s.inbound).await.is_none(), "another device waits");
         let mut newer = s.socket(&c1).await;
-        say(&mut newer, request_session(None)).await;
+        say(&mut newer, request_session()).await;
         assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::EndSession { .. })));
-        assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::IncomingSession { .. })));
+        assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::RequestSession { .. })));
         // The older window closing does not take control from the newer.
         drop(first);
         assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::EndSession { .. })));
@@ -1070,8 +1060,8 @@ mod tests {
         assert!(hears(&mut s.inbound).await.is_some());
         assert!(s.web.controller.device().is_none());
         tokio::time::sleep(SLOW_EVERY).await;
-        say(&mut other, request_session(None)).await;
-        assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::IncomingSession { .. })));
+        say(&mut other, request_session()).await;
+        assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::RequestSession { .. })));
     }
 
     #[tokio::test]
@@ -1081,7 +1071,7 @@ mod tests {
             let b = paired(&s.web.access).await;
             let cookie = s.cookie(&b).await;
             let mut ws = s.socket(&cookie).await;
-            say(&mut ws, request_session(None)).await;
+            say(&mut ws, request_session()).await;
             assert!(hears(&mut s.inbound).await.is_some());
             match how {
                 "revoke" => s.web.access.revoke(&b.id).unwrap(),
@@ -1105,10 +1095,10 @@ mod tests {
         let cookie = s.cookie(&b).await;
         let mut ws = s.socket(&cookie).await;
         say(&mut ws, SignalingMessage::GetCapabilities { target_id: "x".into() }).await;
-        say(&mut ws, request_session(None)).await;
+        say(&mut ws, request_session()).await;
         let caps = hears(&mut s.inbound).await.unwrap();
         let request = hears(&mut s.inbound).await.unwrap();
-        let conn = crate::hub::target_of(&request).unwrap().to_string();
+        let conn = request.target().unwrap().to_string();
         assert!(s.web.controller.wants(&caps) && s.web.controller.wants(&request));
         let done = Arc::new(AtomicBool::new(false));
         let d = done.clone();
@@ -1132,11 +1122,11 @@ mod tests {
         let b = paired(&s.web.access).await;
         let cookie = s.cookie(&b).await;
         let mut ws = s.socket(&cookie).await;
-        say(&mut ws, request_session(None)).await;
+        say(&mut ws, request_session()).await;
         assert!(hears(&mut s.inbound).await.is_some());
         let tx = s.web.controller.lock().holder.as_ref().unwrap().tx.clone();
         for _ in 0..40 {
-            let _ = tx.send(ServerToClientMessage::Signaling(SignalingMessage::Error { message: "x".repeat(1 << 20) }));
+            let _ = tx.send(SignalingMessage::Error { message: "x".repeat(1 << 20) });
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
         s.web.access.revoke(&b.id).unwrap();
@@ -1182,7 +1172,7 @@ mod tests {
         let b = paired(&s.web.access).await;
         let cookie = s.cookie(&b).await;
         let mut ws = s.socket(&cookie).await;
-        say(&mut ws, request_session(None)).await;
+        say(&mut ws, request_session()).await;
         assert!(hears(&mut s.inbound).await.is_some());
         s._task.abort();
         assert!(closed(&mut ws).await);
@@ -1240,10 +1230,6 @@ mod tests {
         let sdp = SignalingMessage::Sdp {
             target_id: "x".into(),
             sdp: common::RtcSessionDescription { ty: common::RtcSdpType::Answer, sdp: "v=0\r\na=candidate:1 1 udp 1 8.8.8.8 1 typ host\r\n".into() },
-            ice_servers: None,
-            webtransport_port: None,
-            webtransport_cert_hash: None,
-            webtransport_token: None,
         };
         assert!(matches!(admitted(sdp, "web-1", peer), Some(SignalingMessage::Sdp { sdp, .. }) if sdp.sdp == "v=0\r\n"));
         for line in ["a=candidate:1 1 udp 1 8.8.8.8 1 typ host", "a= candidate:1 1 udp 1 8.8.8.8 1 typ host", "a=Candidate:1", " a=candidate:1", "a=remote-candidates:1 8.8.8.8 1"] {
@@ -1273,13 +1259,13 @@ mod tests {
             let (one, two) = (paired(&s.web.access).await, paired(&s.web.access).await);
             let (c1, c2) = (s.cookie(&one).await, s.cookie(&two).await);
             let mut first = s.socket(&c1).await;
-            say(&mut first, request_session(None)).await;
+            say(&mut first, request_session()).await;
             assert!(hears(&mut s.inbound).await.is_some());
             let asked = Arc::new(Mutex::new(Vec::new()));
             let a = asked.clone();
             crate::approval::attach(move |e| a.lock().unwrap().push(e));
             let mut other = s.socket(&c2).await;
-            say(&mut other, request_session(None)).await;
+            say(&mut other, request_session()).await;
             let question = loop {
                 if let Some(crate::approval::Event::Ask(q)) = asked.lock().unwrap().first() {
                     break q.clone();
@@ -1291,7 +1277,7 @@ mod tests {
             crate::approval::answer(question.id, yes);
             if yes {
                 assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::EndSession { .. })));
-                assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::IncomingSession { .. })));
+                assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::RequestSession { .. })));
                 assert_eq!(s.web.controller.device().as_deref(), Some(two.id.as_str()));
             } else {
                 assert!(hears(&mut s.inbound).await.is_none());
@@ -1310,13 +1296,13 @@ mod tests {
         let (one, two) = (paired(&s.web.access).await, paired(&s.web.access).await);
         let (c1, c2) = (s.cookie(&one).await, s.cookie(&two).await);
         let mut first = s.socket(&c1).await;
-        say(&mut first, request_session(None)).await;
+        say(&mut first, request_session()).await;
         assert!(hears(&mut s.inbound).await.is_some());
         let asked = Arc::new(Mutex::new(Vec::new()));
         let a = asked.clone();
         crate::approval::attach(move |e| a.lock().unwrap().push(e));
         let mut other = s.socket(&c2).await;
-        say(&mut other, request_session(None)).await;
+        say(&mut other, request_session()).await;
         while asked.lock().unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }

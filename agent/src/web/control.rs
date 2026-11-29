@@ -73,7 +73,7 @@ pub fn answer(web: &Web, request: Request) -> Value {
         Request::Revoke { id } => done(web.access.revoke(&id)),
         Request::Password { password } => done(web.access.set_password(&password)),
         Request::NewPassword => {
-            let password = crate::pairing::generate_direct_password();
+            let password = crate::pairing::generate_password();
             match web.access.set_password(&password) {
                 Ok(()) => json!({ "password": password }),
                 Err(e) => json!({ "error": e }),
@@ -204,7 +204,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lm-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(SOCKET);
-        let web = Arc::new(Web { access: Arc::new(Access::open(None, "ab01cd23ef456789".repeat(4)).unwrap()), controller: Controller::default(), computer: "x".into(), addresses: Default::default() });
+        let web = Arc::new(Web { access: Arc::new(Access::open(None, "ab01cd23ef456789".repeat(4)).unwrap()), controller: Controller::default(), computer: "x".into(), addresses: Default::default(), clipboard: Default::default() });
         let task = tokio::spawn(serve(path.clone(), web.clone()));
         while !path.exists() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;

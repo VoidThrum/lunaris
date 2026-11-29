@@ -99,6 +99,7 @@ $('login').addEventListener('submit', async (e) => {
 });
 
 let viewer = null;
+let clipboard = false;
 const control = () => {
   say('');
   document.querySelector('main').hidden = true;
@@ -109,7 +110,7 @@ const control = () => {
     document.querySelector('main').hidden = false;
     say(reason);
     if (!await call('/api/session').catch(() => null)) show('login');
-  });
+  }, clipboard);
   window.lunaris = { stats: () => viewer?.stats() };
 };
 $('go').addEventListener('click', control);
@@ -119,6 +120,7 @@ const entered = async () => {
   const session = await call('/api/session');
   if (!session) { show('login'); return; }
   $('computer').textContent = session.computer;
+  clipboard = session.clipboard === true;
   show('in');
   control();
 };

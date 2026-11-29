@@ -47,6 +47,34 @@ pub fn origin_allowed(origin: Option<&str>, host: &str) -> bool {
     origin.is_some_and(|o| o.strip_prefix("https://").is_some_and(|o| o.eq_ignore_ascii_case(host)))
 }
 
+/// This computer's IPv4 addresses the page is reached at (LAN, VPN),
+/// without loopback and link-local ones, sorted.
+pub async fn local_addresses() -> Vec<String> {
+    let net = webrtc_util::vnet::net::Net::new(None);
+    let mut addrs: Vec<String> = net
+        .get_interfaces()
+        .await
+        .iter()
+        // Container/VM bridges and tunnels to them are no use to a client.
+        .filter(|iface| {
+            let name = iface.name();
+            !["docker", "br-", "veth", "virbr", "lxcbr", "lxdbr", "podman", "cni", "vmnet", "vboxnet"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+        })
+        .flat_map(|iface| iface.addrs().iter().map(|net| net.addr()).collect::<Vec<_>>())
+        .filter_map(|addr| match addr {
+            IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_link_local() && !v4.is_unspecified() => {
+                Some(v4.to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    addrs.sort();
+    addrs.dedup();
+    addrs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

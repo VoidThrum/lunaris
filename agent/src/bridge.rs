@@ -41,7 +41,7 @@ use webrtc::media_stream::track_local::{
 use webrtc::peer_connection::{
     register_default_interceptors, MediaEngine, PeerConnection, PeerConnectionBuilder,
     PeerConnectionEventHandler, RTCConfigurationBuilder, RTCIceConnectionState,
-    RTCIceGatheringState, RTCIceServer, RTCPeerConnectionIceEvent, RTCPeerConnectionState,
+    RTCIceGatheringState, RTCPeerConnectionIceEvent, RTCPeerConnectionState,
     Registry, SettingEngineBuilder,
 };
 
@@ -163,7 +163,7 @@ fn media_addresses() -> Vec<String> {
 /// Events of a session's connection (webrtc 0.21 delivers them to a handler
 /// object, 0.17 to callbacks).
 struct SessionEventHandler {
-    ws_tx: mpsc::UnboundedSender<common::AgentMessage>,
+    ws_tx: mpsc::UnboundedSender<common::SignalingMessage>,
     client_id: String,
     webrtc_connected: Arc<AtomicBool>,
     pipeline_cmd_tx:
@@ -174,7 +174,7 @@ struct SessionEventHandler {
 impl PeerConnectionEventHandler for SessionEventHandler {
     async fn on_ice_candidate(&self, event: RTCPeerConnectionIceEvent) {
         if let Ok(json_cand) = event.candidate.to_json() {
-            let msg = common::AgentMessage::Signaling(common::SignalingMessage::IceCandidate {
+            let msg = common::SignalingMessage::IceCandidate {
                 target_id: self.client_id.clone(),
                 candidate: common::RtcIceCandidate {
                     candidate: json_cand.candidate,
@@ -182,7 +182,7 @@ impl PeerConnectionEventHandler for SessionEventHandler {
                     sdp_mline_index: json_cand.sdp_mline_index,
                     username_fragment: json_cand.username_fragment,
                 },
-            });
+            };
             let _ = self.ws_tx.send(msg);
         }
     }
@@ -225,13 +225,6 @@ impl PeerConnectionEventHandler for SessionEventHandler {
 
 pub struct BridgeSession {
     pub peer_connection: Arc<dyn PeerConnection>,
-    pub webtransport_port: Option<u16>,
-    pub webtransport_cert_hash: Option<String>,
-    /// Secret the client puts in the WebTransport URL path (`/<token>`).
-    pub webtransport_token: Option<String>,
-    pub _webtransport_endpoint:
-        Option<Arc<wtransport::Endpoint<wtransport::endpoint::endpoint_side::Server>>>,
-    pub webtransport_shutdown: Option<tokio::sync::oneshot::Sender<()>>,
     pub pipeline_cmd: Option<tokio::sync::mpsc::Sender<lunaris_media::pipeline::PipelineCommand>>,
     pub spawned_tasks: Vec<tokio::task::JoinHandle<()>>,
     /// This viewer's place in the display's shared pipeline (none for a
@@ -301,13 +294,6 @@ impl Drop for BridgeSession {
         // Abort all spawned tasks first to release Arc references
         for handle in self.spawned_tasks.drain(..) {
             handle.abort();
-        }
-        if let Some(shutdown_tx) = self.webtransport_shutdown.take() {
-            info!("Sending shutdown signal to WebTransport accept loop...");
-            let _ = shutdown_tx.send(());
-        }
-        if let Some(_endpoint) = self._webtransport_endpoint.take() {
-            info!("Dropping WebTransport endpoint reference...");
         }
         if let Some(cmd_tx) = self.pipeline_cmd.take() {
             info!("Stopping MediaPipeline in BridgeSession Drop...");
@@ -411,7 +397,7 @@ async fn hardware_encoder_opens(
 pub async fn setup_bridge_session(
     agent_config: AgentConfig,
     client_id: String,
-    ws_tx: mpsc::UnboundedSender<common::AgentMessage>,
+    ws_tx: mpsc::UnboundedSender<common::SignalingMessage>,
     width: Option<u32>,
     height: Option<u32>,
     fps: Option<u32>,
@@ -421,8 +407,6 @@ pub async fn setup_bridge_session(
     display_id: Option<String>,
     yuv444: bool,
     encoder_csc_mode: Option<i32>,
-    microphone: bool,
-    ice_servers: Option<Vec<common::RtcIceServer>>,
     // The codecs the client says it decodes; None from older clients.
     decode_codecs: Option<Vec<String>>,
 ) -> Result<Arc<BridgeSession>> {
@@ -522,7 +506,8 @@ pub async fn setup_bridge_session(
             preferred_encoder: encoder.clone(),
             yuv444,
             colorspace: media_colorspace,
-            microphone,
+            // This computer's room is not listened to.
+            microphone: false,
         };
         let screen = display_id.clone().unwrap_or_else(|| "default".to_string());
         let joined = crate::media_hub::join(&screen, wanted, |running| {
@@ -719,22 +704,9 @@ pub async fn setup_bridge_session(
         &mut api_media,
     )?;
 
-    let webrtc_ice_servers = if let Some(servers) = ice_servers {
-        servers
-            .into_iter()
-            .map(|s| RTCIceServer {
-                urls: s.urls,
-                username: s.username.unwrap_or_default(),
-                credential: s.credential.unwrap_or_default(),
-            })
-            .collect()
-    } else {
-        // Nothing outside the LAN or VPN is asked.
-        Vec::new()
-    };
-
     let rtc_config = RTCConfigurationBuilder::default()
-        .with_ice_servers(webrtc_ice_servers)
+        // No STUN or TURN: nothing outside the LAN or VPN is asked.
+        .with_ice_servers(Vec::new())
         .build();
     let handler = Arc::new(SessionEventHandler {
         ws_tx: ws_tx.clone(),
@@ -1022,11 +994,6 @@ pub async fn setup_bridge_session(
         Ok(tasks) => spawned_tasks.extend(tasks),
         Err(e) => warn!("Clipboard channel unavailable: {}", e),
     }
-    // Game controllers (gamepad.rs).
-    if let Err(e) = crate::gamepad::attach(&peer_connection).await {
-        warn!("Controller channel unavailable: {}", e);
-    }
-
     // One count for the mouse's channels, which deliver beside each other:
     // a position that comes late on one does not undo a newer one of another.
     let pointer_sequence = Arc::new(std::sync::atomic::AtomicU32::new(0));
@@ -1121,8 +1088,6 @@ pub async fn setup_bridge_session(
         // capture starts with, as media_hub keys it), not on whichever
         // screen another viewer started last.
         injector.set_display(display_id.as_deref().unwrap_or("default"));
-        // Windows: the USB mouse the viewer may turn on (game_mouse.rs).
-        crate::game_mouse::init();
         let injector = std::sync::Arc::new(injector);
         let injector_clone = injector.clone();
         // The keys the viewer holds, let go when its input ends (below).
@@ -1135,7 +1100,7 @@ pub async fn setup_bridge_session(
         // guarantees the OS scheduler gives mouse injection its own time slice.
         // The input threads are detached: they end by themselves when every
         // sender of their channel is gone (the session's data channel tasks
-        // and WebTransport connections), which aborting a task could not
+        //), which aborting a task could not
         // force anyway. Waiting for them in a task would hold a runtime
         // worker for the whole session.
         std::thread::Builder::new()
@@ -1149,10 +1114,6 @@ pub async fn setup_bridge_session(
                 for button in held_keys.take_buttons() {
                     injector.mouse_button(button, false);
                 }
-                // Keys may come this way too (WebTransport input).
-                release_held_keys(&injector, &held_keys);
-                // The viewer left: its game mouse is unplugged.
-                crate::game_mouse::set_wanted(false);
                 info!("InputInjector: stopped mouse input processing thread");
             })
             .expect("Failed to spawn mouse input thread");
@@ -1186,7 +1147,6 @@ pub async fn setup_bridge_session(
     let cursor_channel_for_media = cursor_channel_for_cursor.clone();
     let general_channel_for_media = general_channel_for_cursor.clone();
     let latest_host_cursor_for_media = latest_host_cursor_payload.clone();
-    let active_display_id_for_media = display_id.clone();
     let mut keyframe_after_ingress_drop = KeyframeRequester::new(pipeline_cmd_tx_shared.clone());
     let media_event_task = tokio::spawn(async move {
         let mut metrics_started = Instant::now();
@@ -1214,22 +1174,15 @@ pub async fn setup_bridge_session(
                         gpu_name.as_deref().unwrap_or("unknown GPU"),
                         requested_encoder.as_deref().unwrap_or("auto")
                     );
-                    let _ = ws_tx_for_media.send(common::AgentMessage::Signaling(
-                        common::SignalingMessage::EncoderStatus {
-                            target_id: client_id_for_media.clone(),
-                            encoder: encoder.name,
-                            hw_type: encoder.hw_type.to_string(),
-                            gpu_info: gpu_name,
-                            requested_encoder,
-                            host_os: Some(std::env::consts::OS.to_string()),
-                            display_id: active_display_id_for_media.clone(),
-                            display_name: None, // Could be resolved from display list if needed
-                            // What the encoder was given (the running
-                            // stream's size for a viewer that joined it).
-                            width: Some(resolution_width),
-                            height: Some(resolution_height),
-                        },
-                    ));
+                    let _ = ws_tx_for_media.send(common::SignalingMessage::EncoderStatus {
+                        target_id: client_id_for_media.clone(),
+                        encoder: encoder.name,
+                        hw_type: encoder.hw_type.to_string(),
+                        // What the encoder was given (the running stream's
+                        // size for a viewer that joined it).
+                        width: resolution_width,
+                        height: resolution_height,
+                    });
                 }
                 lunaris_media::pipeline::MediaEvent::VideoFrame(frame) => {
                     // Don't queue video frames before WebRTC is connected
@@ -1357,11 +1310,10 @@ pub async fn setup_bridge_session(
         }
         // (The task is aborted when the session ends: here the pipeline did,
         // and the viewer is told why its picture stays as it is.)
-        let _ = ws_tx_for_media.send(common::AgentMessage::Signaling(common::SignalingMessage::SourceStatus {
+        let _ = ws_tx_for_media.send(common::SignalingMessage::Failed {
             target_id: client_id_for_media.clone(),
-            status: "failed".into(),
-            reason: Some("The picture could not be captured or encoded".into()),
-        }));
+            reason: "The picture could not be captured or encoded".into(),
+        });
     });
     spawned_tasks.push(media_event_task);
     let video_track_clone = video_track.clone();
@@ -1681,316 +1633,15 @@ pub async fn setup_bridge_session(
     });
     spawned_tasks.push(video_packager_task);
 
-    // Start WebTransport Server
-    let mut webtransport_port = None;
-    let mut webtransport_cert_hash = None;
-    let mut webtransport_endpoint = None;
-    let mut webtransport_shutdown = None;
-    let mut webtransport_token = None;
-
-    // The token in the WebTransport URL path proves a connection comes from
-    // this session's client (it travels in the signaling offer). Without a
-    // random source there is no endpoint: input stays on the data channels.
-    // A browser's session has none either: input goes over its data
-    // channels, inside the DTLS its signed-in page negotiated.
-    let token = match new_webtransport_token() {
-        Ok(_) if client_id.starts_with(crate::web::CONN_PREFIX) => None,
-        Ok(token) => Some(token),
-        Err(e) => {
-            error!("WebTransport disabled for this session: {}", e);
-            None
-        }
-    };
-
-    match token.map(|token| (token, wtransport::Identity::self_signed(&["localhost", "127.0.0.1", "::1"]))) {
-        None => {}
-        Some((_, Err(e))) => {
-            error!("Failed to generate self-signed certificate: {:?}", e);
-        }
-        Some((token, Ok(identity))) => {
-            let cert_hash = identity.certificate_chain().as_slice()[0]
-                .hash()
-                .as_ref()
-                .iter()
-                .map(|b| format!("{:02x}", b))
-                .collect::<String>();
-
-            // The previous session's endpoint may still hold the port for a
-            // moment: retry, then take any free port (the offer carries the
-            // port, so clients follow it).
-            // With other sessions alive the port is theirs: one try, then
-            // any free port, without waiting.
-            let attempts: u32 = if LIVE_SESSIONS.load(Ordering::SeqCst) > 0 { 1 } else { 10 };
-            let mut bound = None;
-            for attempt in 0..=attempts {
-                let port = if attempt < attempts { agent_config.webtransport_port } else { 0 };
-                let config = wtransport::ServerConfig::builder()
-                    .with_bind_default(port)
-                    .with_identity(identity.clone_identity())
-                    .build();
-                match wtransport::Endpoint::server(config) {
-                    Ok(endpoint) => {
-                        bound = Some(Ok(endpoint));
-                        break;
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && attempt < attempts => {
-                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                    }
-                    Err(e) => {
-                        bound = Some(Err(e));
-                        break;
-                    }
-                }
-            }
-
-            match bound.expect("the loop always sets it") {
-                Ok(endpoint) => {
-                    if let Ok(addr) = endpoint.local_addr() {
-                        let port = addr.port();
-                        info!("WebTransport server listening on port {}", port);
-                        webtransport_port = Some(port);
-                        webtransport_cert_hash = Some(cert_hash);
-                        webtransport_token = Some(token.clone());
-
-                        let endpoint_arc = Arc::new(endpoint);
-                        webtransport_endpoint = Some(endpoint_arc.clone());
-
-                        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
-                        webtransport_shutdown = Some(shutdown_tx);
-
-                        let gate = Arc::new(WebTransportGate::new(token));
-                        tokio::spawn(serve_webtransport_input(
-                            endpoint_arc,
-                            gate,
-                            input_tx.clone(),
-                            shutdown_rx,
-                        ));
-                    }
-                }
-                Err(e) => {
-                    error!("Failed to start WebTransport endpoint: {:?}", e);
-                }
-            }
-        }
-    }
-
     let pipeline_cmd = pipeline_cmd_tx_shared.lock().unwrap().clone();
 
     Ok(Arc::new(BridgeSession {
         peer_connection,
-        webtransport_port,
-        webtransport_cert_hash,
-        webtransport_token,
-        _webtransport_endpoint: webtransport_endpoint,
-        webtransport_shutdown,
         pipeline_cmd,
         spawned_tasks,
         _media: media_membership,
         _live: LiveSession::new(),
     }))
-}
-
-/// Failed WebTransport handshakes (bad token, broken handshake) from one
-/// address after which a session's endpoint accepts no more connections
-/// from it. Other addresses (the session's own client) are still served.
-const WEBTRANSPORT_MAX_FAILED_HANDSHAKES: u32 = 20;
-/// Addresses whose failures a session's endpoint remembers; beyond them a
-/// new address is not counted (the 256-bit token is what keeps it out).
-const WEBTRANSPORT_MAX_TRACKED: usize = 1024;
-
-/// A random per-session secret, 32 bytes as hex, from the OS random source
-/// (through rustls' ring provider, which wtransport already uses).
-fn new_webtransport_token() -> Result<String, String> {
-    let mut bytes = [0u8; 32];
-    wtransport::tls::rustls::crypto::ring::default_provider()
-        .secure_random
-        .fill(&mut bytes)
-        .map_err(|_| "no OS random source for the WebTransport token".to_string())?;
-    Ok(bytes.iter().map(|b| format!("{:02x}", b)).collect())
-}
-
-/// Compares in time independent of where the inputs differ.
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
-}
-
-/// Who may feed input through a session's WebTransport endpoint: a request
-/// whose path is `/<token>`, one connection at a time, and no address from
-/// which too many handshakes failed (so a stranger's failures do not lock
-/// the session's own client out).
-pub(crate) struct WebTransportGate {
-    expected_path: String,
-    connected: AtomicBool,
-    /// Failed handshakes per remote address (IP; any port).
-    failures: std::sync::Mutex<std::collections::HashMap<std::net::IpAddr, u32>>,
-}
-
-impl WebTransportGate {
-    pub(crate) fn new(token: String) -> Self {
-        Self {
-            expected_path: format!("/{token}"),
-            connected: AtomicBool::new(false),
-            failures: std::sync::Mutex::new(std::collections::HashMap::new()),
-        }
-    }
-
-    fn failures_from(&self, ip: std::net::IpAddr) -> u32 {
-        self.failures.lock().unwrap().get(&ip).copied().unwrap_or(0)
-    }
-
-    fn locked(&self, from: std::net::SocketAddr) -> bool {
-        self.failures_from(from.ip()) >= WEBTRANSPORT_MAX_FAILED_HANDSHAKES
-    }
-
-    fn record_failure(&self, from: std::net::SocketAddr, what: &str) {
-        let failures = {
-            let mut map = self.failures.lock().unwrap();
-            if !map.contains_key(&from.ip()) && map.len() >= WEBTRANSPORT_MAX_TRACKED {
-                warn!("WebTransport: {} from {} (not counted: too many addresses failed)", what, from);
-                return;
-            }
-            let count = map.entry(from.ip()).or_insert(0);
-            *count += 1;
-            *count
-        };
-        warn!("WebTransport: {} from {} ({} failed from there)", what, from, failures);
-        if failures == WEBTRANSPORT_MAX_FAILED_HANDSHAKES {
-            warn!(
-                "WebTransport: {} failed handshakes from {}, refusing its further connections for this session",
-                failures,
-                from.ip()
-            );
-        }
-    }
-
-    fn path_allowed(&self, path: &str) -> bool {
-        constant_time_eq(path.as_bytes(), self.expected_path.as_bytes())
-    }
-
-    /// Takes the session's single connection slot.
-    fn try_claim(&self) -> Option<WebTransportSlot<'_>> {
-        self.connected
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .ok()
-            .map(|_| WebTransportSlot(self))
-    }
-}
-
-/// The connection slot, given back when the connection ends.
-struct WebTransportSlot<'a>(&'a WebTransportGate);
-
-impl Drop for WebTransportSlot<'_> {
-    fn drop(&mut self) {
-        self.0.connected.store(false, Ordering::SeqCst);
-    }
-}
-
-/// Completes the handshake of an incoming connection and accepts it only
-/// when the request carries the session's token and no other connection is
-/// alive; everything else is refused before any datagram is read.
-async fn authenticate_webtransport<'a>(
-    incoming: wtransport::endpoint::IncomingSession,
-    gate: &'a WebTransportGate,
-) -> Option<(wtransport::Connection, WebTransportSlot<'a>)> {
-    let remote = incoming.remote_address();
-    if gate.locked(remote) {
-        incoming.refuse();
-        return None;
-    }
-    let request = match incoming.await {
-        Ok(request) => request,
-        Err(e) => {
-            gate.record_failure(remote, &format!("handshake failed: {e}"));
-            return None;
-        }
-    };
-    if !gate.path_allowed(request.path()) {
-        gate.record_failure(remote, "request without the session token");
-        request.forbidden().await;
-        return None;
-    }
-    let Some(slot) = gate.try_claim() else {
-        info!("WebTransport: refusing a second connection from {} while one is open", remote);
-        request.too_many_requests().await;
-        return None;
-    };
-    match request.accept().await {
-        Ok(connection) => Some((connection, slot)),
-        Err(e) => {
-            error!("WebTransport session accept failed: {:?}", e);
-            None
-        }
-    }
-}
-
-/// The accept loop of a session's WebTransport endpoint: authenticated
-/// connections' datagrams go to the input queue, until `shutdown_rx` fires.
-pub(crate) async fn serve_webtransport_input(
-    endpoint: Arc<wtransport::Endpoint<wtransport::endpoint::endpoint_side::Server>>,
-    gate: Arc<WebTransportGate>,
-    input_tx: mpsc::UnboundedSender<InputQueueItem>,
-    mut shutdown_rx: tokio::sync::oneshot::Receiver<()>,
-) {
-    loop {
-        tokio::select! {
-            incoming = endpoint.accept() => {
-                if gate.locked(incoming.remote_address()) {
-                    incoming.refuse();
-                    continue;
-                }
-                let input_tx = input_tx.clone();
-                let gate = gate.clone();
-                tokio::spawn(async move {
-                    let remote = incoming.remote_address();
-                    debug!("Incoming WebTransport connection from {}", remote);
-                    let Some((connection, _slot)) = authenticate_webtransport(incoming, &gate).await else {
-                        return;
-                    };
-                    info!("WebTransport session from {} accepted", remote);
-                    let last_timestamp = Arc::new(std::sync::atomic::AtomicU32::new(0));
-                    loop {
-                        match connection.receive_datagram().await {
-                            Ok(datagram) => {
-                                if datagram.len() < 1 {
-                                    continue;
-                                }
-                                let channel_id = datagram[0];
-                                let payload = &datagram[1..];
-                                let Some(packet) = InboundPacket::deserialize(
-                                    TransportChannel(channel_id),
-                                    payload,
-                                ) else {
-                                    warn!(
-                                        "WebTransport: Failed to deserialize packet on channel {}, payload len: {}",
-                                        channel_id,
-                                        payload.len()
-                                    );
-                                    continue;
-                                };
-                                let _ = input_tx.send((packet, last_timestamp.clone()));
-                            }
-                            Err(e) => {
-                                info!("WebTransport connection closed: {:?}", e);
-                                break;
-                            }
-                        }
-                    }
-                });
-            }
-            _ = &mut shutdown_rx => {
-                info!("WebTransport accept loop received shutdown signal, exiting.");
-                // Close the session's connections too: an open
-                // connection keeps the UDP port until its idle
-                // timeout, and the next session then has to take
-                // a random port.
-                endpoint.close(wtransport::VarInt::from_u32(0), b"session ended");
-                break;
-            }
-        }
-    }
 }
 
 async fn setup_data_channel_handler(
@@ -2299,7 +1950,6 @@ fn handle_inbound_packet(
             let last_ts = last_timestamp.load(std::sync::atomic::Ordering::SeqCst);
             if last_ts == 0 || (timestamp.wrapping_sub(last_ts) as i32) >= 0 {
                 last_timestamp.store(timestamp, std::sync::atomic::Ordering::SeqCst);
-                crate::game_mouse::absolute_move();
                 injector.move_mouse_absolute(
                     x as i32,
                     y as i32,
@@ -2311,36 +1961,24 @@ fn handle_inbound_packet(
         InboundPacket::MouseMove {
             delta_x, delta_y, ..
         } => {
-            // A locked pointer: through the game mouse when it is plugged in
-            // (game_mouse.rs: anti-cheats drop injected moves).
-            let through_game_mouse = crate::game_mouse::relative_move(delta_x as i32, delta_y as i32);
-            if !through_game_mouse {
-                injector.move_mouse_relative(delta_x as i32, delta_y as i32);
-            }
+            injector.move_mouse_relative(delta_x as i32, delta_y as i32);
         }
         InboundPacket::MouseButton { action, button } => {
             let is_press = match action {
                 MouseButtonAction::Press => true,
                 MouseButtonAction::Release => false,
             };
-            let (x11_btn, hid_bit) = match button {
-                MouseButton::Left => (1, 0),
-                MouseButton::Middle => (2, 2),
-                MouseButton::Right => (3, 1),
-                MouseButton::X1 => (8, 3),
-                MouseButton::X2 => (9, 4),
+            let x11_btn = match button {
+                MouseButton::Left => 1,
+                MouseButton::Middle => 2,
+                MouseButton::Right => 3,
+                MouseButton::X1 => 8,
+                MouseButton::X2 => 9,
             };
-            if !crate::game_mouse::button(hid_bit, is_press) {
-                held_keys.note_button(x11_btn, is_press);
-                injector.mouse_button(x11_btn, is_press);
-            }
+            held_keys.note_button(x11_btn, is_press);
+            injector.mouse_button(x11_btn, is_press);
         }
-        InboundPacket::GameMouse { on } => crate::game_mouse::set_wanted(on),
         InboundPacket::Scroll { delta_y, delta_x } => {
-            let (delta_y, delta_x) = (
-                if crate::game_mouse::wheel(delta_y as i32, true) { 0 } else { delta_y },
-                if crate::game_mouse::wheel(delta_x as i32, false) { 0 } else { delta_x },
-            );
             if delta_y > 0 {
                 for _ in 0..delta_y {
                     injector.mouse_button(4, true);
@@ -2375,8 +2013,6 @@ fn handle_inbound_packet(
             } else {
                 -((-delta_x + 119) / 120)
             };
-            let click_y = if crate::game_mouse::wheel(click_y as i32, true) { 0 } else { click_y };
-            let click_x = if crate::game_mouse::wheel(click_x as i32, false) { 0 } else { click_x };
 
             if click_y > 0 {
                 for _ in 0..click_y {
@@ -2404,27 +2040,12 @@ fn handle_inbound_packet(
         InboundPacket::Key {
             action,
             key,
-            modifiers,
             ..
         } => {
             let is_press = match action {
                 KeyAction::Down => true,
                 KeyAction::Up => false,
             };
-
-            // Intercept Ctrl + Alt + Shift + N (toggle cursor hide)
-            // Ctrl (2) + Alt (4) + Shift (1) = 7
-            if key == 78 && modifiers.bits() == 7 {
-                if is_press {
-                    if std::env::var("LUNARIS_HIDE_HOST_CURSOR").is_ok() {
-                        info!("Intercepted Ctrl+Alt+Shift+N: Showing host cursor");
-                        std::env::remove_var("LUNARIS_HIDE_HOST_CURSOR");
-                    } else {
-                        info!("Intercepted Ctrl+Alt+Shift+N: Hiding host cursor");
-                        std::env::set_var("LUNARIS_HIDE_HOST_CURSOR", "1");
-                    }
-                }
-            }
 
             held_keys.note(key, is_press);
             inject_key(injector, key, is_press);
@@ -2695,190 +2316,5 @@ mod fec_answer_tests {
         // Rejected video section.
         let sdp = format!("{HEAD}m=video 0 UDP/TLS/RTP/SAVPF 96 49\r\na=rtpmap:49 flexfec-03/90000\r\n");
         assert_eq!(flexfec_in_answer(&sdp), None);
-    }
-}
-
-#[cfg(test)]
-mod webtransport_auth_tests {
-    use super::*;
-    use wtransport::{ClientConfig, Endpoint, Identity, ServerConfig};
-
-    struct Server {
-        port: u16,
-        cert_hash: wtransport::tls::Sha256Digest,
-        token: String,
-        gate: Arc<WebTransportGate>,
-        input_rx: mpsc::UnboundedReceiver<InputQueueItem>,
-        _shutdown: tokio::sync::oneshot::Sender<()>,
-    }
-
-    async fn start_server() -> Server {
-        let identity = Identity::self_signed(["localhost", "127.0.0.1"]).unwrap();
-        let cert_hash = identity.certificate_chain().as_slice()[0].hash();
-        let config = ServerConfig::builder()
-            .with_bind_address("127.0.0.1:0".parse().unwrap())
-            .with_identity(identity)
-            .build();
-        let endpoint = Arc::new(Endpoint::server(config).unwrap());
-        let port = endpoint.local_addr().unwrap().port();
-        let token = new_webtransport_token().unwrap();
-        let gate = Arc::new(WebTransportGate::new(token.clone()));
-        let (input_tx, input_rx) = mpsc::unbounded_channel();
-        let (shutdown, shutdown_rx) = tokio::sync::oneshot::channel();
-        tokio::spawn(serve_webtransport_input(endpoint, gate.clone(), input_tx, shutdown_rx));
-        Server { port, cert_hash, token, gate, input_rx, _shutdown: shutdown }
-    }
-
-    const LOCAL: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
-
-    async fn connect(server: &Server, path: &str) -> Result<wtransport::Connection, String> {
-        connect_from(server, LOCAL, path).await
-    }
-
-    async fn connect_from(server: &Server, from: std::net::IpAddr, path: &str) -> Result<wtransport::Connection, String> {
-        let config = ClientConfig::builder()
-            .with_bind_address(std::net::SocketAddr::new(from, 0))
-            .with_server_certificate_hashes([server.cert_hash.clone()])
-            .build();
-        let client = Endpoint::client(config).unwrap();
-        let url = format!("https://127.0.0.1:{}{}", server.port, path);
-        match tokio::time::timeout(Duration::from_secs(10), client.connect(url)).await {
-            Ok(Ok(connection)) => Ok(connection),
-            Ok(Err(e)) => Err(format!("{e:?}")),
-            Err(_) => Err("timed out".into()),
-        }
-    }
-
-    /// A relative mouse move on the MOUSE_RELATIVE channel.
-    fn mouse_move_datagram() -> Vec<u8> {
-        vec![TransportChannelId::MOUSE_RELATIVE, 0, 0, 5, 0, 7]
-    }
-
-    async fn next_input(server: &mut Server) -> Option<InboundPacket> {
-        tokio::time::timeout(Duration::from_secs(2), server.input_rx.recv())
-            .await
-            .ok()
-            .flatten()
-            .map(|(packet, _)| packet)
-    }
-
-    #[test]
-    fn token_is_32_random_bytes_as_hex() {
-        let a = new_webtransport_token().unwrap();
-        let b = new_webtransport_token().unwrap();
-        assert_eq!(a.len(), 64);
-        assert!(a.bytes().all(|c| c.is_ascii_hexdigit()));
-        assert_ne!(a, b);
-    }
-
-    #[test]
-    fn path_check_needs_the_exact_token() {
-        let gate = WebTransportGate::new("ab12".into());
-        assert!(gate.path_allowed("/ab12"));
-        for path in ["/", "", "ab12", "/ab1", "/ab123", "/AB12", "/ab12/", "/ab12?x=1", "//ab12"] {
-            assert!(!gate.path_allowed(path), "{path}");
-        }
-    }
-
-    #[test]
-    fn old_offers_without_a_token_still_parse() {
-        let json = r#"{"type":"Sdp","payload":{"target_id":"c","sdp":{"ty":"offer","sdp":"v=0"},"ice_servers":null,"webtransport_port":55200,"webtransport_cert_hash":"00"}}"#;
-        match serde_json::from_str::<common::SignalingMessage>(json) {
-            Ok(common::SignalingMessage::Sdp { webtransport_token, .. }) => assert!(webtransport_token.is_none()),
-            other => panic!("unexpected {:?}", other.map(|_| ())),
-        }
-        // And a new offer carries it.
-        let offer = common::SignalingMessage::Sdp {
-            target_id: "c".into(),
-            sdp: common::RtcSessionDescription { ty: common::RtcSdpType::Offer, sdp: "v=0".into() },
-            ice_servers: None,
-            webtransport_port: Some(1),
-            webtransport_cert_hash: None,
-            webtransport_token: Some("ab".into()),
-        };
-        assert!(serde_json::to_string(&offer).unwrap().contains(r#""webtransport_token":"ab""#));
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn right_token_is_accepted_and_its_input_arrives() {
-        let mut server = start_server().await;
-        let path = format!("/{}", server.token);
-        let connection = connect(&server, &path).await.expect("accepted");
-        connection.send_datagram(mouse_move_datagram()).unwrap();
-        assert!(matches!(next_input(&mut server).await, Some(InboundPacket::MouseMove { .. })));
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn wrong_or_missing_token_is_refused() {
-        let mut server = start_server().await;
-        let wrong = format!("/{}", "0".repeat(64));
-        for path in ["", "/", wrong.as_str()] {
-            assert!(connect(&server, path).await.is_err(), "path {path:?} accepted");
-        }
-        assert_eq!(server.gate.failures_from(LOCAL), 3);
-        assert!(next_input(&mut server).await.is_none());
-        // The right token still works after a few failures.
-        let path = format!("/{}", server.token);
-        assert!(connect(&server, &path).await.is_ok());
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn one_connection_at_a_time_and_reconnect_after_close() {
-        let server = start_server().await;
-        let path = format!("/{}", server.token);
-        let first = connect(&server, &path).await.expect("first accepted");
-        assert!(connect(&server, &path).await.is_err(), "second connection accepted");
-        // Not counted as a failed handshake: it had the token.
-        assert_eq!(server.gate.failures_from(LOCAL), 0);
-        first.close(wtransport::VarInt::from_u32(0), b"bye");
-        drop(first);
-        // The server notices the close, then the slot is free again.
-        let mut reconnected = None;
-        for _ in 0..50 {
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            if let Ok(c) = connect(&server, &path).await {
-                reconnected = Some(c);
-                break;
-            }
-        }
-        assert!(reconnected.is_some(), "reconnect after close refused");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn too_many_failures_lock_out_that_address_only() {
-        let server = start_server().await;
-        // A stranger on another (loopback) address.
-        let stranger: std::net::IpAddr = "127.0.0.2".parse().unwrap();
-        for _ in 0..WEBTRANSPORT_MAX_FAILED_HANDSHAKES {
-            assert!(connect_from(&server, stranger, "/nope").await.is_err());
-        }
-        assert!(server.gate.locked(std::net::SocketAddr::new(stranger, 1)));
-        let path = format!("/{}", server.token);
-        assert!(connect_from(&server, stranger, &path).await.is_err(), "accepted after the limit");
-        assert_eq!(server.gate.failures_from(stranger), WEBTRANSPORT_MAX_FAILED_HANDSHAKES);
-        // The session's own client is still served.
-        assert!(!server.gate.locked(std::net::SocketAddr::new(LOCAL, 1)));
-        assert!(connect(&server, &path).await.is_ok(), "the legitimate address was locked out too");
-    }
-
-    #[test]
-    fn the_failure_map_stays_bounded() {
-        let gate = WebTransportGate::new("t".into());
-        for i in 0..(WEBTRANSPORT_MAX_TRACKED as u32 + 50) {
-            gate.record_failure(std::net::SocketAddr::new(std::net::Ipv4Addr::from(0x0a00_0000 + i).into(), 9), "test");
-        }
-        assert_eq!(gate.failures.lock().unwrap().len(), WEBTRANSPORT_MAX_TRACKED);
-    }
-
-    #[test]
-    fn keyframe_requests_after_drops_are_rate_limited() {
-        let mut requester = KeyframeRequester::new(Arc::new(std::sync::Mutex::new(None)));
-        let t0 = Instant::now();
-        assert!(requester.due(t0));
-        assert!(!requester.due(t0 + Duration::from_millis(100)));
-        assert!(!requester.due(t0 + Duration::from_millis(499)));
-        assert!(requester.due(t0 + Duration::from_millis(500)));
-        assert!(!requester.due(t0 + Duration::from_millis(900)));
-        assert!(requester.due(t0 + Duration::from_millis(1000)));
     }
 }

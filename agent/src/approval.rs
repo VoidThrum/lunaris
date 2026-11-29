@@ -36,28 +36,6 @@ use tracing::{info, warn};
 /// How long the question stays up before it counts as declined.
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How connections without the right password are treated (`approve_mode`
-/// in the config), the same choices as RustDesk's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ApproveMode {
-    /// Only the password lets anyone in.
-    Password,
-    /// Every connection is accepted at this computer, password or not.
-    Click,
-    /// The password lets one in; without it, the person here can accept.
-    PasswordClick,
-}
-
-impl ApproveMode {
-    pub fn parse(s: &str) -> Self {
-        match s.trim() {
-            "password" => ApproveMode::Password,
-            "click" => ApproveMode::Click,
-            _ => ApproveMode::PasswordClick,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Kind {
     /// See and control the screen.
@@ -230,26 +208,6 @@ pub fn set_web(web: &Arc<crate::web::listener::Web>) {
     *WEB.lock().unwrap() = Some(Arc::downgrade(web));
 }
 
-/// The web page of the agent's server, for the tray's "Open".
-static WEB_URL: Mutex<Option<String>> = Mutex::new(None);
-
-/// The web page (`http(s)://host:port/`) of a server address as configured
-/// (`ws://`, `wss://`, `http(s)://` or `host:port`, see lib.rs
-/// server_ws_url); None when there is none.
-pub fn web_url_of(server_url: &str) -> Option<String> {
-    let ws = crate::server_ws_url(server_url);
-    let (scheme, rest) = if let Some(rest) = ws.strip_prefix("wss://") {
-        ("https", rest)
-    } else {
-        ("http", ws.strip_prefix("ws://")?)
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if authority.is_empty() {
-        return None;
-    }
-    Some(format!("{scheme}://{authority}/"))
-}
-
 /// Starts the agent again (the tray's Restart). As a Windows service's
 /// agent: it exits and the service starts it again (win_service.rs, within
 /// a few seconds). Otherwise it starts itself again (restart.rs).
@@ -275,9 +233,6 @@ fn restart_agent() {
 }
 
 impl approval_channel::Answerer for HelperQuestions {
-    fn info(&self) -> approval_channel::AgentInfo {
-        approval_channel::AgentInfo { web_url: WEB_URL.lock().unwrap().clone() }
-    }
     fn control(&self, request: &str) -> String {
         let web = WEB.lock().unwrap().as_ref().and_then(|w| w.upgrade());
         match (web, serde_json::from_str(request)) {
@@ -306,29 +261,8 @@ impl approval_channel::Answerer for HelperQuestions {
 /// The agent running as a daemon: the person here answers through the
 /// approval helper, when one connects (in the background; in a tokio
 /// runtime). Without one, nothing changes: only the password lets anyone in.
-/// `server_url`: the configured server, whose web page the tray opens.
-pub fn spawn_helper_listener(server_url: &str) {
-    *WEB_URL.lock().unwrap() = web_url_of(server_url);
+pub fn spawn_helper_listener() {
     approval_channel::spawn_listener(Arc::new(HelperQuestions));
-}
-
-/// What the person here is asked about for a signaling message; None for
-/// messages that need no permission.
-pub fn kind_of(sig: &common::SignalingMessage) -> Option<Kind> {
-    use common::SignalingMessage::*;
-    match sig {
-        RequestSession { .. } | IncomingSession { .. } => Some(Kind::Control),
-        RequestFileSession { .. } | IncomingFileSession { .. } => Some(Kind::Files),
-        _ => None,
-    }
-}
-
-/// Messages a client may send before it is accepted: questions about the
-/// computer, and the end of its own connection; nothing that shows or
-/// changes anything.
-pub fn allowed_before_approval(sig: &common::SignalingMessage) -> bool {
-    use common::SignalingMessage::*;
-    matches!(sig, GetCapabilities { .. } | GetAppList { .. } | EndSession { .. })
 }
 
 /// Asks the person here to let `requester` in; waits up to [`TIMEOUT`].
@@ -405,26 +339,7 @@ pub(crate) static TEST_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::cons
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn the_trays_web_page_of_a_server_address() {
-        use super::web_url_of;
-        assert_eq!(web_url_of("ws://127.0.0.1:8090").as_deref(), Some("http://127.0.0.1:8090/"));
-        assert_eq!(web_url_of("wss://srv.lan:8443/ws?x=1").as_deref(), Some("https://srv.lan:8443/"));
-        assert_eq!(web_url_of("https://example.com/").as_deref(), Some("https://example.com/"));
-        assert_eq!(web_url_of("srv.lan:8090").as_deref(), Some("https://srv.lan:8090/"));
-        assert_eq!(web_url_of("ws://[::1]:8090").as_deref(), Some("http://[::1]:8090/"));
-        assert_eq!(web_url_of("ws://"), None);
-    }
-
     use super::*;
-
-    #[test]
-    fn modes() {
-        assert_eq!(ApproveMode::parse("password"), ApproveMode::Password);
-        assert_eq!(ApproveMode::parse("click"), ApproveMode::Click);
-        assert_eq!(ApproveMode::parse("password-click"), ApproveMode::PasswordClick);
-        assert_eq!(ApproveMode::parse(""), ApproveMode::PasswordClick);
-    }
 
     #[test]
     fn the_screens_user_does_not_manage_a_service() {

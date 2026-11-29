@@ -2,7 +2,7 @@
 import * as input from '/input.js';
 
 const $ = (id) => document.getElementById(id);
-const signal = (type, payload) => JSON.stringify({ event: 'Signaling', data: { type, payload } });
+const signal = (type, payload) => JSON.stringify({ type, payload });
 const HERE = 'this';
 
 const setting = (name, otherwise) => { try { return localStorage.getItem(`lm_${name}`) ?? otherwise; } catch { return otherwise; } };
@@ -38,8 +38,9 @@ const codecs = async (size) => {
 
 export class Viewer {
   /** `ended(reason)`: the session is over and will not come back by itself. */
-  constructor(ended) {
+  constructor(ended, clipboard) {
     this.ended = ended;
+    this.clipboard = clipboard;
     this.video = $('video');
     this.held = new input.Held();
     this.wheel = new input.Wheel();
@@ -60,7 +61,7 @@ export class Viewer {
     const ws = new WebSocket(`wss://${location.host}/ws`);
     this.ws = ws;
     ws.onopen = () => ws.send(signal('GetCapabilities', { target_id: HERE }));
-    ws.onmessage = (m) => { if (this.ws === ws) this.message(JSON.parse(m.data).data); };
+    ws.onmessage = (m) => { if (this.ws === ws) this.message(JSON.parse(m.data)); };
     ws.onclose = () => { if (this.ws === ws) this.lost(); };
   }
 
@@ -99,7 +100,7 @@ export class Viewer {
       this.picture = p.width && p.height ? { width: p.width, height: p.height } : null;
       this.encoder = p.encoder;
       this.fit();
-    } else if (m.type === 'SourceStatus') {
+    } else if (m.type === 'Failed') {
       this.closePeer();
       this.send('EndSession', { target_id: HERE });
       this.status('Máy kia không lấy được hình. Thử Chất lượng khác hoặc kết nối lại.');
@@ -126,8 +127,7 @@ export class Viewer {
     const decode = await codecs(size);
     this.started = performance.now();
     this.send('RequestSession', {
-      host_id: HERE, ...size, codec: decode[0], app_id: null, encoder: null,
-      display_id: this.display || null, decode_codecs: decode,
+      ...size, codec: decode[0], display_id: this.display || null, decode_codecs: decode,
     });
   }
 
@@ -149,6 +149,7 @@ export class Viewer {
       c.binaryType = 'arraybuffer';
       this.channels[c.label] = c;
       if (c.label === 'cursor' || c.label === 'general') c.onmessage = (m) => this.cursor(m.data);
+      if (c.label === 'clipboard' && this.clipboard) c.onmessage = (m) => this.copied(m.data);
     };
     pc.onicecandidate = (e) => {
       if (this.pc !== pc || !e.candidate) return;
@@ -170,7 +171,7 @@ export class Viewer {
     const answer = await pc.createAnswer();
     await pc.setLocalDescription({ type: 'answer', sdp: answer.sdp.replace(/a=setup:active/g, 'a=setup:passive') });
     if (this.pc !== pc) return;
-    this.send('Sdp', { target_id: HERE, sdp: { ty: 'answer', sdp: pc.localDescription.sdp }, ice_servers: null, webtransport_port: null, webtransport_cert_hash: null });
+    this.send('Sdp', { target_id: HERE, sdp: { ty: 'answer', sdp: pc.localDescription.sdp } });
     this.video.requestVideoFrameCallback?.(() => { this.firstFrame = Math.round(performance.now() - this.started); this.status(''); this.fit(); });
   }
 
@@ -248,6 +249,28 @@ export class Viewer {
     canvas.getContext('2d').putImageData(new ImageData(raw, width, height), 0, 0);
     const at = (v, max) => Math.max(0, Math.min(max - 1, v | 0));
     return `url(${canvas.toDataURL()}) ${at(image.hotspot_x, width)} ${at(image.hotspot_y, height)}, default`;
+  }
+
+  // ---- Clipboard (only when it is on at the computer) ----
+
+  copied(text) {
+    let m;
+    try { m = JSON.parse(text); } catch { return; }
+    if (m.type !== 'clipboard' || typeof m.text !== 'string') return;
+    this.lastClip = m.text;
+    navigator.clipboard?.writeText(m.text).catch(() => {});
+  }
+
+  /** What was copied here goes over when the person pastes there. */
+  async offerClipboard() {
+    if (!this.clipboard) return;
+    const text = await navigator.clipboard?.readText?.().catch(() => '') ?? '';
+    const c = this.channels.clipboard;
+    if (!text || text === this.lastClip || text.length > 1e6 || c?.readyState !== 'open') return;
+    this.lastClip = text;
+    c.send(JSON.stringify({ type: 'clipboard', text }));
+    // It reaches the computer's clipboard before the key does.
+    await new Promise((done) => setTimeout(done, 60));
   }
 
   // ---- Mouse, touch, keyboard ----
@@ -384,8 +407,20 @@ export class Viewer {
       const vk = input.KEY_TO_VK[e.code];
       if (!vk) return;
       e.preventDefault();
-      if (!down && !this.held.keys.includes(vk)) return;
+      if (!down && !this.held.keys.includes(vk) && !this.pasting) return;
       const m = input.modifiersOf(e);
+      if (this.clipboard && down && e.code === 'KeyV' && (e.ctrlKey || e.metaKey)) {
+        this.offerClipboard().then(() => {
+          // (Let go meanwhile: pressed and let go now.)
+          this.key(vk, true, m);
+          if (!e.repeat && this.pasteUp) { this.pasteUp = false; this.key(vk, false, m); }
+          this.pasting = false;
+        });
+        this.pasting = true;
+        this.pasteUp = false;
+        return;
+      }
+      if (this.pasting && !down && e.code === 'KeyV') { this.pasteUp = true; return; }
       this.key(vk, down, m);
       // macOS says nothing of keys let go while Command is held.
       if (down && mac && e.metaKey && !e.code.startsWith('Meta')) this.key(vk, false, m);

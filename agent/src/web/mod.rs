@@ -35,14 +35,14 @@ pub struct Site {
 
 pub fn open(dir: Option<&Path>) -> Result<Site, String> {
     let tls = match dir {
-        Some(dir) => crate::direct::handshake::load_or_make_tls_server(dir),
-        None => crate::direct::handshake::make_tls_server(),
+        Some(dir) => crate::tls::load_or_make_tls_server(dir),
+        None => crate::tls::make_tls_server(),
     }
     .map_err(|e| format!("no certificate: {e}"))?;
     let access = Access::open(dir.map(|d| d.join(ACCESS_FILE)), crate::pairing::to_hex(&tls.cert_hash))?;
     // The host name, not the display name: it is what a browser is given.
     let computer = hostname::get().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(Site { web: Arc::new(Web { access: Arc::new(access), controller: Controller::default(), computer, addresses: Default::default() }), tls: tls.acceptor })
+    Ok(Site { web: Arc::new(Web { access: Arc::new(access), controller: Controller::default(), computer, addresses: Default::default(), clipboard: Default::default() }), tls: tls.acceptor })
 }
 
 /// IPv6 and IPv4; IPv4 alone where IPv6 is off.
