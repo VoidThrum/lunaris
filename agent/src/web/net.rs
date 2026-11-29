@@ -57,7 +57,11 @@ fn tailscale_range(ip: IpAddr) -> bool {
 /// computer's Tailscale address, and a browser without Tailscale sends what
 /// is for it to the LAN.
 pub async fn over_vpn(peer: IpAddr, local: IpAddr) -> bool {
-    tailscale_range(peer) && tailscale_range(local) && interfaces().await.iter().any(|(name, ip)| *ip == local.to_canonical() && vpn_interface(name))
+    over_vpn_with(peer, local, &interfaces().await)
+}
+
+fn over_vpn_with(peer: IpAddr, local: IpAddr, interfaces: &[(String, IpAddr)]) -> bool {
+    tailscale_range(peer) && tailscale_range(local) && interfaces.iter().any(|(name, ip)| *ip == local.to_canonical() && vpn_interface(name))
 }
 
 fn vpn_interface(name: &str) -> bool {
@@ -102,6 +106,20 @@ mod tests {
         for no in ["8.8.8.8", "172.32.0.1", "172.15.0.1", "100.63.0.1", "100.128.0.1", "192.169.0.1", "0.0.0.0", "255.255.255.255", "2001:4860::1", "2a00::1", "::", "::ffff:8.8.8.8", "fec0::1"] {
             assert!(!peer_allowed(no.parse().unwrap()), "{no}");
         }
+    }
+
+    #[test]
+    fn the_vpn_is_told_by_both_ends_and_the_interface() {
+        let ip = |t: &str| t.parse::<IpAddr>().unwrap();
+        let here = [("tailscale0".to_string(), ip("100.96.0.5")), ("eth0".to_string(), ip("192.168.1.5")), ("eth1".to_string(), ip("100.70.0.5"))];
+        assert!(over_vpn_with(ip("100.90.0.9"), ip("100.96.0.5"), &here));
+        assert!(over_vpn_with(ip("::ffff:100.90.0.9"), ip("::ffff:100.96.0.5"), &here));
+        // A neighbour on the LAN that sends to the Tailscale address.
+        assert!(!over_vpn_with(ip("192.168.1.20"), ip("100.96.0.5"), &here));
+        // A provider's network that uses the same range.
+        assert!(!over_vpn_with(ip("100.70.0.9"), ip("100.70.0.5"), &here));
+        assert!(!over_vpn_with(ip("100.90.0.9"), ip("192.168.1.5"), &here));
+        assert!(!over_vpn_with(ip("100.90.0.9"), ip("100.96.0.5"), &[]));
     }
 
     #[tokio::test]

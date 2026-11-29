@@ -1261,6 +1261,27 @@ mod tests {
         assert_eq!(s.post("/api/login", &login, "").await.0, 401);
     }
 
+    /// The link's address is the one the browser came to, not its own.
+    #[tokio::test]
+    async fn a_link_is_checked_against_this_computers_address() {
+        let s = site().await;
+        let key = Browser::new().public();
+        let links = s.web.access.open_link(&["127.0.0.1".parse().unwrap(), "127.0.0.9".parse().unwrap()], Instant::now()).unwrap();
+        for (secret, status) in [(&links[1].1, 401), (&links[0].1, 200)] {
+            let socket = tokio::net::TcpSocket::new_v4().unwrap();
+            socket.bind("127.0.0.9:0".parse().unwrap()).unwrap();
+            let config = crate::tls::test_client::client_tls_config().unwrap();
+            let name = rustls::pki_types::ServerName::try_from("lunaris-mini").unwrap();
+            let mut tls = tokio_rustls::TlsConnector::from(config).connect(name, socket.connect(s.addr).await.unwrap()).await.unwrap();
+            let body = json!({ "secret": secret, "name": "x", "public_key": key }).to_string();
+            let request = format!("POST /api/pair-link HTTP/1.1\r\nHost: {0}\r\nOrigin: https://{0}\r\nContent-Type: application/json\r\nContent-Length: {1}\r\nConnection: close\r\n\r\n{body}", s.addr, body.len());
+            tls.write_all(request.as_bytes()).await.unwrap();
+            let mut answer = Vec::new();
+            let _ = tls.read_to_end(&mut answer).await;
+            assert!(String::from_utf8_lossy(&answer).starts_with(&format!("HTTP/1.1 {status}")));
+        }
+    }
+
     /// The computer's number is not told to the browser.
     #[tokio::test]
     async fn the_number_to_compare_is_not_sent() {
