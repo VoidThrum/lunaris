@@ -8,18 +8,20 @@ pub fn managing() -> bool {
     cfg!(windows) && std::env::args().any(|a| a == "--manage")
 }
 
-/// Qt loads nothing from where the (unelevated) user's environment says.
+/// Before Qt starts: it loads nothing the (unelevated) user can put somewhere,
+/// neither by the environment nor as a cache in their folders. Through Qt
+/// (qt_app.cpp): Rust's own removal does not reach the C runtime's copy, which
+/// is the one Qt reads.
 pub fn prepare() {
-    let of_qt: Vec<_> = std::env::vars_os().map(|(name, _)| name).filter(|n| of_qt(&n.to_string_lossy())).collect();
-    for name in of_qt {
-        std::env::remove_var(name);
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::LibraryLoader::{SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_APPLICATION_DIR, LOAD_LIBRARY_SEARCH_SYSTEM32};
+        if SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_APPLICATION_DIR).is_err() {
+            std::process::exit(1);
+        }
     }
+    crate::bridge::qobject::trust_only_the_program();
     crate::tray::lunaris_helper_show();
-}
-
-fn of_qt(name: &str) -> bool {
-    let name = name.to_ascii_uppercase();
-    name.starts_with("QT") || name.starts_with("QML") || name.starts_with("QSG")
 }
 
 #[cfg(windows)]
@@ -57,12 +59,17 @@ pub fn open() {}
 #[cfg(test)]
 mod tests {
     #[test]
-    fn what_tells_qt_where_to_load_from_goes() {
-        for name in ["QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "QML2_IMPORT_PATH", "QML_IMPORT_PATH", "qt_plugin_path", "QSG_RHI_BACKEND", "QTDIR"] {
-            assert!(super::of_qt(name), "{name}");
+    fn qt_takes_nothing_from_the_environment() {
+        let names = ["QT_PLUGIN_PATH", "QT_QPA_PLATFORM_PLUGIN_PATH", "QML2_IMPORT_PATH", "QML_IMPORT_PATH", "QSG_RHI_BACKEND", "QTDIR"];
+        for name in names {
+            std::env::set_var(name, "/tmp/elsewhere");
         }
-        for name in ["PATH", "LOCALAPPDATA", "SystemRoot"] {
-            assert!(!super::of_qt(name), "{name}");
+        std::env::set_var("PHOLINK_OTHER", "kept");
+        crate::bridge::qobject::trust_only_the_program();
+        for name in names {
+            assert!(std::env::var_os(name).is_none(), "{name}");
         }
+        assert_eq!(std::env::var("PHOLINK_OTHER").unwrap(), "kept");
+        assert_eq!(std::env::var("QML_DISABLE_DISK_CACHE").unwrap(), "1");
     }
 }

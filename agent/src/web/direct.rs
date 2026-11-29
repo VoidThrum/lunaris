@@ -253,7 +253,14 @@ impl Drop for Held {
 async fn connection(connecting: quinn::Connecting, shared: Shared, ip: std::net::IpAddr, known: Arc<Known>) {
     let Ok(Ok(quic)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, connecting).await else { return };
     let held = Held(quic);
-    let Ok(Some((mut out, incoming, _rest))) = tokio::time::timeout(HANDSHAKE_TIMEOUT, web_transport(&held.0)).await else { return };
+    let Ok(Some((out, incoming, rest))) = tokio::time::timeout(HANDSHAKE_TIMEOUT, web_transport(&held.0)).await else { return };
+    tokio::select! {
+        _ = rest.ended() => {}
+        _ = talk(out, incoming, shared, ip, &known) => {}
+    }
+}
+
+async fn talk(mut out: SendStream, incoming: RecvStream, shared: Shared, ip: std::net::IpAddr, known: &Known) {
     let mut lines = Lines(BufReader::new(incoming));
     let until = Instant::now() + STAY;
     let mut signed_in = None;
@@ -281,7 +288,7 @@ async fn connection(connecting: quinn::Connecting, shared: Shared, ip: std::net:
             }
         }
     });
-    run_session(Outgoing::Direct(out), Incoming::Direct(rx), shared, token, device, ip, &known).await;
+    run_session(Outgoing::Direct(out), Incoming::Direct(rx), shared, token, device, ip, known).await;
 }
 
 // ---- WebTransport over HTTP/3, as far as one stream needs it ----
@@ -332,7 +339,19 @@ fn request(data: &[u8]) -> Option<Result<SessionRequest, ()>> {
 }
 
 /// What has to stay open as long as the session.
-struct Rest(#[allow(dead_code)] SendStream, #[allow(dead_code)] SendStream, #[allow(dead_code)] RecvStream);
+struct Rest {
+    _control: SendStream,
+    _answer: SendStream,
+    asked: RecvStream,
+}
+
+impl Rest {
+    /// A page that goes ends its request; the connection below may stay.
+    async fn ended(mut self) {
+        let mut part = [0u8; 1024];
+        while let Ok(Some(_)) = self.asked.read(&mut part).await {}
+    }
+}
 
 async fn read_varint(stream: &mut RecvStream) -> Option<u64> {
     let mut first = [0u8; 1];
@@ -376,7 +395,7 @@ async fn web_transport(quic: &quinn::Connection) -> Option<(SendStream, RecvStre
     if read_varint(&mut receive).await? != STREAM || read_varint(&mut receive).await? != session {
         return None;
     }
-    Some((send, receive, Rest(control, answer, asked)))
+    Some((send, receive, Rest { _control: control, _answer: answer, asked }))
 }
 
 /// Lines of at most `MAX_MESSAGE` bytes; None at the end and for a longer one.
@@ -788,6 +807,30 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(3), idle.closed()).await.expect("closed with its place");
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(s.open.held().is_empty());
+    }
+
+    /// How browsers close a page's session: the connection itself stays.
+    #[tokio::test]
+    async fn the_end_of_the_request_is_the_end() {
+        let s = site().await;
+        let c = quic(&s).await;
+        let mut request = SessionRequest::new(format!("https://127.0.0.1:{}/pholink", s.port)).unwrap();
+        request.insert("origin", PAGE_ORIGIN).unwrap();
+        let mut data = Vec::new();
+        request.headers().generate_frame().write(&mut data).unwrap();
+        let (mut asked, mut answer) = c.open_bi().await.unwrap();
+        asked.write_all(&data).await.unwrap();
+        assert!(answer.read(&mut [0u8; 64]).await.unwrap().is_some());
+        let (mut out, mut back) = c.open_bi().await.unwrap();
+        let mut begin = Vec::new();
+        varint(STREAM, &mut begin);
+        varint(0, &mut begin);
+        begin.extend(b"{\"op\":\"nonce\",\"id\":1}\n");
+        out.write_all(&begin).await.unwrap();
+        assert!(back.read(&mut [0u8; 256]).await.unwrap().is_some());
+        assert_eq!(s.open.held().len(), 1);
+        asked.finish().unwrap();
+        tokio::time::timeout(Duration::from_secs(3), c.closed()).await.expect("closed");
     }
 
     /// One that says nothing, or does not take the refusal, does not stay.

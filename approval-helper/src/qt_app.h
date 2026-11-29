@@ -7,6 +7,11 @@
 // QSystemTrayIcon and its QMenu.
 void create_widgets_application();
 
+// Before create_widgets_application, in the administrator's window: no
+// plugins, modules or caches from where the environment or the user's folders
+// say.
+void trust_only_the_program();
+
 // The tray icon and its menu (shown while an agent is connected): the
 // agent's web page, restarting the agent, and leaving this helper.
 void create_tray();

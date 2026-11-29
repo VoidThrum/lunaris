@@ -11,6 +11,8 @@ concurrency:
   group: pages
 jobs:
   publish:
+    # Not from any other branch: everybody's page.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment:
       name: github-pages

@@ -1,7 +1,7 @@
 // Pairing and sign-in. The device's key is made here and cannot be taken
 // out of this browser (not extractable, kept in IndexedDB).
 import { t, language } from './text.js';
-import { DIRECT, Direct, Served, Unreachable, localNetwork, readLink } from './way.js';
+import { DIRECT, Direct, Served, Unreachable, localNetwork, readLink, readPlace } from './way.js';
 import { Viewer } from './viewer.js';
 
 const $ = (id) => document.getElementById(id);
@@ -12,6 +12,13 @@ const show = (id) => {
   $('back').hidden = !DIRECT || id === 'home';
 };
 const busy = (text) => { $('waiting').textContent = text; $('ask').hidden = true; say(''); show('wait'); };
+
+// (The page on GitHub has no header to keep it out of other pages.) Nothing
+// below runs there: no link is taken, no button does anything.
+if (window.top !== window) {
+  say(t('Đang mở trong trang khác: không dùng được.'));
+  throw new Error('framed');
+}
 
 let viewer = null;
 let way = DIRECT ? null : new Served();
@@ -36,7 +43,8 @@ const store = async (mode, work) => {
     t.onerror = () => { base.close(); fail(t.error); };
   });
 };
-const place = (m) => (DIRECT ? m.id : 'me');
+// A name of our own: what a computer says of itself must not name another's.
+const place = (m) => (DIRECT ? m.place : 'me');
 const load = () => store('readonly', (s) => s.get('me'));
 const all = () => store('readonly', (s) => s.getAll());
 const keep = (m) => store('readwrite', (s) => s.put(m, place(m)));
@@ -145,9 +153,10 @@ const byLink = async (link, mine) => {
   if (!status) { await begin(asked ? t('Máy kia đã từ chối, hoặc hết giờ.') : t('Link đã dùng, hết hạn hoặc sai. Xin link mới từ máy kia.')); return; }
   me = { id: status.device, cert: status.cert, key };
   if (DIRECT) {
-    Object.assign(me, { name: link.name, addresses: link.addresses, port: link.port, hashes: link.hashes });
-    // Paired again: in the place of the old one.
-    for (const old of await all()) if (old.cert === me.cert) await forget(old);
+    Object.assign(me, { place: crypto.randomUUID(), name: link.name, addresses: link.addresses, port: link.port, hashes: link.hashes });
+    // Paired again: in the place of the old one. The same computer is who has
+    // a certificate of it, which the browser just checked; not who says so.
+    for (const old of await all()) if (link.hashes.every((h) => old.hashes.includes(h))) await forget(old);
   }
   await keep(me);
   const about = status.ticket ? await signIn({ ticket: asked.request }) : null;
@@ -263,8 +272,8 @@ const control = (about) => {
 const entered = async (about) => {
   if (DIRECT) {
     // Where it is now, and the certificates to come.
-    const addresses = about.addresses?.length ? about.addresses : me.addresses;
-    me = { ...me, name: about.computer || me.name, addresses, hashes: about.hashes?.length ? about.hashes : me.hashes, port: about.port || me.port };
+    const now = readPlace({ n: me.name, p: about.port, a: about.addresses, h: about.hashes });
+    if (now) me = { ...me, ...now };
     await keep(me);
     way.computer = me;
   }
@@ -284,8 +293,6 @@ $('out').addEventListener('click', () => run(async () => {
 $('back').addEventListener('click', () => run(() => begin()));
 
 const start = async (mine) => {
-  // (The page on GitHub has no header to say it.)
-  if (window.top !== window) { say(t('Đang mở trong trang khác: không dùng được.')); return; }
   if (!window.isSecureContext || !crypto.subtle) { say(t('Trình duyệt này không đủ an toàn để dùng.')); return; }
   if (DIRECT && !('WebTransport' in window)) { say(t('Trình duyệt này chưa mở link được. Dùng Chrome hoặc Edge bản mới.')); return; }
   const link = takeLink();

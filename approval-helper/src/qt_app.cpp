@@ -5,8 +5,13 @@
 #include <QIcon>
 #include <QLocale>
 #include <QMenu>
+#include <QProcessEnvironment>
 #include <QSystemTrayIcon>
 #include <QTimer>
+#ifdef Q_OS_WIN
+#include <QFileInfo>
+#include <windows.h>
+#endif
 
 // tray.rs
 extern "C" {
@@ -23,6 +28,7 @@ char g_arg0[] = "pholink-helper";
 char *g_argv[] = {g_arg0, nullptr};
 QApplication *g_app = nullptr;
 QSystemTrayIcon *g_tray = nullptr;
+bool g_only_the_program = false;
 
 // The texts of client-qml/qml/I18n.qml; Vietnamese when the system is.
 QString text(const char *en, const char *vi) {
@@ -33,10 +39,33 @@ QString text(const char *en, const char *vi) {
 
 void create_widgets_application() {
     if (!g_app) {
+#ifdef Q_OS_WIN
+        // Known only once there is an application: set before it, it decides
+        // where the platform plugin comes from.
+        if (g_only_the_program) {
+            wchar_t path[32768];
+            const DWORD n = GetModuleFileNameW(nullptr, path, 32768);
+            QCoreApplication::setLibraryPaths({QFileInfo(QString::fromWCharArray(path, int(n))).absolutePath()});
+        }
+#endif
         g_app = new QApplication(g_argc, g_argv);
         // Only a tray and a window that hides: keep running.
         QApplication::setQuitOnLastWindowClosed(false);
     }
+}
+
+void trust_only_the_program() {
+    const QStringList names = QProcessEnvironment::systemEnvironment().keys();
+    for (const QString &name : names) {
+        if (name.startsWith(QLatin1String("QT"), Qt::CaseInsensitive) || name.startsWith(QLatin1String("QML"), Qt::CaseInsensitive)
+            || name.startsWith(QLatin1String("QSG"), Qt::CaseInsensitive))
+            qunsetenv(name.toLocal8Bit().constData());
+    }
+    // Compiled QML and shaders are kept in the user's folders.
+    qputenv("QML_DISABLE_DISK_CACHE", "1");
+    qputenv("QSG_RHI_DISABLE_DISK_CACHE", "1");
+    QCoreApplication::setAttribute(Qt::AA_DisableShaderDiskCache);
+    g_only_the_program = true;
 }
 
 void create_tray() {

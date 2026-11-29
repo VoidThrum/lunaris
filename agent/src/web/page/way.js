@@ -49,7 +49,8 @@ class Wire {
   /** To whichever address answers first. The browser refuses a computer whose
    *  certificate is none of `hashes`, before anything is sent. */
   static async open({ addresses, port, hashes }, wait) {
-    const now = hashes.slice(0, 6).map((h) => ({ algorithm: 'sha-256', value: bytes(h) }));
+    // (All: which of them is in use now is not known here.)
+    const now = hashes.map((h) => ({ algorithm: 'sha-256', value: bytes(h) }));
     const tries = addresses.map((a) => {
       const host = a.includes(':') ? `[${a}]` : a;
       const transport = new WebTransport(`https://${host}:${port}/pholink`, { serverCertificateHashes: now });
@@ -195,15 +196,21 @@ export class Direct {
   }
 }
 
+/** Where a computer is and which certificates it has, as a link or the
+ *  computer itself says it; null for anything else. */
+export const readPlace = ({ n, p, a, h }) => {
+  const good = typeof n === 'string' && Number.isInteger(p) && p > 0 && p < 65536
+    && Array.isArray(a) && a.length > 0 && a.length <= 16 && a.every((x) => typeof x === 'string' && /^[0-9a-fA-F.:]{2,45}$/.test(x))
+    && Array.isArray(h) && h.length > 0 && h.length <= 128 && h.every((x) => typeof x === 'string' && /^[0-9a-f]{64}$/.test(x));
+  return good ? { name: n.slice(0, 64), port: p, addresses: a, hashes: h } : null;
+};
+
 /** What a link says after its `#`, or null. */
 export const readLink = (hash) => {
   try {
     const text = atob(hash.replace(/^#/, '').replace(/-/g, '+').replace(/_/g, '/'));
     const link = JSON.parse(new TextDecoder().decode(Uint8Array.from(text, (c) => c.charCodeAt(0))));
-    const good = typeof link.n === 'string' && Number.isInteger(link.p) && link.p > 0 && link.p < 65536
-      && Array.isArray(link.a) && link.a.length > 0 && link.a.length <= 16 && link.a.every((a) => /^[0-9a-fA-F.:]{2,45}$/.test(a))
-      && Array.isArray(link.h) && link.h.length > 0 && link.h.length <= 8 && link.h.every((h) => /^[0-9a-f]{64}$/.test(h))
-      && /^[0-9a-f]{32}$/.test(link.s);
-    return good ? { name: link.n.slice(0, 64), port: link.p, addresses: link.a, hashes: link.h, secret: link.s } : null;
+    const place = readPlace(link);
+    return place && /^[0-9a-f]{32}$/.test(link.s) ? { ...place, secret: link.s } : null;
   } catch { return null; }
 };

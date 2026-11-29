@@ -15,6 +15,8 @@ pub mod qobject {
 
         #[rust_name = "create_widgets_application"]
         unsafe fn create_widgets_application();
+        #[rust_name = "trust_only_the_program"]
+        fn trust_only_the_program();
         #[rust_name = "create_tray"]
         unsafe fn create_tray();
         #[rust_name = "tray_show_message"]
