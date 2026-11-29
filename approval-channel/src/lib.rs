@@ -451,7 +451,7 @@ pub async fn serve_admin(handle: impl Fn(&str) -> String) -> io::Result<()> {
 /// One request over [`ADMIN_PIPE_NAME`].
 #[cfg(target_os = "windows")]
 pub async fn ask_admin(request: &str) -> io::Result<String> {
-    let (read, mut write) = tokio::io::split(pipe::connect_to(ADMIN_PIPE_NAME)?);
+    let (read, mut write) = tokio::io::split(pipe::connect_admin()?);
     write.write_all(format!("{}\n", request.replace('\n', " ")).as_bytes()).await?;
     write.flush().await?;
     read_line_capped(&mut BufReader::new(read), MAX_LINE)
@@ -823,7 +823,17 @@ mod pipe {
         let mut server = create_named(ADMIN_PIPE_NAME, true, &sddl)?;
         loop {
             server.connect().await?;
-            let next = create_named(ADMIN_PIPE_NAME, false, &sddl)?;
+            // The name is never let go: without an instance of ours another
+            // program could take it.
+            let next = loop {
+                match create_named(ADMIN_PIPE_NAME, false, &sddl) {
+                    Ok(next) => break next,
+                    Err(e) => {
+                        warn!("Control pipe: cannot open the next instance ({e}); trying again");
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                }
+            };
             let (read, mut write) = tokio::io::split(std::mem::replace(&mut server, next));
             // One after the other: a request is short, and a client that
             // says nothing is given up on.
@@ -981,7 +991,7 @@ mod pipe {
     /// Whether the server end of `handle` is the agent: served from this
     /// session, the pipe owned by SYSTEM, Administrators or this user, and,
     /// when this process may see it, run from this program's folder.
-    fn server_trusted(handle: HANDLE) -> Result<(), String> {
+    fn server_trusted(handle: HANDLE, system_only: bool) -> Result<(), String> {
         let mut session = 0u32;
         unsafe { GetNamedPipeServerSessionId(handle, &mut session) }.map_err(|e| e.to_string())?;
         if Some(session) != own_session() {
@@ -1008,7 +1018,8 @@ mod pipe {
             s.ok_or("no owner")?
         };
         // LocalSystem, BUILTIN\Administrators, or this user.
-        if owner != "S-1-5-18" && owner != "S-1-5-32-544" && Some(&owner) != own_user().as_ref() {
+        let trusted = owner == "S-1-5-18" || (!system_only && (owner == "S-1-5-32-544" || Some(&owner) == own_user().as_ref()));
+        if !trusted {
             return Err(format!("the pipe belongs to {owner}"));
         }
         let mut pid = 0u32;
@@ -1024,10 +1035,16 @@ mod pipe {
     }
 
     pub fn connect() -> io::Result<NamedPipeClient> {
-        connect_to(PIPE_NAME)
+        connect_to(PIPE_NAME, false)
     }
 
-    pub fn connect_to(name: &str) -> io::Result<NamedPipeClient> {
+    /// The service's own pipe only: an administrator's prompt and their
+    /// ordinary programs run as the same user, so "this user's" is no proof.
+    pub fn connect_admin() -> io::Result<NamedPipeClient> {
+        connect_to(ADMIN_PIPE_NAME, service_installed())
+    }
+
+    fn connect_to(name: &str, system_only: bool) -> io::Result<NamedPipeClient> {
         let name = wide_z(name);
         let handle = unsafe {
             CreateFileW(
@@ -1041,7 +1058,7 @@ mod pipe {
             )
         }
         .map_err(|e| io::Error::from_raw_os_error(e.code().0 & 0xFFFF))?;
-        if let Err(e) = server_trusted(handle) {
+        if let Err(e) = server_trusted(handle, system_only) {
             unsafe {
                 let _ = CloseHandle(handle);
             }

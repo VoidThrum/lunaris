@@ -211,6 +211,15 @@ fn allowed_at_screen(request: &crate::web::control::Request, as_system: bool) ->
     !as_system || matches!(request, Request::Status | Request::Disconnect)
 }
 
+/// An answer as the window may see it: of a service, not who else's devices
+/// there are, nor a device waiting to be paired (its number).
+fn at_screen(mut answer: serde_json::Value, as_system: bool) -> serde_json::Value {
+    if let Some(fields) = answer.as_object_mut().filter(|_| as_system) {
+        fields.retain(|name, _| ["ok", "error", "password", "controlled_by", "addresses"].contains(&name.as_str()));
+    }
+    answer
+}
+
 /// The agent's questions, for the approval helper's channel.
 struct HelperQuestions;
 
@@ -275,7 +284,7 @@ impl approval_channel::Answerer for HelperQuestions {
             // The person at the screen of a service that runs as SYSTEM is
             // not its administrator: no devices or password from here.
             (Some(_), Ok(request)) if !allowed_at_screen(&request, runs_as_system()) => r#"{"error":"administrator"}"#.into(),
-            (Some(web), Ok(request)) => crate::web::control::answer(&web, request).to_string(),
+            (Some(web), Ok(request)) => at_screen(crate::web::control::answer(&web, request), runs_as_system()).to_string(),
             (None, _) => r#"{"error":"not served"}"#.into(),
             (_, Err(_)) => r#"{"error":"not understood"}"#.into(),
         }
@@ -433,6 +442,9 @@ mod tests {
             assert!(!allowed_at_screen(&r, true), "{r:?}");
             assert!(allowed_at_screen(&r, false), "{r:?}");
         }
+        let status = serde_json::json!({ "password": true, "controlled_by": "x", "addresses": [], "devices": [1], "pending": { "check": "1" }, "open": true });
+        assert_eq!(at_screen(status.clone(), true), serde_json::json!({ "password": true, "controlled_by": "x", "addresses": [] }));
+        assert_eq!(at_screen(status.clone(), false), status);
         assert!(allowed_at_screen(&Status, true) && allowed_at_screen(&Disconnect, true));
     }
 

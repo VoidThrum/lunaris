@@ -130,8 +130,8 @@ ApplicationWindow {
                 TextEdit { required property string modelData; text: modelData; readOnly: true; selectByMouse: true; color: Theme.accentFg; font.pixelSize: 15; Layout.fillWidth: true }
             }
 
-            Title { text: window.t("Devices", "Thiết bị được phép") }
-            Label { visible: (window.state.devices || []).length === 0; color: Theme.textMuted; text: window.t("None yet: nobody can connect.", "Chưa có: chưa ai kết nối được.") }
+            Title { visible: !!window.state.devices; text: window.t("Devices", "Thiết bị được phép") }
+            Label { visible: !!window.state.devices && window.state.devices.length === 0; color: Theme.textMuted; text: window.t("None yet: nobody can connect.", "Chưa có: chưa ai kết nối được.") }
             Repeater {
                 model: window.state.devices || []
                 RowLayout {

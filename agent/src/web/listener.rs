@@ -1229,6 +1229,23 @@ mod tests {
         // What follows is not passed on.
         let long = candidate_of("candidate:1 1 udp 1 10.0.0.7 1 typ host raddr 8.8.8.8 rport 9\r\na=candidate:x", peer).unwrap();
         assert_eq!(long, "candidate:1 1 udp 1 10.0.0.7 1 typ host");
+        // And that it is done to what a browser sends.
+        let ice = |line: &str| SignalingMessage::IceCandidate {
+            target_id: "x".into(),
+            candidate: common::RtcIceCandidate { candidate: line.into(), sdp_mid: None, sdp_mline_index: None, username_fragment: None },
+        };
+        assert!(admitted(ice("candidate:1 1 udp 1 8.8.8.8 1 typ host"), "web-1", peer).is_none());
+        assert!(matches!(admitted(ice("candidate:1 1 udp 1 x.local 1 typ host"), "web-1", peer), Some(SignalingMessage::IceCandidate { candidate, .. }) if candidate.candidate.contains("192.168.1.20")));
+        assert!(admitted(ice(""), "web-1", peer).is_some());
+        let sdp = SignalingMessage::Sdp {
+            target_id: "x".into(),
+            sdp: common::RtcSessionDescription { ty: common::RtcSdpType::Answer, sdp: "v=0\r\na=candidate:1 1 udp 1 8.8.8.8 1 typ host\r\n".into() },
+            ice_servers: None,
+            webtransport_port: None,
+            webtransport_cert_hash: None,
+            webtransport_token: None,
+        };
+        assert!(matches!(admitted(sdp, "web-1", peer), Some(SignalingMessage::Sdp { sdp, .. }) if sdp.sdp == "v=0\r\n"));
         for line in ["a=candidate:1 1 udp 1 8.8.8.8 1 typ host", "a= candidate:1 1 udp 1 8.8.8.8 1 typ host", "a=Candidate:1", " a=candidate:1", "a=remote-candidates:1 8.8.8.8 1"] {
             for end in ["\r\n", "\n", "\r"] {
                 let sdp = format!("v=0{end}{line}{end}a=mid:0{end}");
