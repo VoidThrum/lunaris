@@ -1,52 +1,37 @@
 #!/usr/bin/env bash
-# Lays out the files of one Linux package under a staging root (shared by the
-# .deb, .rpm and Arch builds).
+# Lays out the files of the Linux package under a staging root.
 #
-# Usage: stage.sh agent|client|approval-helper <built binary> <destdir> [<ffmpeg prefix with share/licenses>]
-#   agent            lunaris-mini: the command-line agent and its services (no GUI)
-#   client           lunaris-client: the stream window
-#   approval-helper  lunaris-mini-helper: the optional tray that accepts connections
+# Usage: stage.sh <cargo target dir> <destdir> [<ffmpeg prefix with share/licenses>]
 set -euo pipefail
 
-KIND="$1"; BIN="$2"; DEST="$3"; FFMPEG_PREFIX="${4:-}"
+TARGET="$1"; DEST="$2"; FFMPEG_PREFIX="${3:-}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$HERE/../../.." && pwd)"
-NAME="lunaris-$KIND"
+HOST="$ROOT/scripts/linux-host"
 
-install -Dm755 "$BIN" "$DEST/usr/bin/$NAME"
-case "$KIND" in
-    agent)
-        # No window, no launcher: a daemon. The systemd user service for a
-        # desktop session, the system service for headless computers and its
-        # account (see the units); --enroll enables the right one.
-        install -Dm644 "$HERE/lunaris-mini.service" "$DEST/usr/lib/systemd/user/lunaris-mini.service"
-        install -Dm644 "$HERE/lunaris-mini-system.service" "$DEST/usr/lib/systemd/system/lunaris-mini-system.service"
-        install -Dm644 "$HERE/lunaris-mini.sysusers" "$DEST/usr/lib/sysusers.d/lunaris-mini.conf"
-        # Remote keyboard/mouse via /dev/uinput (same files as scripts/linux-host).
-        install -Dm644 "$ROOT/scripts/linux-host/60-lunaris-input.rules" "$DEST/usr/lib/udev/rules.d/60-lunaris-input.rules"
-        install -Dm644 "$ROOT/scripts/linux-host/60-lunaris.conf" "$DEST/usr/lib/modules-load.d/lunaris.conf"
-        # Unattended screen capture on Wayland (no portal prompt): the root
-        # capture service, see docs/linux-capture-service.md.
-        install -Dm644 "$ROOT/scripts/linux-host/lunaris-mini-capture.service" "$DEST/usr/lib/systemd/system/lunaris-mini-capture.service"
-        ;;
-    client)
-        # The stream window only: no uinput access (that is the agent's).
-        install -Dm644 "$HERE/$NAME.desktop" "$DEST/usr/share/applications/$NAME.desktop"
-        install -Dm644 "$ROOT/client-qml/qml/icon.png" "$DEST/usr/share/icons/hicolor/256x256/apps/$NAME.png"
-        ;;
-    approval-helper)
-        # Started at every desktop login; it waits quietly while no agent
-        # runs for that user (approval-channel/).
-        install -Dm644 "$ROOT/approval-helper/lunaris-mini-helper.desktop" "$DEST/etc/xdg/autostart/$NAME.desktop"
-        install -Dm644 "$ROOT/approval-helper/qml/icons/icon.png" "$DEST/usr/share/icons/hicolor/256x256/apps/$NAME.png"
-        ;;
-    *) echo "unknown package kind: $KIND" >&2; exit 1 ;;
-esac
+install -Dm755 "$TARGET/release/lunaris-mini" "$DEST/usr/bin/lunaris-mini"
+install -Dm755 "$TARGET/release/lunaris-mini-helper" "$DEST/usr/bin/lunaris-mini-helper"
+install -Dm755 "$HERE/start-session" "$DEST/usr/lib/lunaris-mini/start-session"
+install -Dm644 "$HERE/lunaris-mini.service" "$DEST/usr/lib/systemd/user/lunaris-mini.service"
+install -Dm644 "$HERE/lunaris-mini-system.service" "$DEST/usr/lib/systemd/system/lunaris-mini-system.service"
+install -Dm644 "$HERE/lunaris-mini.sysusers" "$DEST/usr/lib/sysusers.d/lunaris-mini.conf"
+# Remote keyboard and mouse through /dev/uinput.
+install -Dm644 "$HOST/60-lunaris-input.rules" "$DEST/usr/lib/udev/rules.d/60-lunaris-mini-input.rules"
+install -Dm644 "$HOST/60-lunaris.conf" "$DEST/usr/lib/modules-load.d/lunaris-mini.conf"
+# Screen capture on Wayland without the portal's prompt, see
+# docs/linux-capture-service.md.
+install -Dm644 "$HOST/lunaris-mini-capture.service" "$DEST/usr/lib/systemd/system/lunaris-mini-capture.service"
+# ufw knows it by name: `ufw allow lunaris-mini`. Not opened by itself.
+install -Dm644 "$HERE/ufw-profile" "$DEST/etc/ufw/applications.d/lunaris-mini"
+install -Dm644 "$ROOT/approval-helper/lunaris-mini-helper.desktop" "$DEST/etc/xdg/autostart/lunaris-mini.desktop"
+install -Dm644 "$ROOT/approval-helper/lunaris-mini.desktop" "$DEST/usr/share/applications/lunaris-mini.desktop"
+install -Dm644 "$ROOT/approval-helper/qml/icons/icon.png" "$DEST/usr/share/icons/hicolor/256x256/apps/lunaris-mini.png"
 
-LIC="$DEST/usr/share/licenses/$NAME"
-install -Dm644 "$ROOT/LICENSE" "$LIC/LICENSE"
-install -Dm644 "$ROOT/scripts/packaging/THIRD-PARTY-NOTICES.md" "$LIC/THIRD-PARTY-NOTICES.md"
+DOC="$DEST/usr/share/doc/lunaris-mini"
+install -Dm644 "$ROOT/LICENSE" "$DOC/copyright"
+install -Dm644 "$ROOT/scripts/packaging/THIRD-PARTY-NOTICES.md" "$DOC/THIRD-PARTY-NOTICES.md"
 if [[ -n "$FFMPEG_PREFIX" && -d "$FFMPEG_PREFIX/share/licenses" ]]; then
-    mkdir -p "$LIC/bundled"
-    cp -r "$FFMPEG_PREFIX/share/licenses/." "$LIC/bundled/"
+    mkdir -p "$DOC/bundled"
+    cp -r "$FFMPEG_PREFIX/share/licenses/." "$DOC/bundled/"
 fi
+chmod -R go-w "$DEST"

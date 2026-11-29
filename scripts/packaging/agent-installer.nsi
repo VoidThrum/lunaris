@@ -5,16 +5,10 @@
 ; DLLs) in .\lunaris-mini\ and the approval helper (windeployqt'ed) in
 ; .\lunaris-mini-helper\.
 ;
-; The agent has no window: it runs as the LunarisMiniService Windows service
-; (as SYSTEM in the console session, agent/src/win_service.rs), installed and
-; started here, and is managed from the Lunaris server's web page. Join a
-; server with the one-line installer of the server's web page, or from an
-; elevated prompt:
-;   $env:LUNARIS_INSTALL_TOKEN='lit_...'; & "<install folder>\lunaris-mini.exe" --system --enroll --server https://SERVER
-;   Restart-Service LunarisMiniService
-; The optional component "Approval helper" (lunaris-mini-helper.exe, Qt)
-; lets the person at the computer accept connections made without the
-; password.
+; The agent runs as the LunarisMiniService Windows service (as SYSTEM in the
+; console session, agent/src/win_service.rs), installed and started here. The
+; tray and window (lunaris-mini-helper.exe, Qt) start at logon. Devices are
+; added by an administrator: lunaris-mini.exe --system pair.
 
 !include "MUI2.nsh"
 
@@ -38,11 +32,10 @@ Unicode true
 !define MUI_ABORTWARNING
 !define MUI_ICON   "..\..\agent\icons\icon.ico"
 !define MUI_UNICON "..\..\agent\icons\icon.ico"
-!define MUI_FINISHPAGE_TEXT "Lunaris Mini is installed and runs as the $\"Lunaris Mini$\" Windows service (it starts at boot).$\r$\n$\r$\nJoin a Lunaris server with the install command shown on the server's web page (Computers, Add), or from an elevated prompt: lunaris-mini.exe --system --enroll --server <address> (install token in LUNARIS_INSTALL_TOKEN), then restart the service.$\r$\n$\r$\nlunaris-mini.exe --system status shows its state. Settings, log: %ProgramData%\LunarisMini."
+!define MUI_FINISHPAGE_TEXT "Lunaris Mini runs as a Windows service and starts with the computer.$\r$\n$\r$\nTo add a device, open a terminal as administrator and run:$\r$\n$\"$INSTDIR\${EXE}$\" --system pair$\r$\n$\r$\nThen open https://<this computer's address>:6868 in a browser on the same LAN or VPN.$\r$\n$\r$\nSettings and log: %ProgramData%\LunarisMini."
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "..\..\LICENSE"
-!insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -59,7 +52,6 @@ Unicode true
 ; stops it before copying and starts it again afterwards when it was running.
 Var ServiceWasRunning
 Var ServiceExisted
-Var HelperChosen
 
 ; ---- Safe install / uninstall -------------------------------------------------
 ; The uninstaller removes only what the installer put there (install.log), never a
@@ -181,7 +173,6 @@ Section "Lunaris Mini (service)" SecAgent
   ; Stop the agent service (if installed and running) so its files can be replaced.
   StrCpy $ServiceWasRunning 0
   StrCpy $ServiceExisted 0
-  StrCpy $HelperChosen 0
   nsExec::Exec 'sc query LunarisMiniService'
   Pop $0
   StrCmp $0 0 0 +2
@@ -209,27 +200,23 @@ Section "Lunaris Mini (service)" SecAgent
 
   CreateDirectory "$SMPROGRAMS\${APP}"
   CreateShortcut "$SMPROGRAMS\${APP}\Uninstall ${APP}.lnk" "$INSTDIR\uninstall.exe"
-  ; Set again by the helper component when it is chosen.
-  DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "LunarisMiniHelper"
-
-  ; Let peers reach the agent directly (WebRTC P2P / WebTransport).
-  nsExec::Exec 'netsh advfirewall firewall delete rule name="${APP}"'
-  nsExec::Exec 'netsh advfirewall firewall add rule name="${APP}" dir=in action=allow program="$INSTDIR\${EXE}" enable=yes'
-SectionEnd
-
-; The approval helper (optional, lunaris-mini-helper.exe beside the agent;
-; approval-helper/): the agent runs as the Windows service (SYSTEM, no
-; window), so this tray asks the person at the computer to accept connections
-; made without the password (approval-channel/). The agent only lets a helper
-; from its own folder answer. Started at logon for every user by the
-; machine-wide Run key, unelevated in each user's own session; users can turn
-; it off in Task Manager's Startup apps. Without it only the password lets
-; anyone in.
-Section "Approval helper (accept connections on this screen)" SecHelper
-  SetOutPath "$INSTDIR"
   File /r "..\..\lunaris-mini-helper\*"
-  StrCpy $HelperChosen 1
+  ; Started at logon for every user, unelevated in each user's own session;
+  ; users can turn it off in Task Manager's Startup apps.
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "LunarisMiniHelper" '"$INSTDIR\lunaris-mini-helper.exe"'
+  CreateShortcut "$SMPROGRAMS\${APP}\${APP}.lnk" "$INSTDIR\lunaris-mini-helper.exe" "--show"
+
+  ; The page and the media, on networks the person trusts: not on "Public"
+  ; ones (a cafe). No other port, and nothing of the program beyond these.
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="${APP}"'
+  nsExec::Exec 'netsh advfirewall firewall add rule name="${APP}" dir=in action=allow program="$INSTDIR\${EXE}" profile=private,domain protocol=TCP localport=6868 enable=yes'
+  Pop $0
+  StrCmp $0 0 +2 0
+    DetailPrint "The firewall rule for the page could not be added ($0)"
+  nsExec::Exec 'netsh advfirewall firewall add rule name="${APP}" dir=in action=allow program="$INSTDIR\${EXE}" profile=private,domain protocol=UDP localport=6869-6888 enable=yes'
+  Pop $0
+  StrCmp $0 0 +2 0
+    DetailPrint "The firewall rule for the media could not be added ($0)"
 SectionEnd
 
 Section "-Service and records"
@@ -241,10 +228,10 @@ Section "-Service and records"
 
   WriteRegStr HKLM "${UNINST}" "DisplayName" "${APP}"
   WriteRegStr HKLM "${UNINST}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKLM "${UNINST}" "Publisher" "Lunaris"
+  WriteRegStr HKLM "${UNINST}" "Publisher" "Lunaris Mini"
   WriteRegStr HKLM "${UNINST}" "DisplayIcon" '"$INSTDIR\${EXE}"'
   WriteRegStr HKLM "${UNINST}" "UninstallString" '"$INSTDIR\uninstall.exe"'
-  WriteRegStr HKLM "${UNINST}" "URLInfoAbout" "https://github.com/collyn/lunaris"
+  WriteRegStr HKLM "${UNINST}" "URLInfoAbout" "https://github.com/VoidThrum/lunaris-mini"
   WriteRegDWORD HKLM "${UNINST}" "NoModify" 1
   WriteRegDWORD HKLM "${UNINST}" "NoRepair" 1
 
@@ -265,23 +252,15 @@ Section "-Service and records"
 
   ; The helper for the person installing, now (unelevated, through Explorer);
   ; everyone else gets it at their next logon.
-  IfSilent +3
-  StrCmp $HelperChosen 1 0 +2
+  IfSilent +2
     Exec '"$WINDIR\explorer.exe" "$INSTDIR\lunaris-mini-helper.exe"'
 SectionEnd
-
-!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecAgent} "The agent (command line, no window), run by the Lunaris Mini Windows service."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecHelper} "A tray program that asks the person at this computer before anyone connects without the password (needs Qt, about 40 MB)."
-!insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Section "Uninstall"
   ; The service first (it runs the program from this folder).
   nsExec::ExecToLog '"$INSTDIR\${EXE}" --uninstall-service'
   nsExec::Exec 'taskkill /IM "${EXE}" /F'
   nsExec::Exec 'taskkill /IM "lunaris-mini-helper.exe" /F'
-  ; "Start at login" entry of the agent window of earlier versions (current user).
-  DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "LunarisAgent"
   DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "LunarisMiniHelper"
   nsExec::Exec 'netsh advfirewall firewall delete rule name="${APP}"'
 

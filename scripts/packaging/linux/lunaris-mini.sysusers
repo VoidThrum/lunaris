@@ -1,7 +1,7 @@
 # The account of lunaris-mini-system.service (systemd-sysusers, sysusers.d(5)):
-# the headless agent. In video/render for hardware encoding, input for
+# the service without a desktop. In video/render for hardware encoding, input for
 # remote keyboard/mouse (/dev/uinput).
-u lunaris-mini - "Lunaris agent (system service)" /var/lib/lunaris-mini /usr/sbin/nologin
+u lunaris-mini - "Lunaris Mini (system service)" /var/lib/lunaris-mini /usr/sbin/nologin
 m lunaris-mini video
 m lunaris-mini render
 m lunaris-mini input

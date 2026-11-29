@@ -2003,6 +2003,8 @@ fn handle_inbound_packet(
             }
         }
         InboundPacket::HighResScroll { delta_y, delta_x } => {
+            // (Wider than what is sent: the extremes do not overflow.)
+            let (delta_x, delta_y) = (delta_x as i32, delta_y as i32);
             let click_y = if delta_y > 0 {
                 (delta_y + 119) / 120
             } else {

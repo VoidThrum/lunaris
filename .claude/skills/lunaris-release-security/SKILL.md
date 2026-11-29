@@ -1,44 +1,35 @@
 ---
 name: lunaris-release-security
-description: Use when touching updater, signing keys, SHA256SUMS, install scripts (agent.sh, agent.ps1), remote update, release.yml, packaging, download addresses, or before publishing a Lunaris Mini release.
+description: Use when touching who gets into Lunaris Mini - agent/src/web, approval, approval-channel, tls, control commands - or the updater, signing keys, packages, firewall rules, the build workflow, or before publishing a release.
 ---
 
-# Release and update security
+# Security rules
 
-Install scripts run as root / SYSTEM. Address and key are one unit: files come from `VoidThrum/lunaris-mini` and only Mini's key may vouch for them.
+Nobody gets in by knowing the address, or by knowing the password. A device paired at the computer AND the password.
 
-## Chain
-
-```
-release.yml signs SHA256SUMS (Ed25519, secret LUNARIS_RELEASE_SIGNING_KEY)
-  -> updater/src/verify.rs  RELEASE_SIGNING_PUBLIC_KEY_B64
-  -> agent/src/remote_update.rs   fetch_verified
-  -> server/src/install/sums.rs   verified_sums, release_key_spki_b64
-       -> rendered into agent.sh / agent.ps1 as pinned SHA-256
-```
-
-## Before editing
-
-- Read the current key line in `verify.rs`. `PLACEHOLDER_PUBLIC_KEY` means nothing installs until Mini has its own key: intended. Never restore the original project's key.
-- Check that `VoidThrum/lunaris-mini` exists before relying on an address.
-- `release.yml` is started by hand only.
-- `docs/release-signing.md` may still name `collyn/lunaris`: use Mini's repository in its commands.
-
-## Rules
-
-| Case | Must |
+| Rule | Where |
 |---|---|
-| Signature cannot be checked (no key, no OpenSSL 3, offline, no pin) | Stop. HTTPS alone is never enough |
-| Address changes | Key changes in the same commit, or is the placeholder |
-| Setting a real key | One line, exactly `pub const RELEASE_SIGNING_PUBLIC_KEY_B64: &str = "<44 chars>";` (release.yml reads it with sed) |
-| Signed list | First line `# lunaris <version>` is checked, no downgrade |
-| Private key | Made by the user, outside the repository, never read by an agent |
-| Publishing, pushing tags, running the workflow, secrets | Only when the user asks for it |
+| Signature before password: strangers never reach Argon2 and lock no paired device out | `Access::login` |
+| A try is counted before it is checked (tries sent at once count too) | `pair`, `login` |
+| One refusal for everything | `Denied` |
+| An unreadable access file: no listener, never an empty one | `Access::open` |
+| Fingerprint compared in the agent before a code exists | `control::answer`, `fingerprint_matches` |
+| Ending closes the connection, and does not wait for the browser or the queue | `session_ends`, `Controller::attach` |
+| A yes counts for the holder it was asked about; one question at a time, back-off | `may_ask`, `claim` |
+| A service's management: administrators only; the screen's user gets a reduced status | `allowed_at_screen`, `at_screen`, `ADMIN_PIPE_NAME` |
+| Candidates are written anew; an SDP carries none | `candidate_of`, `sdp_of` |
+| Only LAN and VPN addresses, this computer's `Host`, the page's `Origin` | `net.rs`, `check` |
+| Never the microphone, files, STUN, WebTransport | `agent::run`, `bridge.rs` |
+| Nothing a browser sends may panic (release builds abort) | `no_packet_panics` |
 
-## Check
+## A new guard
 
-`cargo test --locked -p updater -p server`, `bash -n server/src/install/agent.sh`, agent `remote_update` tests when it builds. Also `git grep -n "collyn/lunaris"`: credits, `lunaris-media` and notices stay; download and update addresses must not be among them.
+Write the test, then remove the guard once and see the test fail. Then think about what no such test shows: order, queues, two at once, the other way in, who else can call it. Most mistakes found here were of that kind.
 
-## License
+## Release
 
-GPL-3.0-or-later; keep LICENSE, copyrights, credits and THIRD-PARTY-NOTICES. The AGPL-3.0 RustDesk port is removed. Before a release check what is left for ports of it: `git grep -in "rustdesk/src\|AGPL"`.
+- There is no signing key: `PLACEHOLDER_PUBLIC_KEY` in `updater/src/verify.rs`, nothing installs an update. Never restore the original project's key. The user makes the private key, outside the repository; an agent never reads it (docs/release-signing.md).
+- The build workflow is started by hand, only when the user asks; it publishes nothing.
+- Packages: only TCP 6868 and UDP 6869-6888, on Windows for private and domain networks.
+- `git grep -n "collyn/lunaris"`: credits, notices and `lunaris-media` only.
+- GPL-3.0-or-later: keep LICENSE, credits, notices.

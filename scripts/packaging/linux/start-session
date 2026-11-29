@@ -1,0 +1,19 @@
+#!/bin/sh
+# Starts Lunaris Mini in this desktop session: the agent as a service of the
+# user, and the icon and window beside it. Called at login (autostart) and by
+# the menu entry (with --show). Not every desktop tells the user's service
+# manager about its display, or has graphical-session.target: done here.
+if [ "$(id -u)" = 0 ]; then
+    exit 0
+fi
+if command -v systemctl >/dev/null && [ -d /run/systemd/system ]; then
+    systemctl --user import-environment DISPLAY XAUTHORITY WAYLAND_DISPLAY XDG_SESSION_TYPE XDG_CURRENT_DESKTOP 2>/dev/null
+    # One that runs since an earlier login has that session's display.
+    if [ "$1" = --show ]; then
+        systemctl --user start lunaris-mini.service
+    else
+        systemctl --user restart lunaris-mini.service
+    fi
+fi
+# Qt is only recommended: without it the agent works alone.
+exec lunaris-mini-helper "$@"

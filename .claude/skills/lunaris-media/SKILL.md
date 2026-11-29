@@ -43,7 +43,7 @@ Wayland is decided by `XDG_SESSION_TYPE` alone, in capture and in input: wrong i
 - Absolute pointer positions go to the display given with `set_display`: multi-monitor changes touch capture and input together.
 - Keys are virtual-key codes of a US keyboard at that position. Linux keys the injector lacks go by position (`linux_position_of_unmapped_vk`).
 - Pacing constants and the capture re-initialisation are ports of Sunshine, named in comments: keep those references.
-- Viewers depend on the fields of `host_cursor` (JSON on `general` and `cursor`): `pointer_maybe_in_picture`, `pointer_in_picture`, `window_drag_watched`, `in_window_move_size`.
+- The page depends on the fields of `host_cursor` (JSON on `general` and `cursor`): `pointer_maybe_in_picture`, `pointer_in_picture`, `window_drag_watched`, `in_window_move_size`.
 
 ## Symptoms
 

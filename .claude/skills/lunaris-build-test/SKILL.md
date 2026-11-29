@@ -1,36 +1,34 @@
 ---
 name: lunaris-build-test
-description: Use when building, testing, linting or running any part of Lunaris Mini, or when a build fails on alsa, pkg-config, FFmpeg, PipeWire, Qt, moc, NASM or an unknown cargo package.
+description: Use when building, testing, packaging or running any part of Lunaris Mini, or when a build fails on alsa, pkg-config, FFmpeg, PipeWire, Qt, moc or NASM.
 ---
 
 # Build and test
 
-From the repository root. Cargo package names are not program names: `-p agent` (program `lunaris-agent`), `-p server` (`lunaris-server` when packaged), `-p client-qml` (library of the native viewer), `-p client-desktop` (its program).
+```bash
+export CARGO_TARGET_DIR=~/.cache/lunaris-mini-target PKG_CONFIG_PATH=~/.cache/lunaris-ffmpeg/lib/pkgconfig QMAKE=/usr/bin/qmake6
+```
 
-| Part | Test | Needs |
-|---|---|---|
-| common, updater, approval-channel, server | `cargo test --locked -p common -p updater -p approval-channel -p server` | Rust, C compiler |
-| one server module | `cargo test --locked -p server --lib host_settings` | |
-| web logic | `cd web && node --test tests/*.test.ts` | Node that runs `.ts` (24 does), no `npm ci` |
-| web types, lint, bundle | `cd web && npm ci && npm run build && npm run lint` | network for `npm ci` |
-| agent | `cargo test --locked -p agent --lib` | system libraries below |
-| client-qml, client-desktop, approval-helper | `cargo check --locked -p <name>` | Qt 6 development files; client also the agent's libraries |
-| QML screens | `sh client-qml/tests/offscreen/run.sh` | `qmltestrunner` |
-| CodeGraph hook | `python3 .claude/hooks/test_codegraph_gate.py` | Python 3 |
-| install scripts | `bash -n server/src/install/agent.sh`, then `cargo test --locked -p server --lib install` | |
+| Part | Command |
+|---|---|
+| agent | `cargo test --locked -p agent --features static-ffmpeg --lib --no-run`, then run the test program isolated (below) |
+| common, updater, approval-channel | `cargo test --locked -p common -p updater -p approval-channel` |
+| window | `cargo test --locked -p approval-helper` |
+| page | `node --check` each file, `node --test 'agent/tests/page/*.mjs'` |
+| a real session | `agent/tests/session/run.sh <release lunaris-mini>` |
+| Windows, as far as it goes here | `cargo check --locked -p approval-channel --target x86_64-pc-windows-msvc` |
+| package | `bash scripts/packaging/linux/make-deb.sh $CARGO_TARGET_DIR <out> ~/.cache/lunaris-ffmpeg` |
+| package in a clean system | `docker run --rm -v <out>:/dist:ro -v $PWD/scripts/packaging/linux/smoke-deb.sh:/s:ro ubuntu:24.04 bash /s /dist` |
+| CodeGraph hook | `python3 .claude/hooks/test_codegraph_gate.py` |
 
-Web logic: judge by the `fail 0` count and the exit code. Tests marked `todo` still print under "failing tests" and are not failures.
+## Isolation
 
-There is no `npm test`. A release server embeds `web/dist`: run `npm run build` first. CI uses `nightly-2026-04-17` (release.yml); packaging scripts build FFmpeg themselves.
+A real Lunaris may run on this computer, and `/dev/uinput` is writable: an agent whose XTest fails would move the real mouse. Unit tests: `env -i PATH="$PATH" HOME=<temp> XDG_RUNTIME_DIR=<temp> LUNARIS_TEST_NO_LOCAL_INPUT=1 CARGO_MANIFEST_DIR=<agent>`, cwd `agent/`. Anything that runs: `bwrap` with `/dev/null` over `/dev/uinput` and its own HOME. Socket paths are limited to 107 bytes: short folders. Browser: `dev-chrome` only.
 
-## Agent libraries
+## Missing libraries
 
-`scripts/packaging/linux/build-packages.sh` is the authoritative list (Debian, Fedora, Arch). "Package alsa was not found" is `libasound2-dev`; more may follow, so install the whole list. Installing needs sudo: give the user the command, do not run it.
-
-FFmpeg 8 is not in Ubuntu 24.04 / Mint 22. `bash scripts/packaging/build-ffmpeg-static.sh ~/.cache/lunaris-ffmpeg` builds it without sudo (it downloads sources); then `export PKG_CONFIG_PATH=~/.cache/lunaris-ffmpeg/lib/pkgconfig` and add `--features static-ffmpeg` for `-p agent`. Verified on Mint 22.3 with rustc 1.97.1 (agent tests; `cargo check -p client-qml -p approval-helper` with `QMAKE=/usr/bin/qmake6`). A real Lunaris may run on this computer: build with `--no-run`, then run the test program with `env -i PATH="$PATH" HOME=<temp> XDG_RUNTIME_DIR=<temp> LUNARIS_TEST_NO_LOCAL_INPUT=1`, so it has no display, no D-Bus and no real config.
+`scripts/packaging/linux/build-packages.sh` is the list; installing needs sudo, give the user the command. FFmpeg 8: `bash scripts/packaging/build-ffmpeg-static.sh ~/.cache/lunaris-ffmpeg`.
 
 ## Reporting
 
-- A part that cannot be built here is "not verified", with the error line. `cargo test -p server` says nothing about the agent.
-- Code for another OS does not compile on this machine: name it when touched.
-- Keep failures visible: `cargo test ... 2>&1 | grep -E "^test result|FAILED|panicked|^error"`.
+What cannot be built here is "not verified": all Windows code of the agent. Keep failures visible.

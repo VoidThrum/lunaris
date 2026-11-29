@@ -19,21 +19,19 @@ Every code change starts from CodeGraph: it shows callers, callees and routes th
 | Area | Skill |
 |---|---|
 | Where is it, how do parts connect | lunaris-architecture |
-| Settings, messages, mouse/keyboard, routes, web text | lunaris-recipes |
-| Commands, missing system libraries | lunaris-build-test |
-| Updates, installers, signing, release workflow | lunaris-release-security |
+| Who gets in, local channels, packages, release | lunaris-release-security |
+| Commands, isolation, missing libraries | lunaris-build-test |
 | Capture, encoders, sound, injected input | lunaris-media |
-| Server | lunaris-server |
-| Web and native viewer, data channels | lunaris-clients |
-| Services, config, file access, packaging | lunaris-platforms |
+| The browser's page, data channels | lunaris-clients |
+| Services, config, packaging | lunaris-platforms |
 | Bugs already suspected | lunaris-known-issues |
-| Taking changes from the original project | lunaris-upstream-sync |
+| Taking fixes from the original | lunaris-upstream-sync |
 
 ## What CodeGraph does not see
 
-- QML, shell, PowerShell, NSIS, CSS, proto, `Cargo.toml`: Read and grep them, after a CodeGraph look at the code that uses them.
+- QML, shell, PowerShell, NSIS, CSS, HTML, `Cargo.toml`: Read and grep them, after a CodeGraph look at the code that uses them.
 - The `lunaris-media` crate (capture, encoders, `InputInjector`): its source is in cargo's checkout, see lunaris-media.
-- String contracts: JSON keys, data channel labels, i18n keys, setting names. Also `git grep` the string.
+- String contracts: JSON keys, data channel labels. Also `git grep` the string.
 - `cfg(target_os)` code: indexed, but this machine compiles only its own.
 
 ## When refused

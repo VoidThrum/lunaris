@@ -1,32 +1,19 @@
-# Lunaris agent in a desktop session (systemd *user* service): shares this
-# user's screen, keyboard and mouse with the Lunaris server it joined.
-# Installed by the lunaris-mini package in /usr/lib/systemd/user.
+# Lunaris Mini in a desktop session (systemd *user* service): shows this
+# user's screen to paired browsers on the LAN or VPN. Started at login by
+# /usr/lib/lunaris-mini/start-session (autostart entry), which hands it the
+# session's display.
 #
-# Not enabled for every user: `lunaris-mini --enroll` (run as the desktop
-# user, as the one-line installer does) enables it for that user only, like
-#   systemctl --user enable lunaris-mini.service
-# It starts with the graphical session (GNOME, KDE Plasma and other systemd
-# sessions), after they put DISPLAY / WAYLAND_DISPLAY in the user manager.
-# Desktops without graphical-session.target use the login autostart entry
-# --enroll writes instead (~/.config/autostart/lunaris-mini.desktop).
-#
-# Config: ~/.config/lunaris-mini/agent_config.json (`lunaris-mini status`,
-# `lunaris-mini set`). Log: journalctl --user -u lunaris-mini
-# Headless computers use lunaris-mini-system.service instead.
+# Config: ~/.config/lunaris-mini (`lunaris-mini status`, `lunaris-mini set`).
+# Log: journalctl --user -u lunaris-mini
+# A computer without a desktop uses lunaris-mini-system.service instead.
 [Unit]
-Description=Lunaris agent (shares this desktop session)
-Documentation=https://github.com/collyn/lunaris
+Description=Lunaris Mini
+Documentation=https://github.com/VoidThrum/lunaris-mini
 PartOf=graphical-session.target
-After=graphical-session.target
-ConditionPathExists=%E/lunaris-mini/agent_config.json
 
 [Service]
 Type=simple
 ExecStart=/usr/bin/lunaris-mini --cli
-# always: a stray kill (`pkill lunaris`) brings it back; `systemctl stop`
-# still stops it (and logging out, through PartOf=).
+# always: a stray kill brings it back; `systemctl stop` still stops it.
 Restart=always
 RestartSec=5
-
-[Install]
-WantedBy=graphical-session.target

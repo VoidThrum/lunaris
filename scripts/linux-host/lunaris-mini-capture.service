@@ -8,8 +8,8 @@
 # of the active graphical session on seat0 only.
 # See docs/linux-capture-service.md in the Lunaris sources.
 [Unit]
-Description=Lunaris capture service (unattended screen capture)
-Documentation=https://github.com/collyn/lunaris/blob/main/docs/linux-capture-service.md
+Description=Lunaris Mini capture service (unattended screen capture)
+Documentation=https://github.com/VoidThrum/lunaris-mini/blob/main/docs/linux-capture-service.md
 After=systemd-logind.service
 
 [Service]

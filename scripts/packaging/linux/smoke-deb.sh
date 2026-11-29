@@ -1,99 +1,53 @@
 #!/usr/bin/env bash
-# Install-and-start check for the built .deb packages, the twin of
-# ../smoke-appimage.sh. Run it as root in a bare container of every release the
-# packages claim to support (ubuntu:24.04, ubuntu:26.04, debian:13): the build
-# distro alone cannot tell that a dependency has another name elsewhere
-# (libqt6gui6t64 on Ubuntu 24.04 is libqt6gui6 on 26.04 and Debian 13).
+# Installs and starts the .deb in a bare container of every release it claims
+# to support (ubuntu:24.04, ubuntu:26.04, debian:13), as root: first without
+# recommendations (a server), then with the window's Qt.
 #
-# Fails when
-#   - apt cannot install the packages with their Depends alone (no Recommends),
-#   - a binary misses a shared library or a symbol (ldd -r), or
-#   - a program exits early (the agent runs headless with a new config; the
-#     approval helper with an agent to answer for) or prints one of the messages Qt emits when a QML
-#     module or a plugin is missing (the distro's Qt is newer than the one the
-#     package was built with), or
-#   - the server, with lunaris-mini installed too, does not start its gateway
-#     (server/src/gateway.rs: the agent as its child, connected to).
-#
-# usage: smoke-deb.sh <dir with lunaris-*.deb> [seconds=8]
+# usage: smoke-deb.sh <dir with lunaris-mini_*.deb>
 set -uo pipefail
 
-DIR="$(readlink -f "${1:?usage: smoke-deb.sh <dir with lunaris-*.deb> [seconds]}")"
-SECONDS_TO_RUN="${2:-8}"
-
-FORBIDDEN='is not installed|failed to load component|is not a type|Could not find the Qt platform plugin|no Qt platform plugin|Could not load|Cannot load library|error while loading shared libraries|symbol lookup error|undefined symbol|Failed to create RHI'
+DIR="$(readlink -f "${1:?usage: smoke-deb.sh <dir with the .deb>}")"
+FORBIDDEN='is not installed|failed to load component|is not a type|Could not find the Qt platform plugin|no Qt platform plugin|Could not load|Cannot load library|error while loading shared libraries|symbol lookup error|undefined symbol|Failed to create RHI|ReferenceError|TypeError'
+fail() { echo "smoke: FAILED: $*" >&2; exit 1; }
 
 shopt -s nullglob
-DEBS=("$DIR"/lunaris-*.deb)
-[[ ${#DEBS[@]} -gt 0 ]] || { echo "smoke: no lunaris-*.deb in $DIR" >&2; exit 2; }
-
+DEBS=("$DIR"/lunaris-mini_*.deb)
+[[ ${#DEBS[@]} -eq 1 ]] || fail "exactly one lunaris-mini_*.deb expected in $DIR"
 . /etc/os-release
-echo "smoke: $PRETTY_NAME: ${DEBS[*]##*/}"
+echo "smoke: $PRETTY_NAME: ${DEBS[0]##*/}"
 
 export DEBIAN_FRONTEND=noninteractive
-for i in 1 2 3 4 5; do apt-get -o Acquire::Retries=5 update -qq && break; sleep 20; done
+for _ in 1 2 3 4 5; do apt-get -o Acquire::Retries=5 update -qq && break; sleep 20; done
 # apt reads a local package as the _apt user: give it a copy it can reach.
-STAGE="$(mktemp -d)"; chmod 755 "$STAGE"; cp "${DEBS[@]}" "$STAGE/"
-if ! apt-get install -y --no-install-recommends "$STAGE"/*.deb >"$STAGE/apt.log" 2>&1; then
-    tail -40 "$STAGE/apt.log"
-    echo "smoke: FAILED: the packages do not install on $PRETTY_NAME" >&2
-    exit 1
-fi
-dpkg-query -W -f '${db:Status-Abbrev}${Package} ${Version}\n' 'libqt6core6*' 'libqt6gui6*' 'libqt6widgets6*' 'lunaris-*' 2>/dev/null \
-    | sed -n 's/^ii //p'
+STAGE="$(mktemp -d)"; chmod 755 "$STAGE"; cp "${DEBS[0]}" "$STAGE/"
+apt-get install -y --no-install-recommends curl "$STAGE"/*.deb >"$STAGE/apt.log" 2>&1 || { tail -40 "$STAGE/apt.log"; fail "does not install"; }
+ldd -r /usr/bin/lunaris-mini 2>&1 | grep -E 'not found|undefined symbol' && fail "lunaris-mini misses libraries"
 
-FAILED=0
-for deb in "${DEBS[@]}"; do
-    name="$(dpkg-deb -f "$deb" Package)"
-    bin="/usr/bin/$name"
+useradd -m smoke
+RUN=/tmp/smoke-run; mkdir -m 700 "$RUN"; chown smoke "$RUN"
+as() { runuser -u smoke -- env -i HOME=/home/smoke PATH=/usr/bin:/bin LANG=C.UTF-8 XDG_RUNTIME_DIR="$RUN" QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software QT_FORCE_STDERR_LOGGING=1 "$@"; }
+as /usr/bin/lunaris-mini --cli >"$STAGE/agent.log" 2>&1 &
+for _ in $(seq 20); do curl -ks -o /dev/null https://127.0.0.1:6868/ && break; sleep 0.5; done
+code() { curl -ks -m 5 -o /dev/null -w '%{http_code}' "$@"; }
+[[ "$(code https://127.0.0.1:6868/)" == 200 ]] || { cat "$STAGE/agent.log"; fail "the page is not served"; }
+[[ "$(code https://127.0.0.1:6868/api/session)" == 401 ]] || fail "a session without signing in"
+[[ "$(code -H 'Host: evil.example:6868' https://127.0.0.1:6868/)" == 421 ]] || fail "another host's name is served"
+[[ "$(code http://127.0.0.1:6868/)" == 000 ]] || fail "answers plain http"
+grep -q 'Running:   yes' <<<"$(as lunaris-mini status)" || fail "status does not see it"
+grep -q '^Password: ' <<<"$(as lunaris-mini password --random)" || fail "no password"
+[[ "$(stat -c %a /home/smoke/.config/lunaris-mini/web_access.json)" == 600 ]] || fail "the devices' file can be read by others"
+echo "smoke: OK: the agent, without recommendations"
 
-    missing="$(ldd -r "$bin" 2>&1 | grep -E 'not found|undefined symbol' || true)"
-    if [[ -n "$missing" ]]; then
-        echo "$missing"
-        echo "smoke: FAILED: $name misses libraries or symbols" >&2
-        FAILED=1; continue
-    fi
+# With the window.
+apt-get install -y --no-install-recommends $(dpkg-deb -f "${DEBS[0]}" Recommends | tr ',' '\n' | grep -i qt | sed 's/(.*)//; s/|.*//; s/ //g' | while read -r p; do if apt-cache policy "$p" | grep -q "Candidate: [0-9]"; then echo "$p"; else echo "${p/t64/}"; fi; done) >"$STAGE/apt.log" 2>&1 || { tail -40 "$STAGE/apt.log"; fail "the window's Qt does not install"; }
+ldd -r /usr/bin/lunaris-mini-helper 2>&1 | grep -E 'not found|undefined symbol' && fail "the window misses libraries"
+as timeout --kill-after=5 10 /usr/bin/lunaris-mini-helper --show >"$STAGE/helper.log" 2>&1
+[[ $? -eq 124 ]] || { cat "$STAGE/helper.log"; fail "the window exited by itself"; }
+grep -E "$FORBIDDEN" "$STAGE/helper.log" && fail "the window printed an error"
+grep -q 'Connected to the agent' "$STAGE/helper.log" || { cat "$STAGE/helper.log"; fail "the window did not reach the agent"; }
+kill %1 2>/dev/null
+echo "smoke: OK: the window"
 
-    home="$(mktemp -d)"; log="$home/output.log"
-    mkdir -m 700 "$home/run"
-    ENV=(env -i HOME="$home" PATH=/usr/bin:/bin LANG=C.UTF-8 XDG_RUNTIME_DIR="$home/run"
-        QT_QPA_PLATFORM=offscreen QT_FORCE_STDERR_LOGGING=1 LUNARIS_ALLOW_SECOND_INSTANCE=1
-        LUNARIS_DATA_DIR="$home/data" LUNARIS_ADMIN_PASSWORD=smoke-test-password)
-    RUN=()
-    if [[ "$name" == lunaris-mini-helper ]]; then
-        # The helper starts Qt only once an agent of its own user lets it
-        # answer (an agent running as root offers no channel): both run as
-        # an ordinary user, the agent (no config: a new one, nothing
-        # shared) a little longer.
-        id lunaris-smoke >/dev/null 2>&1 || useradd -M -d "$home" lunaris-smoke
-        chown -R lunaris-smoke "$home"
-        RUN=(runuser -u lunaris-smoke --)
-        "${RUN[@]}" "${ENV[@]}" timeout --kill-after=5 "$((SECONDS_TO_RUN + 4))" /usr/bin/lunaris-mini --cli \
-            >"$home/agent.log" 2>&1 &
-        for _ in 1 2 3 4 5 6 7 8 9 10; do [[ -S "$home/run/lunaris-mini/approval.sock" ]] && break; sleep 0.5; done
-    fi
-    # The client quits without a lunaris:// link: one it ignores keeps its window up.
-    ARGS=()
-    [[ "$name" == lunaris-client ]] && ARGS=("lunaris://connect?smoke=1")
-    "${RUN[@]}" "${ENV[@]}" timeout --kill-after=5 "$SECONDS_TO_RUN" "$bin" "${ARGS[@]}" >"$log" 2>&1
-    rc=$?
-    wait
-    sed 's/\x1b\[[0-9;]*m//g' "$log" | tail -20
-    # 124: still running when the time was up, which is what a started app does.
-    if [[ $rc -ne 124 ]]; then
-        echo "smoke: FAILED: $name exited by itself with status $rc" >&2
-        FAILED=1
-    elif grep -E "$FORBIDDEN" "$log"; then
-        echo "smoke: FAILED: $name printed a missing-module message" >&2
-        FAILED=1
-    elif [[ "$name" == lunaris-server && -x /usr/bin/lunaris-mini ]] \
-        && ! sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -q 'Agent registered (added by address): .* (gateway)'; then
-        echo "smoke: FAILED: lunaris-server did not start and reach its gateway (lunaris-mini --bridge-only)" >&2
-        FAILED=1
-    else
-        echo "smoke: OK: $name ran for ${SECONDS_TO_RUN}s on $PRETTY_NAME"
-    fi
-    rm -rf "$home"
-done
-rm -rf "$STAGE"
-exit $FAILED
+apt-get purge -y lunaris-mini >/dev/null 2>&1 || fail "does not purge"
+[[ -e /usr/bin/lunaris-mini || -d /var/lib/lunaris-mini ]] && fail "purge left files"
+echo "smoke: OK on $PRETTY_NAME"

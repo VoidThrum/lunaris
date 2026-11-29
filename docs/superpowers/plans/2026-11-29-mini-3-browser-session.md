@@ -38,3 +38,5 @@ Upstream's agent (99de6c9) and this one with the same viewer code; 8 starts, 20 
 | mini, run 2 | 59.98 | 0 | 15.9 | 3.39 | 1.77 | 19.0 / 36.1 | 259-525 |
 
 Not measured: another computer over Wi-Fi or a VPN, Windows, Wayland, hardware decoding, sound (the isolated agent had no sound server).
+
+After the cut (plan 5): 59.98 fps, 0 dropped, jitter buffer 3.41, interval deviation 1.82, first picture 267-490. Input to picture, p50 of four alternating runs each: upstream 19.5, 29.7, 32.5, 17.8 (mean 24.9); mini 27.9, 21.1, 18.9, 30.6 (mean 24.6). Single runs differ by more than the programs do. Sound: checked with a PipeWire of its own (the output's monitor, never the microphone).

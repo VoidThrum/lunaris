@@ -1,24 +1,16 @@
-# Lunaris agent as a system service, for headless computers (a VPS, a
-# server without a desktop): reaches the computers of other types added
-# through it (RDP, VNC, Sunshine, ... "sources") and offers direct and
-# RustDesk access, managed from the Lunaris server's web page. It shares no
-# screen: there is no desktop session here (the lunaris-mini-capture service only
-# serves the agent of the user at the local screen; desktops use the user
-# service lunaris-mini.service).
+# Lunaris Mini as a system service, for a computer nobody signs in to at the
+# screen. It has no desktop session to show; what it captures is what the
+# graphics card puts out (X11 or KMS, where that is allowed).
 #
-# Installed (not enabled) by the lunaris-mini package. Join a server and
-# start it with
-#   sudo LUNARIS_INSTALL_TOKEN=lit_... lunaris-mini --system --enroll --server https://SERVER
-# which writes the config and runs `systemctl enable --now` on this unit.
-# Settings: sudo lunaris-mini --system status | set KEY VALUE
-# Data: /var/lib/lunaris-mini (config with the agent key, owned by the
-# lunaris-mini user). Log: journalctl -u lunaris-mini-system
+# Installed, not enabled:
+#   sudo systemctl enable --now lunaris-mini-system
+#   sudo lunaris-mini --system pair
+# Data: /var/lib/lunaris-mini. Log: journalctl -u lunaris-mini-system
 [Unit]
-Description=Lunaris agent (headless system service)
-Documentation=https://github.com/collyn/lunaris
+Description=Lunaris Mini (system service)
+Documentation=https://github.com/VoidThrum/lunaris-mini
 After=network-online.target
 Wants=network-online.target
-ConditionPathExists=/var/lib/lunaris-mini/agent_config.json
 
 [Service]
 Type=simple

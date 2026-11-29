@@ -449,6 +449,32 @@ mod tests {
     use super::*;
 
     /// The web client's text event: type 1, u16 big-endian length, UTF-8.
+    /// A panic ends the whole program (release builds abort): nothing a viewer
+    /// sends may cause one, whatever its length.
+    #[test]
+    fn no_packet_panics() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for channel in 0..=32u8 {
+            for len in 0..=40usize {
+                for first in 0..=8u8 {
+                    for _ in 0..8 {
+                        let mut bytes: Vec<u8> = (0..len).map(|_| (next() >> 24) as u8).collect();
+                        if let Some(b) = bytes.first_mut() {
+                            *b = first;
+                        }
+                        let _ = InboundPacket::deserialize(TransportChannel(channel), &bytes);
+                    }
+                }
+            }
+        }
+    }
+
     fn text_packet(text: &str) -> Vec<u8> {
         let mut v = vec![1u8];
         v.extend_from_slice(&(text.len() as u16).to_be_bytes());

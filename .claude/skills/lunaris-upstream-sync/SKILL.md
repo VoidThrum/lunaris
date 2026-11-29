@@ -1,25 +1,10 @@
 ---
 name: lunaris-upstream-sync
-description: Use when fetching, merging or cherry-picking from the original Lunaris (collyn/lunaris, remote upstream), or resolving conflicts after it, in Lunaris Mini.
+description: Use when fetching or cherry-picking from the original Lunaris (collyn/lunaris, remote upstream) in Lunaris Mini.
 ---
 
 # Taking changes from upstream
 
-Work is on `main`. `upstream` is the original (its push address is disabled); `origin` is the fork. Nothing is sent upstream.
+NEVER merge upstream (user decision, 2026-11-29). Single fixes only: `git fetch upstream`, `git log --oneline main..upstream/main -- agent/src/bridge.rs agent/src/media_hub.rs agent/src/win_service.rs`, then `git cherry-pick -x <commit>` or port it by hand with credit in the message. Servers, clients, connectors and direct access are gone here: a fix there does not apply.
 
-1. Clean tree. `git fetch upstream`, then `git log --oneline main..upstream/main`.
-2. One fix: `git cherry-pick -x <commit>`. NEVER merge upstream (user decision, 2026-11-29): the code has gone its own way. Pick single fixes only.
-3. Conflicts: `codegraph explore` the symbols of both sides. Keep Mini's side of the list below.
-4. `codegraph sync -q .`, tests of lunaris-build-test, the check below, then commit if the user asked .
-5. Push only when the user asked.
-
-## Mini's side always wins
-
-- `updater/src/lib.rs`, `server/src/update_notice.rs`, `server_info.rs`, `web/src/serverInfo.ts`: addresses.
-- `updater/src/verify.rs`: key. `server/src/install/agent.sh`, `agent.ps1`: address and fail-closed checks.
-- `.github/workflows/release.yml`: started by hand only.
-- README head, `.claude/`, `.mcp.json`, `CLAUDE.md`, `.gitignore`.
-
-A merge without a conflict can undo these too. Before committing it: `git diff HEAD -- updater server/src/install .github`, and `git grep -n "collyn/lunaris/releases" -- '*.rs' '*.ts' '*.sh' '*.ps1'` finds nothing.
-
-Never: `git push --force`, GitHub's "Discard commits", `git reset --hard` without the user's word.
+Nothing is sent upstream. Push only when the user asks. Never `git push --force`.

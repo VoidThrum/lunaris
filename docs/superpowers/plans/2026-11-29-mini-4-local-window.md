@@ -17,4 +17,4 @@
 
 ### Tasks
 
-- [ ] 1 channel: control request and reply lines. [ ] 2 agent: status, pair with fingerprint, disconnect, takeover asked. [ ] 3 window and tray. [ ] 4 real run on Xvfb, screenshot. [ ] 5 microphone fallback closed.
+- [x] 1 channel: control request and reply lines. [x] 2 agent: status, pair with fingerprint, disconnect, takeover asked. [x] 3 window and tray. [x] 4 real run on Xvfb, screenshot. [x] 5 microphone fallback closed.

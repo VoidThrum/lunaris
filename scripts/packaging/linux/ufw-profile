@@ -1,0 +1,4 @@
+[lunaris-mini]
+title=Lunaris Mini
+description=Control of this computer from a browser on the LAN or VPN
+ports=6868/tcp|6869:6888/udp

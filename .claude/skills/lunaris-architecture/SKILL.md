@@ -1,56 +1,41 @@
 ---
 name: lunaris-architecture
-description: Use when finding where something lives in Lunaris Mini, understanding how server, agent, web, client-qml, approval helper, common or updater fit together, or judging what a change reaches.
+description: Use when finding where something lives in Lunaris Mini, understanding how agent, page, window and local channels fit together, or judging what a change reaches.
 ---
 
 # Lunaris Mini architecture
 
-Direction (docs/superpowers/specs/2026-11-29-lunaris-mini-design.md): one install, the agent itself serves the web page on HTTPS port 6868, LAN/VPN only. `server`, `client-qml`, `client-desktop` and most of `web` still exist but are DELETED in plan 5: do not extend them. Connectors (Sunshine, RDP, VNC, RustDesk) and the RustDesk host are gone.
-
-Identity is `lunaris-mini` everywhere (program, services, folders, sockets, pipe): a real Lunaris may run on the same computer. Test: `nothing_is_shared_with_the_original`.
-
-Remote desktop. The server signals and manages; picture, sound and input go over WebRTC between viewer and agent (through TURN when needed), never through the server's API.
-
 ```
-web (React) / client-qml  --WebSocket /ws/client--> server <--/ws/agent-- agent
-          \______________ WebRTC: media + data channels ______________/
-server --links.rs--> agent direct.rs /ws/server    (computer added by address)
-approval-helper <--approval-channel (local)--> agent
+browser --HTTPS/WSS 6868--> agent/src/web/listener.rs --inbound--> run_session_logic
+        <==WebRTC, UDP 6869-6888==> bridge.rs (one session) <- media_hub.rs (capture, encoder)
+window (approval-helper) --approval-channel--> approval.rs --> web/control.rs
+lunaris-mini pair ... --control.sock / admin pipe--> web/control.rs
 ```
 
-| Part | Start from | Notes |
+| Part | Start from | Holds |
 |---|---|---|
-| `common` | `src/lib.rs` | Every message: `SignalingMessage`, `AgentMessage`, `ServerToAgentMessage`, `ClientMessage` |
-| `server` | `src/lib.rs` | All routes. `signaling.rs` sessions, `links.rs` by address, `host_settings.rs`, `sources.rs`, `gateway.rs`, `security.rs`, `install.rs` |
-| `agent` | `src/lib.rs` | `run_agent`. `bridge.rs` one viewer's WebRTC session, `media_hub.rs` shared capture/encoder, `direct.rs` no-server access, `files.rs`, `settings.rs`, `pairing.rs` (`AgentConfig`), `cli.rs` |
-| `web` | `src/App.tsx` | `components/StreamPlayer.tsx` is the viewer; plain `.ts` modules hold the tested logic |
-| `client-qml` | `src/bridge.rs`, `qml/main.qml` | Native viewer; `client-desktop` is its program. Depends on `agent` |
-| `approval-helper` | `src/helper.rs` | Optional tray; channel in `approval-channel` |
-| `updater` | `src/lib.rs` | Release address, versions, signature check; used by agent and server |
+| `agent` | `src/lib.rs`: `run_agent`, `run_session_logic` | services, session logic, CLI (`cli.rs`), config (`pairing.rs` `AgentConfig`) |
+| `agent/src/web` | see below | everything that decides who gets in |
+| `agent/src/web/page` | `app.js` (pairing, sign-in), `viewer.js` (session), `input.js` (packets, pure) | the page, embedded with `include_str!`: rebuild to see a change |
+| `common` | `SignalingMessage` | all messages between page and agent |
+| `approval-channel` | `serve_answerer`, `run_answerer`, `serve_admin` | checked local channels (Unix socket, Windows pipes) |
+| `approval-helper` | `qml/Main.qml`, `src/pending.rs` | tray and window; asks the agent, decides nothing |
+| `updater` | `restart.rs` | restart after an upgrade; the rest waits for a signing key |
 
-## The way in (Lunaris Mini)
-
-`run_agent` starts one listener: `agent/src/web/` on port 6868, HTTPS only. `direct::run_listener` and `run_server_connection` are compiled but never started (`SERVER_CONNECTION`); they go when the browser session replaces them.
+## agent/src/web
 
 | File | Holds |
 |---|---|
 | `net.rs` | which addresses, `Host` and `Origin` are served |
 | `access.rs` | devices, password, pairing, nonces, sessions; `web_access.json` |
-| `listener.rs` | TLS, routes, WebSocket, `Controller` (one device at a time), `admitted` (what a browser may send) |
-| `control.rs` | socket for `lunaris-mini pair`, `devices`, `revoke`, `password` (Unix only so far) |
-
-Rules: signature before password (strangers never reach Argon2 and lock nobody out); count a try before checking it; one refusal (`Denied`) for everything; an unreadable access file means no listener. A new guard needs a test that fails when the guard is removed: remove it once and look.
+| `listener.rs` | TLS, routes, WebSocket, `Controller` (one device at a time, takeover), `admitted`, `candidate_of`, `sdp_of` |
+| `control.rs` | requests of the person at the computer |
 
 ## Constraints that cross files
 
-- Old agents and old servers must keep working: messages only grow (lunaris-recipes).
-- Two copies kept in step by test vectors: the direct handshake, `agent/src/direct/handshake.rs` and `server/src/links.rs`.
-- Both viewers: a viewer feature usually needs `web` and `client-qml`.
-- Linux (X11, Wayland), Windows service (SYSTEM) and user agent differ. Check every `cfg(target_os)` branch beside the change.
-- What a person at the computer chose is never widened from the server (`remote_widening`).
-- Passwords and source fields are never logged and never returned in listings.
-- `lunaris-*` crate names stay: renaming them breaks upstream merges.
-
-## Deeper
-
-Read before working there: [flows.md](flows.md) (connection, media, access, locks).
+- Read the rules in lunaris-release-security before touching `web/`, `approval*`, `tls.rs`.
+- Ending a session closes the connection directly (`Controller::attach`), never through the inbound queue.
+- A message a browser sends is addressed with its connection by the listener (`with_target`), whatever it says.
+- The page has no inline script or style attribute in HTML (CSP); styles through the CSSOM are fine.
+- Packets: `input.js` and `InboundPacket::deserialize` change together.
+- Linux (X11, Wayland), Windows service: check every `cfg(target_os)` branch beside the change. Only Linux is compiled here.
