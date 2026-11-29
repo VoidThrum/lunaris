@@ -73,7 +73,9 @@ fn same_person_if_known(peer_is: Option<serde_json::Value>, peer: IpAddr, here_i
 }
 
 fn over_vpn_with(peer: IpAddr, local: IpAddr, interfaces: &[(String, IpAddr)]) -> bool {
-    tailscale_range(peer) && tailscale_range(local) && interfaces.iter().any(|(name, ip)| *ip == local.to_canonical() && vpn_interface(name))
+    // Not this computer itself: another user's program here, or a proxy that
+    // passes on what somebody else sends.
+    peer.to_canonical() != local.to_canonical() && tailscale_range(peer) && tailscale_range(local) && interfaces.iter().any(|(name, ip)| *ip == local.to_canonical() && vpn_interface(name))
 }
 
 fn vpn_interface(name: &str) -> bool {
@@ -100,8 +102,10 @@ fn same_person(peer_is: &serde_json::Value, peer: IpAddr, here_is: &serde_json::
         allowed.iter().any(|a| !peer_is["Node"]["Addresses"].as_array().is_some_and(|own| own.contains(a)))
     });
     let offers = !peer_is["Node"]["Hostinfo"]["RoutableIPs"].as_array().is_none_or(|r| r.is_empty());
+    let device = |who: &serde_json::Value| who["Node"]["StableID"].as_str().filter(|id| !id.is_empty()).map(str::to_string);
+    let another_device = matches!((device(peer_is), device(here_is)), (Some(a), Some(b)) if a != b);
     match (person(peer_is, peer), person(here_is, local)) {
-        (Some(a), Some(b)) => a == b && !routes && !offers,
+        (Some(a), Some(b)) => a == b && another_device && !routes && !offers,
         _ => false,
     }
 }
@@ -183,7 +187,7 @@ mod tests {
 
     #[test]
     fn only_another_device_of_the_same_person_is_trusted() {
-        let who = |user: u64, ip: &str| serde_json::json!({ "Node": { "User": user, "Addresses": [format!("{ip}/32")], "AllowedIPs": [format!("{ip}/32")] }, "UserProfile": { "ID": user } });
+        let who = |user: u64, ip: &str| serde_json::json!({ "Node": { "StableID": format!("n{ip}"), "User": user, "Addresses": [format!("{ip}/32")], "AllowedIPs": [format!("{ip}/32")] }, "UserProfile": { "ID": user } });
         let (p, l) = ("100.90.0.9", "100.96.0.5");
         let here = who(7, l);
         let is = |peer: &serde_json::Value| same_person(peer, p.parse().unwrap(), &here, l.parse().unwrap());
@@ -205,6 +209,10 @@ mod tests {
         assert!(!is(&with(&|w| w["Node"]["Hostinfo"] = serde_json::json!({ "RoutableIPs": ["0.0.0.0/0"] }))), "an exit node");
         assert!(!is(&with(&|w| w["UserProfile"]["ID"] = serde_json::json!(8))));
         assert!(!is(&with(&|w| w["Node"]["User"] = serde_json::json!(0))));
+        assert!(!is(&with(&|w| w["Node"]["StableID"] = here["Node"]["StableID"].clone())), "this computer, by another of its addresses");
+        for id in [serde_json::Value::Null, serde_json::json!("")] {
+            assert!(!is(&with(&|w| w["Node"]["StableID"] = id.clone())), "no identity");
+        }
         assert!(!is(&serde_json::json!({})) && !is(&serde_json::Value::Null));
         assert!(!same_person(&who(0, p), p.parse().unwrap(), &who(0, l), l.parse().unwrap()));
         let tagged = with(&|w| { w["Node"]["Addresses"] = serde_json::json!(["100.96.0.5/32"]); w["Node"]["Tags"] = serde_json::json!(["tag:x"]) });
@@ -217,6 +225,9 @@ mod tests {
         let here = [("tailscale0".to_string(), ip("100.96.0.5")), ("eth0".to_string(), ip("192.168.1.5")), ("eth1".to_string(), ip("100.70.0.5"))];
         assert!(over_vpn_with(ip("100.90.0.9"), ip("100.96.0.5"), &here));
         assert!(over_vpn_with(ip("::ffff:100.90.0.9"), ip("::ffff:100.96.0.5"), &here));
+        // This computer itself.
+        assert!(!over_vpn_with(ip("100.96.0.5"), ip("100.96.0.5"), &here));
+        assert!(!over_vpn_with(ip("::ffff:100.96.0.5"), ip("100.96.0.5"), &here));
         // A neighbour on the LAN that sends to the Tailscale address.
         assert!(!over_vpn_with(ip("192.168.1.20"), ip("100.96.0.5"), &here));
         // A provider's network that uses the same range.
