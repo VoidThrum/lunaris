@@ -28,10 +28,13 @@ const LINK_OPEN: Duration = Duration::from_secs(600);
 const TICKET: Duration = Duration::from_secs(60);
 /// Passwords tried with the right code, from all addresses together.
 const PAIRING_PASSWORDS: u32 = 5;
-/// Wrong codes of one address (they lock that address), and of all together:
-/// somebody on the network must not be able to close every pairing the person
-/// here opens, and a hundred tries at 31^8 codes find nothing.
-const PAIRING_TRIES: u32 = 100;
+/// Wrong codes of all addresses together. Few would let one machine with many
+/// IPv6 addresses close every pairing the person here opens; so many of 31^8
+/// codes find nothing (one in eight million), and behind the code there still
+/// are the password and the person.
+const PAIRING_TRIES: u32 = 100_000;
+/// Of those, how many are logged.
+const TRIES_LOGGED: u32 = 100;
 const NONCE_SECS: u64 = 60;
 pub const SESSION_IDLE: Duration = Duration::from_secs(30 * 60);
 pub const SESSION_MAX: Duration = Duration::from_secs(12 * 3600);
@@ -461,8 +464,11 @@ impl Access {
     fn address_failed(state: &mut State, ip: IpAddr, now: Instant) {
         if state.addresses.len() >= MAX_ADDRESSES && !state.addresses.contains_key(&ip) {
             state.addresses.retain(|_, (_, at)| now.duration_since(*at) < ADDRESS_LOCK);
+            // Counted all the same: a full table is no way around it.
             if state.addresses.len() >= MAX_ADDRESSES {
-                return;
+                if let Some(oldest) = state.addresses.iter().min_by_key(|(_, (_, at))| *at).map(|(ip, _)| *ip) {
+                    state.addresses.remove(&oldest);
+                }
             }
         }
         let entry = state.addresses.entry(ip).or_insert((0, now));
@@ -546,7 +552,7 @@ impl Access {
             }
             // Counted before anything else: tries sent at once count too.
             *tries += 1;
-            let (right, until, over) = (right.clone(), *until, *tries >= PAIRING_TRIES);
+            let (right, until, over, logged) = (right.clone(), *until, *tries >= PAIRING_TRIES, *tries <= TRIES_LOGGED);
             let ok = same(right.as_bytes(), code.as_bytes());
             if ok {
                 // Before the password is looked at: tries at once count too.
@@ -557,7 +563,9 @@ impl Access {
             }
             if !ok {
                 Self::address_failed(&mut state, ip, now);
-                warn!("Web: wrong pairing code from {ip}");
+                if logged {
+                    warn!("Web: wrong pairing code from {ip}");
+                }
             }
             if !ok {
                 if over {
@@ -891,14 +899,6 @@ pub(crate) mod tests {
         assert!(a.pair(&code, PW, "x", &Browser::new().public(), stranger, now).await.is_err(), "locked, also with the code");
         assert!(a.pairing_open(now), "a stranger does not close it");
         assert!(a.pair(&code, PW, "x", &Browser::new().public(), ip(), now).await.is_ok());
-        // Many addresses together do: the code is not guessed at for ever.
-        let code = a.open_pairing(now).unwrap();
-        for i in 0..PAIRING_TRIES {
-            let from = IpAddr::from([10, 9, (i / 250) as u8, (i % 250) as u8]);
-            assert!(a.pair("2222-2222", PW, "x", &Browser::new().public(), from, now).await.is_err());
-        }
-        assert!(!a.pairing_open(now));
-        assert!(a.pair(&code, PW, "x", &Browser::new().public(), ip(), now).await.is_err());
     }
 
     #[tokio::test]
@@ -1016,17 +1016,40 @@ pub(crate) mod tests {
         }
     }
 
-    /// However many addresses somebody has.
+    /// One machine has as many IPv6 addresses as it likes: it does not use up
+    /// the code of the person who pairs, and there still is an end.
     #[tokio::test]
-    async fn codes_tried_from_many_addresses_run_out() {
+    async fn codes_tried_from_many_addresses() {
         let a = access();
         let now = Instant::now();
-        a.open_pairing(now).unwrap();
-        for n in 0..PAIRING_TRIES {
-            let ip = format!("fd00::{n:x}").parse().unwrap();
+        let code = a.open_pairing(now).unwrap();
+        for n in 0..5000u32 {
+            let ip = IpAddr::from([0xfd00, 0, 0, 0, 0, 0, (n >> 16) as u16, n as u16]);
             assert!(a.pair("AAAA-AAAA", PW, "x", &Browser::new().public(), ip, now).await.is_err());
         }
+        assert!(a.pair(&code, PW, "x", &Browser::new().public(), ip(), now).await.is_ok());
+        a.open_pairing(now).unwrap();
+        if let Pairing::Open { tries, .. } = &mut a.lock().pairing {
+            *tries = PAIRING_TRIES - 1;
+        }
+        assert!(a.pair("AAAA-AAAA", PW, "x", &Browser::new().public(), "fd01::1".parse().unwrap(), now).await.is_err());
         assert!(!a.pairing_open(now));
+    }
+
+    #[test]
+    fn a_full_table_still_counts() {
+        let a = access();
+        let start = Instant::now();
+        let mut state = a.lock();
+        for n in 0..MAX_ADDRESSES as u32 {
+            Access::address_failed(&mut state, IpAddr::from(std::net::Ipv4Addr::from(0x0a00_0000 + n)), start);
+        }
+        let (late, now) = ("192.168.1.66".parse().unwrap(), start + Duration::from_secs(1));
+        for _ in 0..ADDRESS_TRIES {
+            Access::address_failed(&mut state, late, now);
+        }
+        assert!(Access::address_locked(&state, late, now));
+        assert!(state.addresses.len() <= MAX_ADDRESSES);
     }
 
     #[tokio::test]
