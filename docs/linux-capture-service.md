@@ -3,7 +3,7 @@
 On Wayland the agent normally captures through xdg-desktop-portal and
 PipeWire. The portal makes a person at the computer click "Share" once
 (a restore token remembers the answer afterwards). That rules out truly
-unattended access, so Lunaris ships a small root service that reads the
+unattended access, so PhoLink ships a small root service that reads the
 screen through DRM/KMS and hands it to the agent in the user's session.
 
 The approach (a privileged KMS reader that passes DMA-BUFs to an
@@ -14,8 +14,8 @@ written from the kernel UAPI headers).
 ## Architecture
 
 ```
-root: lunaris-agent --capture-service             user session: lunaris-agent
-(lunaris-capture.service)                         (started at login)
+root: pholink --capture-service                   user session: pholink
+(pholink-capture.service)                         (started at login)
 ┌───────────────────────────────────┐            ┌──────────────────────────────┐
 │ every /dev/dri/card*:             │  frames    │ DrmServiceCapture            │
 │  GETRESOURCES/CONNECTOR/CRTC      │ ─────────▶ │  (lunaris-media ScreenCapture)│
@@ -24,7 +24,7 @@ root: lunaris-agent --capture-service             user session: lunaris-agent
 │  cursor plane: CRTC_X/Y + pixels  │ ◀───────── │  → encode, network, input     │
 │ auth: SO_PEERCRED, logind, exe    │  Start/Ack │    (uinput, unchanged)        │
 └───────────────────────────────────┘            └──────────────────────────────┘
-          /run/lunaris/capture.sock (dir root 0755, socket 0666)
+          /run/pholink/capture.sock (dir root 0755, socket 0666)
 ```
 
 * The service never encodes, never opens a network socket (systemd also
@@ -40,19 +40,17 @@ root: lunaris-agent --capture-service             user session: lunaris-agent
   `CAP_SYS_ADMIN` → portal/PipeWire → X11. `LUNARIS_CAPTURE=service|kms|portal`
   tries one first; `LUNARIS_CAPTURE_SOCKET` changes the socket path. The log
   says which backend was chosen and why.
-* The setting "Wayland screen capture" (app: Settings → Security; agent
-  window; `wayland_capture` in `agent_config.json`) chooses between `auto`
+* The setting `wayland_capture` in `agent_config.json` chooses between `auto`
   (the default, the order above) and `portal`: only portal/PipeWire, then
   X11. In `portal` mode the agent never connects to the capture service or
   uses KMS, even when they are available, so the person at the computer
   approves through the portal and the desktop shows its sharing indicator.
   (The portal's restore token still remembers an earlier approval.) It
-  applies when the agent starts (`lunaris-agent set wayland-capture ...`,
-  then restart the agent; a change from the server's web page restarts it
-  by itself). `LUNARIS_CAPTURE` is a developer override and
+  applies when the agent starts (`pholink set wayland-capture ...`, then
+  restart it). `LUNARIS_CAPTURE` is a developer override and
   wins over the setting.
-* With the service the agent can list and show every monitor (RustDesk
-  sessions included), not just the one picked in the portal.
+* With the service the agent can list and show every monitor. The portal
+  gives it only the one that was picked.
 * Frames are sent at the requested rate (KMS has no damage information, and
   a double-buffered compositor can flip back to the same framebuffer id
   between two samples, so "only when the id changed" would miss updates).
@@ -117,9 +115,8 @@ is about who gets frames.
    compared by device and inode. Allow-listed files and all their parent
    directories must be owned by root and not writable by group/others, so an
    unprivileged user cannot replace them. The package allows
-   `/usr/bin/lunaris-agent` (itself: the agent of the user's session, run as
-   the systemd user service `lunaris-agent`). The AppImage install allows its AppImage through the
-   `APPIMAGE` variable (see limits).
+   `/usr/bin/pholink` (itself: the agent of the user's session, run as
+   the systemd user service `pholink`).
 3. No `LD_PRELOAD`/`LD_AUDIT` (nor `LD_LIBRARY_PATH` for normal binaries)
    and no tracer attached (`TracerPid`).
 4. The pid really is the connecting process: `SO_PEERPIDFD` liveness check,
@@ -184,17 +181,11 @@ because the agent binary links Qt/FFmpeg; worth trying.)
   last picture until the screen comes back. Waking the screen is not done
   automatically; a future option is a harmless uinput event (e.g. a
   zero-distance relative move) from the agent when a viewer connects.
-* AppImage: its code runs from a FUSE mount the user owns, so there is no
-  root-owned file to compare; the AppImage path in `APPIMAGE` must match the
-  root-owned allow-listed AppImage. That variable is under the user's
-  control: with the AppImage install the check is effectively "the active
-  user" (see above). Packages (.deb/.rpm/Arch) get the inode check.
 * The monitor layout comes from `kscreen-doctor`/`xrandr`; on GNOME the
   XWayland names may not match KMS connector names (single-monitor laptops
   are unaffected; otherwise monitors are assumed left to right).
 * Only the agent of the active desktop user gets frames: the headless system
-  service `lunaris-agent-system` (user `lunaris-agent`) never does, and the
-  `lunaris-client` stream window shares nothing.
+  service `pholink-system` (user `pholink`) never does.
 * Multi-GPU: displays on several GPUs are listed; the encoder follows the
   GPU of the display being streamed. Buffers with planes in separate buffer
   objects are not supported (not seen on scan-out buffers).
@@ -206,7 +197,7 @@ greeter's framebuffers; what is missing is a client allowed to receive them
 and a place to run the encoder:
 
 * A second mode of the service for "no active user session": accept the
-  root-run headless agent (`lunaris-agent --cli` as a system service, or a
+  root-run headless agent (`pholink --cli` as a system service, or a
   dedicated `--login-screen` helper) when the active session's class is
   `greeter`, and stop serving it as soon as a user session becomes active.
 * Input at the greeter needs uinput from that root helper (no user agent).

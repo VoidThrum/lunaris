@@ -1,16 +1,16 @@
 # PhoLink: dễ dùng cho người không rành máy tính
 
-Trạng thái: **đã duyệt** (người dùng: "làm đi", tên PhoLink, cách A).
+Trạng thái: đã duyệt, làm theo cách A.
 
 ## Mục đích
 
-Máy A bấm **Copy link**, máy B mở link, máy A bấm **Cho phép**, xong. Không cảnh báo, không vân tay, không terminal, không chạy qua lại.
+Máy A copy link, máy B mở link, máy A bấm Cho phép. Người dùng không gặp cảnh báo chứng chỉ, không phải so vân tay hay mở terminal, và không phải đi lại giữa hai máy.
 
 ## Cách ghép
 
 | Cách | Kết quả |
 |---|---|
-| **A. Trang ở GitHub Pages, nối thẳng bằng WebTransport với vân tay trong link** (chọn) | Chrome, Edge (máy tính và Android): thử thật, 38 ms, sai vân tay bị từ chối. Firefox 158: từ chối kết nối, dùng đường cũ |
+| A (chọn). Trang ở GitHub Pages, nối thẳng bằng WebTransport với vân tay trong link | Chrome 156 trên Linux: đã thử, nối trong 38 ms, sai vân tay bị từ chối. Firefox 158: từ chối kết nối, dùng đường cũ. Edge, Android, Safari: chưa thử |
 | B. Tailscale có HTTPS | bắt cài Tailscale hai máy |
 | C. Chỉ hướng dẫn đẹp hơn | vẫn 6 bước |
 

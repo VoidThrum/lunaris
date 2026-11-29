@@ -1,18 +1,14 @@
 # PhoLink
 
-**Control a computer from a web browser, on the same LAN or VPN.** Install it only on the computer you want to control. No server, no accounts.
+PhoLink lets you control a computer from a web browser on the same LAN or VPN. You install it on the computer you want to control. The other device needs only a browser, and there is no server or account to set up.
 
-> **This is an unofficial fork of [Lunaris](https://github.com/collyn/lunaris)** by **Nguyen Tien Huy ([@collyn](https://github.com/collyn))**. The foundation (screen capture, encoding, streaming, input, the Windows and Linux services) is the original author's work. This version is heavily modified, and is neither released nor maintained by the original author. For the full-featured product, use [the original](https://github.com/collyn/lunaris).
+> PhoLink is an unofficial fork of [Lunaris](https://github.com/collyn/lunaris) by Nguyen Tien Huy ([@collyn](https://github.com/collyn)), who wrote the screen capture, encoding, streaming, input and the Windows and Linux services. The fork is heavily modified, and the original author neither releases nor maintains it. If you need the full product, use [Lunaris](https://github.com/collyn/lunaris).
 
-## Why a mini version
+## Why this fork exists
 
-The original Lunaris is a complete system: a central server, many computers and users, a native client, file transfer, chat, game controllers, connections to RDP, VNC, Sunshine and RustDesk, and access over the Internet. Mini keeps one job:
+Lunaris manages many computers and users through a central server. It has a native client, file transfer, chat and game controllers, works over the Internet, and can also connect to RDP, VNC, Sunshine and RustDesk.
 
-- **One package.** No server, agent or client to understand.
-- **The browser is the viewer.** Nothing to install on the controlling side.
-- **LAN and VPN only.** No Internet access, no service in between.
-- **Security first.** Knowing the address, or the password, is not enough to get in.
-- **Little to configure, and smooth.** The original's streaming path is kept.
+PhoLink does one of those jobs, controlling a computer on the same LAN or VPN from a browser, and needs one package for it. It keeps Lunaris's streaming code.
 
 | | Lunaris | PhoLink |
 |---|---|---|
@@ -43,7 +39,7 @@ flowchart LR
     BR <-- "WebRTC: video, sound, mouse, keyboard<br/>UDP 6869-6888" --> CORE
 ```
 
-Video and input go directly between the two computers, through no server.
+Video and input go directly between the two computers.
 
 ### Adding a device (once per browser)
 
@@ -65,7 +61,7 @@ sequenceDiagram
     Note over A,B: Signed in
 ```
 
-GitHub only serves the page. The connection goes straight from the browser to computer A, over the LAN or VPN, and nothing about it is sent to GitHub.
+GitHub serves the page. The browser then connects to computer A over the LAN or VPN; GitHub does not see the link's secret, the password or the session.
 
 ### Every time after that
 
@@ -83,24 +79,26 @@ sequenceDiagram
     B->>A: Mouse and keyboard
 ```
 
-One device controls at a time; a second one has to be allowed by the person at computer A. Removing a device or changing the password cuts a running session at once.
+Only one device controls the computer at a time. If a second one tries, the person at computer A is asked. Removing a device or changing the password ends its session immediately.
 
 ## Usage
 
-1. **Install on the computer to control**, from the [releases](https://github.com/VoidThrum/pholink/releases). Linux (Ubuntu 24.04+, Mint 22+, Debian 13+): `sudo apt install ./pholink_<version>_amd64.deb`. Windows: the `.exe` installer (**not tried on a real computer yet**).
-2. **Open PhoLink** from the menu and click **Let another device control this computer**. The link is copied. (Windows asks for an administrator first.)
-3. **Send the link to the other device** (chat, mail), open it there in Chrome or Edge, and click **Allow** back at the computer.
-4. **From then on:** open [voidthrum.github.io/pholink](https://voidthrum.github.io/pholink/) there, choose the computer, type the password.
+1. Install PhoLink on the computer you want to control, from the [releases](https://github.com/VoidThrum/pholink/releases). On Ubuntu 24.04+, Mint 22+ or Debian 13+: `sudo apt install ./pholink_<version>_amd64.deb`. On Windows, run the `.exe` installer. Nobody has tried the Windows version on a real computer yet.
+2. Open PhoLink from the menu and click "Let another device control this computer". Windows asks for an administrator first. The link is now on your clipboard.
+3. Send the link to the other device by chat or mail and open it there in Chrome. Allow access to the local network if the browser asks.
+4. Compare the six digits and click "Allow" on the first computer.
 
-The first time, the browser asks whether the page may access your local network: allow it. Browsers in which the link does not work: **Other ways** in the window makes one for the page computer A serves itself (`https://<address>:6868`), which needs the certificate compared once.
+After that, open [voidthrum.github.io/pholink](https://voidthrum.github.io/pholink/) on the other device, choose the computer and type its password.
+
+If the link does not work in your browser, click "Other ways" in the window. You then use a page that computer A serves itself at `https://<address>:6868`, and compare its certificate once.
 
 | Browser | By link |
 |---|---|
-| Chrome, Edge (from 2025 on) | yes; tried: Chrome 156 on Linux |
-| Firefox | no (tried: 158), use **Other ways** |
-| Safari | not tried |
+| Chrome | works (tried: 156 on Linux) |
+| Firefox | does not work (tried: 158); use "Other ways" |
+| Edge, Safari, browsers on phones | not tried |
 
-Firewall: TCP 6868 and UDP 6868-6888. Linux with ufw: the window offers to open it, or `sudo ufw allow pholink`.
+PhoLink uses TCP 6868 and UDP 6868-6888. If ufw is on, the window offers to open them, or run `sudo ufw allow pholink`. On Windows the installer opens them for private and domain networks only, so a Wi-Fi marked "Public" stays closed.
 
 | Command | What it does |
 |---|---|
@@ -110,24 +108,31 @@ Firewall: TCP 6868 and UDP 6868-6888. Linux with ufw: the window offers to open 
 | `pholink status` | addresses and state |
 | `pholink set clipboard on` | share the clipboard (off by default) |
 
-The page and the window are in English and Vietnamese, following the browser and the system.
+The page and the window are in English and Vietnamese, depending on the language of the browser and the system.
 
 ## Security
 
-- Getting in takes **a device approved at the computer** and **the password**. One exception: the first sign-in right after pairing by a link asks for no password.
-- LAN and VPN addresses only, encrypted only. **Do not open the ports to the Internet.**
-- A link is as good as a key for ten minutes, until it is used: send it to nobody else, and allow only when the six digits are the same.
-- The page comes from GitHub Pages: whoever controls GitHub, or the account this repository belongs to, could change it and use the session of who opens it. If you do not want to trust that, use **Other ways**, which needs nothing outside the two computers.
-- The page computer A serves itself has a self-signed certificate, so browsers warn the first time, and its fingerprint is compared before there is a link. If the browser warns **again** after that: stop, and do not type the password.
-- Whoever is in control can do what the person at the computer can, including adding devices.
-- Windows: the web port is served by the service that runs as SYSTEM (not separated yet).
-- There is no signing key yet, so there are no automatic updates.
+To get in, a device has to be approved at the computer, and the person has to know the password. The exception is the first sign-in after pairing by a link, which asks for no password.
 
-Design and limits (in Vietnamese): [`docs/superpowers/specs`](docs/superpowers/specs/2026-11-30-pholink-easy-design.md).
+PhoLink accepts connections from LAN and VPN addresses only and encrypts all of them. Do not open its ports to the Internet.
+
+Whoever has an unused link can ask to be let in for ten minutes. Send it only to your own device, and click "Allow" only if both screens show the same six digits.
+
+The link opens a page on GitHub Pages. Anyone who takes over GitHub or the account that owns this repository could change that page and misuse the session of a person who opens it. "Other ways" avoids GitHub.
+
+The page that computer A serves has a self-signed certificate, so the browser warns you the first time. You compare the fingerprint before a link is made. If the browser warns you again later, stop, and do not type the password.
+
+Some other things to know:
+
+- Whoever is in control can do anything the person at the computer can, including adding devices.
+- On Windows the service that runs as SYSTEM also serves the port. Separating the two is not done yet.
+- PhoLink does not update itself. There is no release signing key yet.
+
+The design is described, in Vietnamese, in [`docs/superpowers/specs`](docs/superpowers/specs/2026-11-30-pholink-easy-design.md).
 
 ## Building
 
-Linux: `scripts/packaging/linux/build-packages.sh <output dir>` in an `ubuntu:24.04` container. Windows: the **Build** workflow, started by hand. Details: [`lunaris-build-test`](.claude/skills/lunaris-build-test/SKILL.md).
+For Linux, run `scripts/packaging/linux/build-packages.sh <output dir>` in an `ubuntu:24.04` container. For Windows, start the Build workflow by hand. [`lunaris-build-test`](.claude/skills/lunaris-build-test/SKILL.md) has the details.
 
 ## Origin and credits
 
@@ -137,9 +142,9 @@ Linux: `scripts/packaging/linux/build-packages.sh <output dir>` in an `ubuntu:24
 | Original author | Nguyen Tien Huy ([@collyn](https://github.com/collyn)) |
 | Capture and encoding | [lunaris-media](https://github.com/collyn/lunaris-media), same author, used unmodified |
 | Forked from | Lunaris 0.8.10, commit [`6f588f2`](https://github.com/collyn/lunaris/commit/6f588f20d3977396477e33369c940fcff698a624), modified since 2026-11-29 |
-| Mini version by | [VoidThrum](https://github.com/VoidThrum), with the help of an AI assistant |
+| Fork by | [VoidThrum](https://github.com/VoidThrum), with the help of an AI assistant |
 | License | GPL-3.0-or-later, the same as the original: [LICENSE](LICENSE) |
 
-The original author's commit history is kept in this repository. Please **do not report problems of PhoLink to the original author**.
+The repository keeps the original author's commit history. Please report problems with PhoLink here, and do not send them to the original author.
 
-Thanks to Nguyen Tien Huy, and to the projects Lunaris builds on: [RustDesk](https://rustdesk.com/), [Sunshine](https://github.com/LizardByte/Sunshine), [Moonlight](https://moonlight-stream.org/). Bundled components and ported code: [THIRD-PARTY-NOTICES](scripts/packaging/THIRD-PARTY-NOTICES.md).
+Thanks to Nguyen Tien Huy, and to the projects Lunaris builds on: [RustDesk](https://rustdesk.com/), [Sunshine](https://github.com/LizardByte/Sunshine), [Moonlight](https://moonlight-stream.org/). [THIRD-PARTY-NOTICES](scripts/packaging/THIRD-PARTY-NOTICES.md) lists the bundled components and ported code.
