@@ -8,6 +8,7 @@
 
 pub mod access;
 pub mod control;
+pub mod direct;
 pub mod listener;
 pub mod net;
 
@@ -41,9 +42,10 @@ pub fn open(dir: Option<&Path>) -> Result<Site, String> {
     }
     .map_err(|e| format!("no certificate: {e}"))?;
     let access = Access::open(dir.map(|d| d.join(ACCESS_FILE)), crate::pairing::to_hex(&tls.cert_hash))?;
+    let certs = direct::Certs::open(dir, access::unix_now())?;
     // The host name, not the display name: it is what a browser is given.
     let computer = hostname::get().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(Site { web: Arc::new(Web { access: Arc::new(access), controller: Controller::default(), computer, addresses: Default::default(), clipboard: Default::default() }), tls: tls.acceptor })
+    Ok(Site { web: Arc::new(Web { access: Arc::new(access), controller: Controller::default(), computer, addresses: Default::default(), clipboard: Default::default(), certs: Some(Arc::new(certs)), direct_port: Default::default() }), tls: tls.acceptor })
 }
 
 /// IPv6 and IPv4; IPv4 alone where IPv6 is off.

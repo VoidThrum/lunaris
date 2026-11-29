@@ -25,12 +25,12 @@ use super::access::{unix_now, Access, Denied, Login};
 use super::net;
 use crate::hub::Hub;
 
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+pub(super) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PER_ADDRESS: usize = 32;
 // (Fewer in tests: opening them takes time.)
 const MAX_CONNECTIONS: usize = if cfg!(test) { 40 } else { 256 };
 const MAX_BODY: usize = 4 * 1024;
-const MAX_MESSAGE: usize = 64 * 1024;
+pub(super) const MAX_MESSAGE: usize = 64 * 1024;
 /// Candidates a browser may name for one session.
 const MAX_CANDIDATES: u32 = 32;
 const COOKIE: &str = "__Host-lm";
@@ -213,11 +213,32 @@ pub struct Web {
     pub addresses: Mutex<Vec<String>>,
     /// Clipboard sharing is on here (the page then offers its own).
     pub clipboard: std::sync::atomic::AtomicBool,
+    /// Of the way in for PhoLink's page (direct.rs), and the UDP port it has
+    /// (0: none).
+    pub certs: Option<Arc<super::direct::Certs>>,
+    pub direct_port: std::sync::atomic::AtomicU16,
+}
+
+impl Web {
+    /// What a device is told of this computer when it signed in.
+    pub(super) fn about(&self) -> serde_json::Value {
+        use std::sync::atomic::Ordering::Relaxed;
+        let addresses: Vec<String> = self.ips().iter().map(|ip| ip.to_string()).collect();
+        let hashes = self.certs.as_ref().map(|c| c.hashes(unix_now())).unwrap_or_default();
+        json!({ "computer": self.computer, "clipboard": self.clipboard.load(Relaxed), "addresses": addresses, "port": self.direct_port.load(Relaxed), "hashes": hashes })
+    }
+
+    /// Where this computer is reached (`https://<ip>:<port>`, as the listener
+    /// put them there).
+    pub(super) fn ips(&self) -> Vec<IpAddr> {
+        let pages = self.addresses.lock().unwrap_or_else(|p| p.into_inner());
+        pages.iter().filter_map(|p| p.parse::<axum::http::Uri>().ok()?.host()?.parse().ok()).collect()
+    }
 }
 
 #[derive(Clone)]
-struct Shared {
-    web: Arc<Web>,
+pub(super) struct Shared {
+    pub(super) web: Arc<Web>,
     hub: Arc<Hub>,
     inbound: mpsc::UnboundedSender<SignalingMessage>,
     /// Closed when the listener ends: so do its WebSockets, which run in
@@ -231,6 +252,13 @@ struct Peer {
     local: SocketAddr,
     /// A WebSocket keeps it: it counts as long as it is open.
     slot: Arc<Slot>,
+}
+
+#[cfg(test)]
+impl Shared {
+    pub(super) fn new(web: Arc<Web>, hub: Arc<Hub>, inbound: mpsc::UnboundedSender<SignalingMessage>, running: tokio::sync::watch::Receiver<()>) -> Self {
+        Self { web, hub, inbound, running }
+    }
 }
 
 /// Whose share a connection takes: an IPv6 host has a /64 to choose its
@@ -248,7 +276,7 @@ fn share(ip: IpAddr) -> IpAddr {
 
 /// Connections now open, in all and per address.
 #[derive(Default)]
-struct Open(Mutex<OpenNow>);
+pub(super) struct Open(Mutex<OpenNow>);
 
 #[derive(Default)]
 struct OpenNow {
@@ -260,14 +288,14 @@ struct OpenNow {
 
 /// What becomes known of a connection.
 #[derive(Default)]
-struct Known {
+pub(super) struct Known {
     /// It showed a session that is valid.
     signed_in: std::sync::atomic::AtomicBool,
     /// It has to make room.
-    out: tokio::sync::Notify,
+    pub(super) out: tokio::sync::Notify,
 }
 
-struct Slot {
+pub(super) struct Slot {
     open: Arc<Open>,
     ip: IpAddr,
     id: u64,
@@ -297,8 +325,14 @@ impl Slot {
         Some(Slot { open: open.clone(), ip, id, known })
     }
 
+    pub(super) fn known(&self) -> Arc<Known> {
+        self.known.clone()
+    }
+}
+
+impl Known {
     fn signed_in(&self) {
-        self.known.signed_in.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.signed_in.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -325,7 +359,8 @@ pub async fn serve(
     let (_running, running) = tokio::sync::watch::channel(());
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
     let page = web.clone();
-    let app = router(Shared { web, hub, inbound, running });
+    let shared = Shared { web, hub, inbound, running };
+    let app = router(shared.clone());
     let open = Arc::new(Open::default());
     // Ended with this future.
     let mut connections = tokio::task::JoinSet::new();
@@ -336,6 +371,7 @@ pub async fn serve(
             tokio::time::sleep(Duration::from_secs(30)).await;
         }
     });
+    connections.spawn(super::direct::serve(port, shared, open.clone()));
     loop {
         while connections.try_join_next().is_some() {}
         let (stream, peer) = match listener.accept().await {
@@ -360,7 +396,7 @@ pub async fn serve(
 }
 
 /// The way into the listener: only from the LAN or a VPN, and not too many.
-fn admit(open: &Arc<Open>, ip: IpAddr) -> Option<Slot> {
+pub(super) fn admit(open: &Arc<Open>, ip: IpAddr) -> Option<Slot> {
     if !net::peer_allowed(ip) {
         debug!("Web: connection from {ip} refused: not a LAN or VPN address");
         return None;
@@ -402,6 +438,7 @@ fn router(shared: Shared) -> Router {
         .route("/api/pair", post(pair))
         .route("/api/pair-link", post(pair_link))
         .route("/api/pair/{request}", get(pair_status))
+        .route("/api/known", post(known))
         .route("/api/nonce", get(nonce))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
@@ -525,6 +562,17 @@ async fn pair_status(State(s): State<Shared>, Path(request): Path<String>) -> Re
     Json(s.web.access.pair_status(&request, Instant::now())).into_response()
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KnownForm {
+    device: String,
+}
+
+async fn known(State(s): State<Shared>, form: Result<Json<KnownForm>, axum::extract::rejection::JsonRejection>) -> Response {
+    let Ok(Json(f)) = form else { return denied() };
+    Json(json!({ "known": s.web.access.known(&f.device) })).into_response()
+}
+
 async fn nonce(State(s): State<Shared>) -> Response {
     Json(json!({ "nonce": s.web.access.nonce(unix_now()) })).into_response()
 }
@@ -570,7 +618,11 @@ async fn logout(State(s): State<Shared>, headers: HeaderMap) -> Response {
 
 async fn session(State(s): State<Shared>, headers: HeaderMap) -> Response {
     match token(&headers).and_then(|t| s.web.access.session(t, Instant::now())) {
-        Some(device) => Json(json!({ "device": device.name, "computer": s.web.computer, "clipboard": s.web.clipboard.load(std::sync::atomic::Ordering::Relaxed) })).into_response(),
+        Some(device) => {
+            let mut about = s.web.about();
+            about["device"] = json!(device.name);
+            Json(about).into_response()
+        },
         None => denied(),
     }
 }
@@ -585,7 +637,8 @@ async fn ws(State(s): State<Shared>, Extension(peer): Extension<Peer>, headers: 
             .max_message_size(MAX_MESSAGE)
             .max_frame_size(MAX_MESSAGE)
             .on_upgrade(move |socket| async move {
-                run_socket(socket, s, token, device.id, peer).await
+                let (out, incoming) = socket.split();
+                run_session(Outgoing::Page(out), Incoming::Page(incoming), s, token, device.id, peer.ip, &peer.slot.known).await
             }),
         Err(_) => StatusCode::BAD_REQUEST.into_response(),
     }
@@ -667,25 +720,68 @@ impl Drop for Gone {
     }
 }
 
-async fn run_socket(socket: WebSocket, shared: Shared, token: String, device: String, peer: Peer) {
+/// A signed-in page's connection: the WebSocket of the page served here, or
+/// the stream of PhoLink's own (direct.rs).
+pub(super) enum Outgoing {
+    Page(futures_util::stream::SplitSink<WebSocket, Message>),
+    Direct(wtransport::SendStream),
+}
+
+pub(super) enum Incoming {
+    Page(futures_util::stream::SplitStream<WebSocket>),
+    Direct(mpsc::Receiver<String>),
+}
+
+impl Outgoing {
+    async fn text(&mut self, text: String) -> Result<(), ()> {
+        match self {
+            Outgoing::Page(out) => send(out, Message::Text(text.into())).await,
+            Outgoing::Direct(out) => super::direct::line_out(out, &text).await,
+        }
+    }
+
+    /// A browser that answers no ping is gone. (QUIC sees to that itself.)
+    async fn ping(&mut self) -> Result<(), ()> {
+        match self {
+            Outgoing::Page(out) => send(out, Message::Ping(Default::default())).await,
+            Outgoing::Direct(_) => Ok(()),
+        }
+    }
+}
+
+impl Incoming {
+    /// None: gone. "" for what is not text.
+    async fn next(&mut self) -> Option<String> {
+        match self {
+            Incoming::Page(incoming) => match incoming.next().await? {
+                Ok(Message::Text(text)) => Some(text.to_string()),
+                Ok(_) => Some(String::new()),
+                Err(_) => None,
+            },
+            Incoming::Direct(incoming) => incoming.recv().await,
+        }
+    }
+}
+
+pub(super) async fn run_session(out: Outgoing, incoming: Incoming, shared: Shared, token: String, device: String, peer: IpAddr, known: &Known) {
     let conn = format!("{}{}", super::CONN_PREFIX, uuid::Uuid::new_v4());
     if !shared.web.controller.enter(&conn, &device) {
         info!("Web: device {device} has too many connections open");
         return;
     }
     // Only now, and as long as it runs: a session token alone holds no place.
-    peer.slot.signed_in();
+    known.signed_in();
     let (tx, rx) = mpsc::unbounded_channel::<SignalingMessage>();
     shared.hub.add(conn.clone(), tx.clone());
     let _gone = Gone { shared: shared.clone(), conn: conn.clone() };
     info!("Web: device {device} connected ({conn})");
     // Beside each other: a browser that takes nothing holds up its own
     // messages, never its end.
-    let who = Who { conn: &conn, device: &device, peer: peer.ip };
+    let who = Who { conn: &conn, device: &device, peer };
     tokio::select! {
         biased;
         _ = session_ends(&shared, &conn, &token) => {}
-        _ = pump(socket, &shared, &who, tx, rx) => {}
+        _ = pump(out, incoming, &shared, &who, tx, rx) => {}
     }
 }
 
@@ -717,13 +813,14 @@ struct Who<'a> {
 }
 
 async fn pump(
-    socket: WebSocket,
+    mut out: Outgoing,
+    mut incoming: Incoming,
     shared: &Shared,
     who: &Who<'_>,
     tx: mpsc::UnboundedSender<SignalingMessage>,
     mut rx: mpsc::UnboundedReceiver<SignalingMessage>,
 ) {
-    let (mut out, mut incoming) = socket.split();
+    let quiet_means_gone = matches!(out, Outgoing::Page(_));
     let mut ping = tokio::time::interval(PING);
     let (mut heard, mut tokens, mut last) = (Instant::now(), MESSAGE_BURST, Instant::now());
     let mut candidates = 0u32;
@@ -734,7 +831,7 @@ async fn pump(
     loop {
         tokio::select! {
             _ = ping.tick() => {
-                if heard.elapsed() > SILENCE || send(&mut out, Message::Ping(Default::default())).await.is_err() {
+                if (quiet_means_gone && heard.elapsed() > SILENCE) || out.ping().await.is_err() {
                     return;
                 }
             }
@@ -755,12 +852,12 @@ async fn pump(
             message = rx.recv() => {
                 let Some(message) = message else { return };
                 let Ok(text) = serde_json::to_string(&message) else { continue };
-                if send(&mut out, Message::Text(text.into())).await.is_err() {
+                if out.text(text).await.is_err() {
                     return;
                 }
             }
             message = incoming.next() => {
-                let Some(Ok(message)) = message else { return };
+                let Some(text) = message else { return };
                 heard = Instant::now();
                 tokens = (tokens + last.elapsed().as_secs_f64() * MESSAGES_PER_SEC).min(MESSAGE_BURST);
                 last = heard;
@@ -769,7 +866,6 @@ async fn pump(
                     return;
                 }
                 tokens -= 1.0;
-                let Message::Text(text) = message else { continue };
                 let Ok(sig) = serde_json::from_str::<SignalingMessage>(&text) else { continue };
                 // What takes the session logic long is not asked in a row.
                 let wants_in = matches!(sig, SignalingMessage::RequestSession { .. });
@@ -891,7 +987,7 @@ mod tests {
         let cert = tls.cert_hash.iter().map(|b| format!("{b:02x}")).collect();
         let access = Arc::new(Access::open(None, cert).unwrap());
         access.set_password(PW).unwrap();
-        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into(), addresses: Default::default(), clipboard: Default::default() });
+        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into(), addresses: Default::default(), clipboard: Default::default(), certs: None, direct_port: Default::default() });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, inbound) = mpsc::unbounded_channel();
@@ -1375,7 +1471,7 @@ mod tests {
         let open = Arc::new(Open::default());
         let ip = |n: usize| IpAddr::from([10, 1, (n / 200) as u8, (n % 200) as u8]);
         let signed = Slot::take(&open, ip(0)).unwrap();
-        signed.signed_in();
+        signed.known.signed_in();
         let mut held: Vec<Slot> = (1..MAX_CONNECTIONS).map(|n| Slot::take(&open, ip(n)).unwrap()).collect();
         let newcomer = Slot::take(&open, ip(900)).unwrap();
         let told = |s: &Slot| !open.0.lock().unwrap().list.contains_key(&s.id);
@@ -1386,9 +1482,9 @@ mod tests {
         assert_eq!(open.0.lock().unwrap().list.len(), MAX_CONNECTIONS);
         // All signed in: the next one waits outside.
         for s in &held {
-            s.signed_in();
+            s.known.signed_in();
         }
-        newcomer.signed_in();
+        newcomer.known.signed_in();
         assert!(Slot::take(&open, ip(901)).is_none());
     }
 

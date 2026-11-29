@@ -98,6 +98,9 @@ enum Pairing {
     /// a page in between to take. Comparing it afterwards proves nothing:
     /// whoever is in between takes the secret, then steps aside.
     Link { key: [u8; 32], until: Instant, verified: bool },
+    /// By a link of PhoLink's own page: taken over the direct way only, where
+    /// the browser knows whom it speaks to. Never on the page served here.
+    Direct { secret: String, until: Instant },
     Waiting(Waiting),
 }
 
@@ -346,6 +349,45 @@ impl Access {
         Ok(addresses.iter().map(|ip| (*ip, link_secret(&key, *ip))).collect())
     }
 
+    /// Opens pairing by the link for PhoLink's own page: its secret.
+    pub fn open_direct(&self, now: Instant) -> Result<String, String> {
+        let mut state = self.lock();
+        if state.stored.password_hash.is_none() {
+            return Err("set a password first".into());
+        }
+        if state.stored.devices.len() >= MAX_DEVICES {
+            return Err("too many paired devices: revoke one first".into());
+        }
+        let secret = hex(&random::<16>());
+        state.pairing = Pairing::Direct { secret: secret.clone(), until: now + LINK_OPEN };
+        state.answered = None;
+        info!("Web: pairing by link opened for {} s", LINK_OPEN.as_secs());
+        Ok(secret)
+    }
+
+    /// A browser that opened such a link: (request id, check number).
+    pub fn pair_direct(&self, secret: &str, name: &str, public_key: &str, ip: IpAddr, now: Instant) -> Result<(String, String), Denied> {
+        let point = unhex(public_key).filter(|k| k.len() == 65 && k[0] == 4).ok_or(Denied)?;
+        let public_key = hex(&point);
+        let mut state = self.lock();
+        if Self::address_locked(&state, ip, now) {
+            return Err(Denied);
+        }
+        let right = match &state.pairing {
+            Pairing::Direct { secret, until } if now < *until => secret.clone(),
+            _ => return Err(Denied),
+        };
+        if !same(right.as_bytes(), secret.as_bytes()) {
+            Self::address_failed(&mut state, ip, now);
+            warn!("Web: wrong link from {ip}");
+            return Err(Denied);
+        }
+        if state.stored.devices.iter().any(|d| d.public_key == public_key) {
+            return Err(Denied);
+        }
+        Ok(self.wait(&mut state, public_key, name, &right, ip, true, now))
+    }
+
     pub fn close_pairing(&self) {
         self.lock().pairing = Pairing::Closed;
     }
@@ -431,7 +473,7 @@ impl Access {
 
     /// For the person here: also pairing by link.
     pub fn link_open(&self, now: Instant) -> bool {
-        matches!(&self.lock().pairing, Pairing::Link { until, .. } if now < *until)
+        matches!(&self.lock().pairing, Pairing::Link { until, .. } | Pairing::Direct { until, .. } if now < *until)
     }
 
     /// A browser that opened the link: (request id, check number). `local`:
@@ -591,6 +633,12 @@ impl Access {
         ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_FIXED, key)
             .verify(message.as_bytes(), &signature)
             .is_ok()
+    }
+
+    /// Whether the device is (still) paired here: a page can say so instead
+    /// of asking for a password in vain. Nobody guesses an id.
+    pub fn known(&self, id: &str) -> bool {
+        self.lock().stored.devices.iter().any(|d| d.id == id && d.cert == self.cert)
     }
 
     /// Signs a device in: the session's token.

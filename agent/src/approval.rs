@@ -348,6 +348,7 @@ mod tests {
             Pair { fingerprint: String::new(), trust_network: true },
             Answer { check: String::new(), accept: true },
             Link { fingerprint: String::new() },
+            Invite,
             Revoke { id: String::new() },
             Password { password: String::new() },
             NewPassword,

@@ -60,6 +60,9 @@ libc = "0.2"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio", "service"] }
+# web/direct.rs: the way in for PhoLink's own page. time: its certificates' dates.
+wtransport = { version = "0.7.1", default-features = false, features = ["ring"] }
+time = { version = "0.3", default-features = false, features = ["std"] }
 argon2 = { version = "0.5", features = ["std"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
