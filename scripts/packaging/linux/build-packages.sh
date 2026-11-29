@@ -60,8 +60,8 @@ build_ffmpeg() {
 build_binaries() {
     export PKG_CONFIG_PATH="$FFMPEG_PREFIX/lib/pkgconfig" QMAKE=/usr/bin/qmake6
     cargo build --release --locked -p agent -p approval-helper --features agent/static-ffmpeg --target-dir "$TARGET"
-    if ldd "$TARGET/release/lunaris-mini" | grep -qE 'libav(codec|util)|libx264|libQt6'; then
-        echo "error: lunaris-mini links FFmpeg dynamically, or Qt" >&2; exit 1
+    if ldd "$TARGET/release/pholink" | grep -qE 'libav(codec|util)|libx264|libQt6'; then
+        echo "error: pholink links FFmpeg dynamically, or Qt" >&2; exit 1
     fi
 }
 

@@ -1,10 +1,10 @@
-# Third-party components in Lunaris Mini packages
+# Third-party components in PhoLink packages
 
-Lunaris Mini is free software under the GNU General Public License v3.0 or
+PhoLink is free software under the GNU General Public License v3.0 or
 later (`GPL-3.0-or-later`, see `LICENSE`), a modified version of Lunaris,
 Copyright (c) collyn and contributors (https://github.com/collyn/lunaris). Its
-corresponding source code is the Lunaris Mini repository
-(https://github.com/VoidThrum/lunaris-mini), plus
+corresponding source code is the PhoLink repository
+(https://github.com/VoidThrum/pholink), plus
 https://github.com/collyn/lunaris-media at the revision pinned in `Cargo.lock`.
 
 The packages also contain the components below. All are GPL-3.0-compatible;

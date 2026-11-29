@@ -12,7 +12,7 @@ let viewer = null;
 let clipboard = false;
 
 const db = () => new Promise((done, fail) => {
-  const open = indexedDB.open('lunaris-mini', 1);
+  const open = indexedDB.open('pholink', 1);
   open.onupgradeneeded = () => open.result.createObjectStore('device');
   open.onsuccess = () => done(open.result);
   open.onerror = () => fail(open.error);
@@ -60,7 +60,7 @@ const newKey = async () => {
 /** Shows the number and waits for the person at the computer. Worked out
  *  here, from the key made here. */
 const accepted = async (request, publicKey, code) => {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`lunaris-mini pair v1\n${publicKey}\n${code}`));
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`pholink pair v1\n${publicKey}\n${code}`));
   $('number').textContent = String(new DataView(digest).getUint32(0) % 1000000).padStart(6, '0');
   show('check');
   for (;;) {
@@ -75,7 +75,7 @@ const accepted = async (request, publicKey, code) => {
 const signIn = async (me, proof) => {
   const got = await call('/api/nonce');
   if (!got) return false;
-  const text = `lunaris-mini login v1\n${location.origin}\n${me.cert}\n${me.id}\n${got.nonce}`;
+  const text = `pholink login v1\n${location.origin}\n${me.cert}\n${me.id}\n${got.nonce}`;
   const signature = hex(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, me.key, new TextEncoder().encode(text)));
   return !!await call('/api/login', { device: me.id, nonce: got.nonce, signature, ...proof });
 };

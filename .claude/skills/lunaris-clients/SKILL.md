@@ -1,6 +1,6 @@
 ---
 name: lunaris-clients
-description: Use when working on the browser page of Lunaris Mini - viewer.js, input.js, app.js, data channels, mouse, touch, keyboard, pointer shape, clipboard, reconnecting, quality.
+description: Use when working on the browser page of PhoLink - viewer.js, input.js, app.js, data channels, mouse, touch, keyboard, pointer shape, clipboard, reconnecting, quality.
 ---
 
 # The page

@@ -199,7 +199,7 @@ fn verify_password(hash: &str, password: &str) -> bool {
 
 /// What a device signs to sign in.
 pub fn login_message(origin: &str, cert: &str, device: &str, nonce: &str) -> String {
-    format!("lunaris-mini login v1\n{origin}\n{cert}\n{device}\n{nonce}")
+    format!("pholink login v1\n{origin}\n{cert}\n{device}\n{nonce}")
 }
 
 /// The browser works the same out from the key it made (page/app.js). It
@@ -207,7 +207,7 @@ pub fn login_message(origin: &str, cert: &str, device: &str, nonce: &str) -> Str
 /// changes the page on its way: that is what the certificate is compared
 /// for before a code is given out (cli.rs `pair`).
 fn check_number(public_key: &str, code: &str) -> String {
-    let d = sha256(format!("lunaris-mini pair v1\n{public_key}\n{code}").as_bytes());
+    let d = sha256(format!("pholink pair v1\n{public_key}\n{code}").as_bytes());
     format!("{:06}", u32::from_be_bytes([d[0], d[1], d[2], d[3]]) % 1_000_000)
 }
 
@@ -985,7 +985,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn what_is_kept_survives_a_start_and_a_broken_file_does_not_reset_it() {
-        let dir = std::env::temp_dir().join(format!("lunaris-mini-access-{}", hex(&random::<8>())));
+        let dir = std::env::temp_dir().join(format!("pholink-access-{}", hex(&random::<8>())));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("access.json");
         let cert = "ab".repeat(32);

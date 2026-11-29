@@ -20,7 +20,7 @@ pub struct TlsServer {
 }
 
 pub fn make_tls_server() -> anyhow::Result<TlsServer> {
-    let made = rcgen::generate_simple_self_signed(vec!["lunaris-mini".to_string()])?;
+    let made = rcgen::generate_simple_self_signed(vec!["pholink".to_string()])?;
     let cert: CertificateDer<'static> = made.cert.der().clone();
     let cert_hash = sha256(&cert);
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(made.signing_key.serialize_der()));
@@ -63,7 +63,7 @@ pub fn load_or_make_tls_server(dir: &std::path::Path) -> anyhow::Result<TlsServe
         }
         _ => {}
     }
-    let made = rcgen::generate_simple_self_signed(vec!["lunaris-mini".to_string()])?;
+    let made = rcgen::generate_simple_self_signed(vec!["pholink".to_string()])?;
     let (cert, key) = (made.cert.der().to_vec(), made.signing_key.serialize_der());
     // The key first: a certificate is never kept without its key.
     let saved = crate::pairing::write_private(&key_path, &key).and_then(|()| crate::pairing::write_private(&cert_path, &cert));

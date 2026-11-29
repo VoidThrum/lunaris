@@ -1,15 +1,15 @@
-//! `lunaris-mini`: the Lunaris agent, a command-line program and daemon
+//! `pholink`: PhoLink, a command-line program and daemon
 //! without any window. It runs
 //!
 //! - on Linux as a systemd *user* service in a desktop session
-//!   (`lunaris-mini.service`, shares that session's screen), or as the
-//!   *system* service `lunaris-mini-system.service` on a headless machine
+//!   (`pholink.service`, shares that session's screen), or as the
+//!   *system* service `pholink-system.service` on a headless machine
 //!   (a VPS: connectors and direct access, no screen);
-//! - on Windows as the `LunarisMiniService` service (win_service.rs).
+//! - on Windows as the `PhoLinkService` service (win_service.rs).
 //!
 //! Everything else is managed from the Lunaris server's web page; the
-//! optional tray program `lunaris-mini-helper` lets the person at the
-//! computer accept connections. `lunaris-mini --help` lists the commands.
+//! optional tray program `pholink-helper` lets the person at the
+//! computer accept connections. `pholink --help` lists the commands.
 
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 #[no_mangle]

@@ -1,6 +1,6 @@
 ---
 name: lunaris-upstream-sync
-description: Use when fetching or cherry-picking from the original Lunaris (collyn/lunaris, remote upstream) in Lunaris Mini.
+description: Use when fetching or cherry-picking from the original Lunaris (collyn/lunaris, remote upstream) in PhoLink.
 ---
 
 # Taking changes from upstream

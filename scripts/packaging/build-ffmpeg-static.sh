@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds a trimmed, static FFmpeg 8.1 (GPL: includes x264) into <prefix>, with
-# exactly what the Lunaris agent and client use:
+# exactly what PhoLink and client use:
 #   encoders  VAAPI / NVENC / QSV (h264, hevc, av1), x264, SVT-AV1
 #   decoders  h264, hevc, av1 (+ dav1d) with VAAPI and NVDEC acceleration
 #   swscale and the few filters/bitstream filters the pipelines touch.

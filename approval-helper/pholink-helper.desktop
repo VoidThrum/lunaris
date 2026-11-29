@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Lunaris Mini
+Name=PhoLink
 Comment=Shows who controls this computer and asks before another device takes over
-Exec=/usr/lib/lunaris-mini/start-session
-Icon=lunaris-mini
+Exec=/usr/lib/pholink/start-session
+Icon=pholink
 Terminal=false
 NoDisplay=true
 X-GNOME-Autostart-enabled=true

@@ -1,15 +1,15 @@
 ---
 name: lunaris-architecture
-description: Use when finding where something lives in Lunaris Mini, understanding how agent, page, window and local channels fit together, or judging what a change reaches.
+description: Use when finding where something lives in PhoLink, understanding how agent, page, window and local channels fit together, or judging what a change reaches.
 ---
 
-# Lunaris Mini architecture
+# PhoLink architecture
 
 ```
 browser --HTTPS/WSS 6868--> agent/src/web/listener.rs --inbound--> run_session_logic
         <==WebRTC, UDP 6869-6888==> bridge.rs (one session) <- media_hub.rs (capture, encoder)
 window (approval-helper) --approval-channel--> approval.rs --> web/control.rs
-lunaris-mini pair ... --control.sock / admin pipe--> web/control.rs
+pholink pair ... --control.sock / admin pipe--> web/control.rs
 ```
 
 | Part | Start from | Holds |

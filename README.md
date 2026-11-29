@@ -1,4 +1,4 @@
-# Lunaris Mini
+# PhoLink
 
 **Control a computer from a web browser, on the same LAN or VPN.** Install it only on the computer you want to control. No server, no accounts.
 
@@ -14,7 +14,7 @@ The original Lunaris is a complete system: a central server, many computers and 
 - **Security first.** Knowing the address, or the password, is not enough to get in.
 - **Little to configure, and smooth.** The original's streaming path is kept.
 
-| | Lunaris | Lunaris Mini |
+| | Lunaris | PhoLink |
 |---|---|---|
 | To install | server + agent, client optional | one package on the controlled computer |
 | Viewer | web, native client | browser |
@@ -31,7 +31,7 @@ flowchart LR
     subgraph B["Computer B: controls"]
         BR["Browser<br/>(nothing installed)"]
     end
-    subgraph A["Computer A: controlled, runs Lunaris Mini"]
+    subgraph A["Computer A: controlled, runs PhoLink"]
         WEB["Web page and sign-in<br/>HTTPS 6868"]
         CORE["Screen capture, GPU encoding,<br/>mouse and keyboard"]
         WIN["Window at the computer:<br/>add, approve, disconnect"]
@@ -49,7 +49,7 @@ Video and input go directly between the two computers, through no server.
 ```mermaid
 sequenceDiagram
     actor P as Person at computer A
-    participant A as Lunaris Mini (A)
+    participant A as PhoLink (A)
     participant B as Browser (B)
     P->>A: Add a device
     alt Both on the same Tailscale account (A runs Linux)
@@ -89,19 +89,19 @@ One device controls at a time; a second one has to be allowed by the person at c
 
 ## Usage
 
-1. **Install on the computer to control**, from the [releases](https://github.com/VoidThrum/lunaris-mini/releases). Linux (Ubuntu 24.04+, Mint 22+, Debian 13+): `sudo apt install ./lunaris-mini_<version>_amd64.deb`. Windows: the `.exe` installer (**not tried on a real computer yet**).
-2. **Open Lunaris Mini** from the menu, choose **Add a device** and follow the steps. On Windows, in a terminal as administrator: `lunaris-mini --system pair --link`.
+1. **Install on the computer to control**, from the [releases](https://github.com/VoidThrum/pholink/releases). Linux (Ubuntu 24.04+, Mint 22+, Debian 13+): `sudo apt install ./pholink_<version>_amd64.deb`. Windows: the `.exe` installer (**not tried on a real computer yet**).
+2. **Open PhoLink** from the menu, choose **Add a device** and follow the steps. On Windows, in a terminal as administrator: `pholink --system pair --link`.
 3. **From then on:** open the page on the other computer, type the password, control.
 
-Firewall: TCP 6868 and UDP 6869-6888 (Linux with ufw: `sudo ufw allow lunaris-mini`).
+Firewall: TCP 6868 and UDP 6869-6888 (Linux with ufw: `sudo ufw allow pholink`).
 
 | Command | What it does |
 |---|---|
-| `lunaris-mini pair [--link]` | add a device by a code, or by a link |
-| `lunaris-mini devices`, `revoke <id>` | list, remove devices |
-| `lunaris-mini password [--random]` | change the password, sign every device out |
-| `lunaris-mini status` | addresses and state |
-| `lunaris-mini set clipboard on` | share the clipboard (off by default) |
+| `pholink pair [--link]` | add a device by a code, or by a link |
+| `pholink devices`, `revoke <id>` | list, remove devices |
+| `pholink password [--random]` | change the password, sign every device out |
+| `pholink status` | addresses and state |
+| `pholink set clipboard on` | share the clipboard (off by default) |
 
 The web page is in Vietnamese only for now; the window follows the system's language (English or Vietnamese).
 
@@ -114,7 +114,7 @@ The web page is in Vietnamese only for now; the window follows the system's lang
 - Windows: the web port is served by the service that runs as SYSTEM (not separated yet).
 - There is no signing key yet, so there are no automatic updates.
 
-Design and limits (in Vietnamese): [`docs/superpowers/specs`](docs/superpowers/specs/2026-11-29-lunaris-mini-design.md).
+Design and limits (in Vietnamese): [`docs/superpowers/specs`](docs/superpowers/specs/2026-11-29-pholink-design.md).
 
 ## Building
 
@@ -131,6 +131,6 @@ Linux: `scripts/packaging/linux/build-packages.sh <output dir>` in an `ubuntu:24
 | Mini version by | [VoidThrum](https://github.com/VoidThrum), with the help of an AI assistant |
 | License | GPL-3.0-or-later, the same as the original: [LICENSE](LICENSE) |
 
-The original author's commit history is kept in this repository. Please **do not report problems of Lunaris Mini to the original author**.
+The original author's commit history is kept in this repository. Please **do not report problems of PhoLink to the original author**.
 
 Thanks to Nguyen Tien Huy, and to the projects Lunaris builds on: [RustDesk](https://rustdesk.com/), [Sunshine](https://github.com/LizardByte/Sunshine), [Moonlight](https://moonlight-stream.org/). Bundled components and ported code: [THIRD-PARTY-NOTICES](scripts/packaging/THIRD-PARTY-NOTICES.md).

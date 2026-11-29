@@ -3,11 +3,11 @@ name = "agent"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Lunaris Mini: control this computer from a browser on the same LAN or VPN"
+description = "PhoLink: control this computer from a browser on the same LAN or VPN"
 
 # The shipped program (Linux packages, Windows service and installer).
 [[bin]]
-name = "lunaris-mini"
+name = "pholink"
 path = "src/main.rs"
 
 [features]

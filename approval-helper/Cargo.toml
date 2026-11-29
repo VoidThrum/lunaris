@@ -3,10 +3,10 @@ name = "approval-helper"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Optional tray program that asks the person at a computer to accept connections for the Lunaris agent running as a daemon"
+description = "Optional tray program that asks the person at a computer to accept connections for PhoLink running as a daemon"
 
 [[bin]]
-name = "lunaris-mini-helper"
+name = "pholink-helper"
 path = "src/main.rs"
 
 [dependencies]

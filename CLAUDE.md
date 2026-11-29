@@ -16,7 +16,7 @@ Path cost is round-trips, not milliseconds: the PreToolUse hook above already re
 Full tool + CLI tables, citation/decay rules, and save discipline → `.claude/plugin_claude_mem_lite.md`
 <!-- claude-mem-lite:end -->
 
-# Lunaris Mini
+# PhoLink
 
 Independent, smaller fork of `collyn/lunaris` (GPL-3.0-or-later). Work on `main`; nothing goes upstream, and upstream is never merged (single fixes are picked). Keep credits. One install, viewed from a browser on LAN/VPN at `https://<ip>:6868`; the design is in `docs/superpowers/specs`.
 

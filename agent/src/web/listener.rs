@@ -908,7 +908,7 @@ mod tests {
 
         async fn tls(&self) -> Tls {
             let config = crate::tls::test_client::client_tls_config().unwrap();
-            let name = rustls::pki_types::ServerName::try_from("lunaris-mini").unwrap();
+            let name = rustls::pki_types::ServerName::try_from("pholink").unwrap();
             tokio_rustls::TlsConnector::from(config).connect(name, TcpStream::connect(self.addr).await.unwrap()).await.unwrap()
         }
 
@@ -1271,7 +1271,7 @@ mod tests {
             let socket = tokio::net::TcpSocket::new_v4().unwrap();
             socket.bind("127.0.0.9:0".parse().unwrap()).unwrap();
             let config = crate::tls::test_client::client_tls_config().unwrap();
-            let name = rustls::pki_types::ServerName::try_from("lunaris-mini").unwrap();
+            let name = rustls::pki_types::ServerName::try_from("pholink").unwrap();
             let mut tls = tokio_rustls::TlsConnector::from(config).connect(name, socket.connect(s.addr).await.unwrap()).await.unwrap();
             let body = json!({ "secret": secret, "name": "x", "public_key": key }).to_string();
             let request = format!("POST /api/pair-link HTTP/1.1\r\nHost: {0}\r\nOrigin: https://{0}\r\nContent-Type: application/json\r\nContent-Length: {1}\r\nConnection: close\r\n\r\n{body}", s.addr, body.len());

@@ -3,8 +3,8 @@ import QtQuick.Controls
 import QtQuick.Layouts
 import com.lunaris.approval 1.0
 
-// lunaris-mini-helper (src/main.rs): what the person at this computer sees of
-// Lunaris Mini. Where it is reached, which devices may connect, who is in
+// pholink-helper (src/main.rs): what the person at this computer sees of
+// PhoLink. Where it is reached, which devices may connect, who is in
 // control now (and Disconnect). It also asks before a second device takes
 // over (ApprovalDialog.qml). The agent does everything; this only asks it.
 ApplicationWindow {
@@ -14,7 +14,7 @@ ApplicationWindow {
     minimumWidth: 380
     minimumHeight: 420
     visible: false
-    title: "Lunaris Mini"
+    title: "PhoLink"
     color: Theme.bg
     flags: Qt.Window
 
@@ -262,8 +262,8 @@ ApplicationWindow {
                 visible: window.problem !== ""
                 color: Theme.danger
                 text: window.admin
-                    ? window.t("On this computer an administrator does that: open PowerShell as administrator and run\n    lunaris-mini pair --system\n(also: devices, revoke, password)",
-                               "Trên máy này việc đó cần quyền quản trị: mở PowerShell bằng quyền Administrator rồi chạy\n    lunaris-mini pair --system\n(tương tự: devices, revoke, password)")
+                    ? window.t("On this computer an administrator does that: open PowerShell as administrator and run\n    pholink pair --system\n(also: devices, revoke, password)",
+                               "Trên máy này việc đó cần quyền quản trị: mở PowerShell bằng quyền Administrator rồi chạy\n    pholink pair --system\n(tương tự: devices, revoke, password)")
                     : window.problem
             }
         }

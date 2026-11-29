@@ -1,10 +1,10 @@
 //! The approval helper's channel: lets the person at a computer answer the
-//! "accept this connection?" questions of the Lunaris agent running there
+//! "accept this connection?" questions of PhoLink running there
 //! as a daemon (the Windows service as SYSTEM; on Linux `--cli`, e.g. a
 //! systemd user service, in the user's session), which shows nothing
 //! itself. Without Qt or anything else of a desktop: the agent uses the
 //! listening side ([`spawn_listener`], with its question state behind
-//! [`Answerer`]), the optional tray program `lunaris-mini-helper`
+//! [`Answerer`]), the optional tray program `pholink-helper`
 //! (approval-helper/) the connecting side ([`connect`], [`run_answerer`]).
 //!
 //! The lines are those of the agent's stdio protocol (agent approval.rs),
@@ -21,8 +21,8 @@
 //! first line, what the tray offers, and the tray may ask for a restart:
 //!
 //! ```text
-//! agent -> helper   @lunaris-mini-info {"web_url":"https://server:8090/"}
-//! helper -> agent   @lunaris-mini-restart
+//! agent -> helper   @pholink-info {"web_url":"https://server:8090/"}
+//! helper -> agent   @pholink-restart
 //! ```
 //!
 //! An older agent drops a helper that asks for a restart (not an answer),
@@ -154,8 +154,8 @@ pub struct AgentInfo {
 
 /// A request of the person here to the agent (JSON on one line, see agent
 /// web/control.rs), and its answer.
-const CONTROL_PREFIX: &str = "@lunaris-mini-control ";
-const REPLY_PREFIX: &str = "@lunaris-mini-control-reply ";
+const CONTROL_PREFIX: &str = "@pholink-control ";
+const REPLY_PREFIX: &str = "@pholink-control-reply ";
 
 /// The line of the agent's info (without the newline).
 pub fn info_line(info: &AgentInfo) -> String {
@@ -167,10 +167,10 @@ pub fn parse_info_line(line: &str) -> Option<AgentInfo> {
     serde_json::from_str(line.trim().strip_prefix(INFO_PREFIX)?).ok()
 }
 
-const INFO_PREFIX: &str = "@lunaris-mini-info ";
+const INFO_PREFIX: &str = "@pholink-info ";
 
 /// The helper's request that the agent start again.
-pub const RESTART_LINE: &str = "@lunaris-mini-restart";
+pub const RESTART_LINE: &str = "@pholink-restart";
 
 /// What the helper sends to the agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -211,7 +211,7 @@ pub trait Answerer: Send + Sync + 'static {
 pub const READY_LINE: &str = "@lunaris-approval-ready";
 
 /// The named pipe on Windows.
-pub const PIPE_NAME: &str = r"\\.\pipe\lunaris-mini-approval";
+pub const PIPE_NAME: &str = r"\\.\pipe\pholink-approval";
 
 /// The longest line read from the other end (questions carry what the
 /// other side says of itself; answers are short).
@@ -436,10 +436,10 @@ pub fn agent_may_listen() -> bool {
 }
 
 /// Windows: the pipe an administrator manages the agent through
-/// (`lunaris-mini pair`, `devices`, ... from an elevated prompt). Separate
+/// (`pholink pair`, `devices`, ... from an elevated prompt). Separate
 /// from the helper's: whoever sits at the screen may answer questions, but
 /// not give themselves a way into a service that runs as SYSTEM.
-pub const ADMIN_PIPE_NAME: &str = r"\\.\pipe\lunaris-mini-control";
+pub const ADMIN_PIPE_NAME: &str = r"\\.\pipe\pholink-control";
 
 /// Agent side of [`ADMIN_PIPE_NAME`]: each line is a request, `handle` gives
 /// its answer (one line).
@@ -524,7 +524,7 @@ mod unix {
     /// `$XDG_RUNTIME_DIR/lunaris/approval.sock`; None without that folder.
     pub fn socket_path() -> Option<PathBuf> {
         let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|d| d.is_absolute())?;
-        Some(dir.join("lunaris-mini").join("approval.sock"))
+        Some(dir.join("pholink").join("approval.sock"))
     }
 
     /// The socket's folder: made 0700, or an existing one taken when it is
@@ -721,7 +721,7 @@ mod pipe {
     }
 
     /// The agent's Windows service (agent/src/win_service.rs `SERVICE_NAME`).
-    const SERVICE_NAME: &str = "LunarisMiniService";
+    const SERVICE_NAME: &str = "PhoLinkService";
 
     /// Whether the agent's service is installed (any user may ask).
     pub fn service_installed() -> bool {
@@ -1153,10 +1153,10 @@ mod tests {
     fn info_lines_round_trip() {
         let info = AgentInfo { web_url: Some("https://a.b:1/".into()) };
         let line = info_line(&info);
-        assert_eq!(line, r#"@lunaris-mini-info {"web_url":"https://a.b:1/"}"#);
+        assert_eq!(line, r#"@pholink-info {"web_url":"https://a.b:1/"}"#);
         assert_eq!(parse_info_line(&line), Some(info));
-        assert_eq!(info_line(&AgentInfo::default()), "@lunaris-mini-info {}");
-        assert_eq!(parse_info_line("@lunaris-mini-info {}"), Some(AgentInfo::default()));
+        assert_eq!(info_line(&AgentInfo::default()), "@pholink-info {}");
+        assert_eq!(parse_info_line("@pholink-info {}"), Some(AgentInfo::default()));
         assert_eq!(parse_info_line("@lunaris-approval-ready"), None);
         // Not a question, so the stdio protocol never mistakes it for one.
         assert_eq!(parse_event_line(&line), None);
@@ -1312,13 +1312,13 @@ mod tests {
     fn folders() {
         use std::path::Path;
         assert!(same_folder(
-            Path::new(r"C:\Program Files\Lunaris Mini\lunaris-mini.exe"),
+            Path::new(r"C:\Program Files\PhoLink\pholink.exe"),
             Path::new(r"\\?\c:\program files\lunaris mini\Lunaris-Mini-Helper.exe")
         ));
         assert!(same_folder(Path::new("/opt/lunaris/agent"), Path::new("/opt/lunaris/other")));
         assert!(!same_folder(
-            Path::new(r"C:\Users\x\Downloads\lunaris-mini-helper.exe"),
-            Path::new(r"C:\Program Files\Lunaris Mini\lunaris-mini.exe")
+            Path::new(r"C:\Users\x\Downloads\pholink-helper.exe"),
+            Path::new(r"C:\Program Files\PhoLink\pholink.exe")
         ));
         assert!(!same_folder(Path::new("agent"), Path::new("agent")));
     }
@@ -1359,7 +1359,7 @@ mod tests {
         #[tokio::test]
         async fn socket_is_private_and_replaces_a_stale_one() {
             let base = tmp("perm");
-            let path = base.join("lunaris-mini").join("approval.sock");
+            let path = base.join("pholink").join("approval.sock");
             let listener = unix::bind(&path).await.unwrap();
             let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode(path.parent().unwrap()), 0o700);
@@ -1379,7 +1379,7 @@ mod tests {
         #[tokio::test]
         async fn peer_checks() {
             let base = tmp("peer");
-            let path = base.join("lunaris-mini").join("approval.sock");
+            let path = base.join("pholink").join("approval.sock");
             let questions = Arc::new(Questions::default());
             let mut buf = [0u8; 1];
 

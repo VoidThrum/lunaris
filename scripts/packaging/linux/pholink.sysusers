@@ -1,0 +1,7 @@
+# The account of pholink-system.service (systemd-sysusers, sysusers.d(5)):
+# the service without a desktop. In video/render for hardware encoding, input for
+# remote keyboard/mouse (/dev/uinput).
+u pholink - "PhoLink (system service)" /var/lib/pholink /usr/sbin/nologin
+m pholink video
+m pholink render
+m pholink input

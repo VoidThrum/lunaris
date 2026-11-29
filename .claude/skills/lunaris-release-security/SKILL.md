@@ -1,6 +1,6 @@
 ---
 name: lunaris-release-security
-description: Use when touching who gets into Lunaris Mini - agent/src/web, approval, approval-channel, tls, control commands - or the updater, signing keys, packages, firewall rules, the build workflow, or before publishing a release.
+description: Use when touching who gets into PhoLink - agent/src/web, approval, approval-channel, tls, control commands - or the updater, signing keys, packages, firewall rules, the build workflow, or before publishing a release.
 ---
 
 # Security rules

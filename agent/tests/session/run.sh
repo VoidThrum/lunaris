@@ -3,9 +3,9 @@
 # its own on another, and a window that writes down what reaches it. The real
 # screen, mouse, config and /dev/uinput are out of reach (bwrap).
 #
-# Usage: agent/tests/session/run.sh <release lunaris-mini>
+# Usage: agent/tests/session/run.sh <release pholink>
 # Needs: Xvfb, bwrap, python3-tk, node, dev-chrome
-D="$(cd "$(dirname "$0")" && pwd)"; H="$HOME/.cache/lunaris-mini-session"
+D="$(cd "$(dirname "$0")" && pwd)"; H="$HOME/.cache/pholink-session"
 rm -rf "$H"; mkdir -p "$H/run" "$H/cfg"; chmod 700 "$H/run"; cp "$1" "$H/lm"
 Xvfb :99 -screen 0 1280x720x24 -nolisten tcp >/dev/null 2>&1 & X1=$!
 Xvfb :98 -screen 0 1400x900x24 -nolisten tcp >/dev/null 2>&1 & X2=$!

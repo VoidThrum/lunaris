@@ -3,7 +3,7 @@ name = "approval-channel"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The local channel between the Lunaris agent (daemon) and the optional approval helper tray: no GUI, no media"
+description = "The local channel between PhoLink (daemon) and the optional approval helper tray: no GUI, no media"
 
 [dependencies]
 tokio = { version = "1.0", features = ["io-util", "macros", "net", "rt", "sync", "time"] }

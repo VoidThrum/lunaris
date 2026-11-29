@@ -1,28 +1,28 @@
-# Lunaris capture service: lets the Lunaris agent in the active desktop
+# PhoLink capture service: lets PhoLink in the active desktop
 # session capture the screen without the Wayland portal prompt.
 #
 # Runs as root because reading the framebuffers the display scans out
 # (DRM GETFB2 handles) needs CAP_SYS_ADMIN. It only reads the screen: it
 # never encodes, never opens a network socket and never injects input. It
-# serves frames on /run/lunaris-mini/capture.sock to the agent binary of the user
+# serves frames on /run/pholink/capture.sock to the agent binary of the user
 # of the active graphical session on seat0 only.
 # See docs/linux-capture-service.md in the Lunaris sources.
 [Unit]
-Description=Lunaris Mini capture service (unattended screen capture)
-Documentation=https://github.com/VoidThrum/lunaris-mini/blob/main/docs/linux-capture-service.md
+Description=PhoLink capture service (unattended screen capture)
+Documentation=https://github.com/VoidThrum/pholink/blob/main/docs/linux-capture-service.md
 After=systemd-logind.service
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/lunaris-mini --capture-service
+ExecStart=/usr/bin/pholink --capture-service
 # always: a stray kill (`pkill lunaris`) brings it back; `systemctl stop`
 # still stops it. Without it the agent falls back to the portal, which
 # waits for someone at this screen (the viewer sees black).
 Restart=always
 RestartSec=2
 
-# /run/lunaris-mini (root, 0755) holds the socket.
-RuntimeDirectory=lunaris-mini
+# /run/pholink (root, 0755) holds the socket.
+RuntimeDirectory=pholink
 RuntimeDirectoryMode=0755
 
 # CAP_SYS_ADMIN: export scan-out framebuffers (DRM GETFB2 handles).

@@ -3,7 +3,7 @@ name: lunaris-change-workflow
 description: Use when editing, adding, removing, renaming or refactoring any code in this repository, or when an edit or commit is refused with the message "Blocked - ask CodeGraph about this code".
 ---
 
-# Changing code in Lunaris Mini
+# Changing code in PhoLink
 
 Every code change starts from CodeGraph: it shows callers, callees and routes that grep misses. A hook (`.claude/hooks/codegraph_gate.py`) refuses edits and commits of files it has not shown in this session.
 

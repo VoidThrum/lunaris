@@ -192,7 +192,7 @@ pub async fn serve(_path: std::path::PathBuf, web: Arc<Web>) {
 pub fn ask(path: &std::path::Path, request: &Request) -> Result<Value, String> {
     use std::io::{BufRead, BufReader, Write};
     let mut stream = std::os::unix::net::UnixStream::connect(path)
-        .map_err(|e| format!("Lunaris Mini is not running here, or not for this account ({}: {e})", path.display()))?;
+        .map_err(|e| format!("PhoLink is not running here, or not for this account ({}: {e})", path.display()))?;
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(30)));
     let text = serde_json::to_string(request).map_err(|e| e.to_string())?;
     stream.write_all(format!("{text}\n").as_bytes()).map_err(|e| e.to_string())?;
@@ -217,7 +217,7 @@ pub fn ask(_path: &std::path::Path, request: &Request) -> Result<Value, String> 
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
         runtime
             .block_on(approval_channel::ask_admin(&text))
-            .map_err(|e| format!("Lunaris Mini is not running, or this prompt is not an administrator's ({e})"))
+            .map_err(|e| format!("PhoLink is not running, or this prompt is not an administrator's ({e})"))
     })
     .join()
     .map_err(|_| "failed".to_string())??;

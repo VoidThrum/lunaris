@@ -19,7 +19,7 @@ void lunaris_helper_disconnect();
 namespace {
 // QApplication keeps references to argc/argv for its whole lifetime.
 int g_argc = 1;
-char g_arg0[] = "lunaris-mini-helper";
+char g_arg0[] = "pholink-helper";
 char *g_argv[] = {g_arg0, nullptr};
 QApplication *g_app = nullptr;
 QSystemTrayIcon *g_tray = nullptr;
@@ -45,7 +45,7 @@ void create_tray() {
     // A QMenu and QSystemTrayIcon of Qt Widgets: the Qt.labs.platform menu
     // showed nothing on right-click (Windows, and Linux trays).
     auto *menu = new QMenu();
-    QAction *open = menu->addAction(text("Open Lunaris Mini", "Mở Lunaris Mini"));
+    QAction *open = menu->addAction(text("Open PhoLink", "Mở PhoLink"));
     QAction *cut = menu->addAction(text("Disconnect whoever is in control", "Ngắt người đang điều khiển"));
     QAction *restart = menu->addAction(text("Restart", "Khởi động lại"));
     menu->addSeparator();
@@ -57,7 +57,7 @@ void create_tray() {
     QObject::connect(quit, &QAction::triggered, [] { QApplication::quit(); });
 
     g_tray = new QSystemTrayIcon(QIcon(QStringLiteral(":/icons/icon.png")));
-    g_tray->setToolTip(QStringLiteral("Lunaris Mini"));
+    g_tray->setToolTip(QStringLiteral("PhoLink"));
     g_tray->setContextMenu(menu);
     QObject::connect(g_tray, &QSystemTrayIcon::activated, [](QSystemTrayIcon::ActivationReason reason) {
         if (reason == QSystemTrayIcon::Trigger)

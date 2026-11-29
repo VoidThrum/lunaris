@@ -1,0 +1,19 @@
+# PhoLink in a desktop session (systemd *user* service): shows this
+# user's screen to paired browsers on the LAN or VPN. Started at login by
+# /usr/lib/pholink/start-session (autostart entry), which hands it the
+# session's display.
+#
+# Config: ~/.config/pholink (`pholink status`, `pholink set`).
+# Log: journalctl --user -u pholink
+# A computer without a desktop uses pholink-system.service instead.
+[Unit]
+Description=PhoLink
+Documentation=https://github.com/VoidThrum/pholink
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/pholink --cli
+# always: a stray kill brings it back; `systemctl stop` still stops it.
+Restart=always
+RestartSec=5

@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! `lunaris-mini-helper`: the optional tray program of the person at a
-//! computer whose Lunaris agent runs as a daemon (the Windows service; on
+//! `pholink-helper`: the optional tray program of the person at a
+//! computer whose PhoLink runs as a daemon (the Windows service; on
 //! Linux `--cli`, e.g. a systemd user service), which cannot show anything
 //! itself. It runs no agent: it connects to the agent's local channel (the
 //! approval-channel crate), tries again every few seconds while there is
@@ -11,8 +11,8 @@
 //!
 //! Needs Qt 6 (Gui, Qml, Quick, QuickControls2, Widgets, Qt.labs.platform);
 //! the agent needs none of it. Started at login: on Windows by the agent's
-//! installer for every user (HKLM Run value `LunarisMiniHelper`); on
-//! Linux by `lunaris-mini-helper.desktop` in /etc/xdg/autostart. It
+//! installer for every user (HKLM Run value `PhoLinkHelper`); on
+//! Linux by `pholink-helper.desktop` in /etc/xdg/autostart. It
 //! exits at once where there is nothing to answer for (no agent service on
 //! Windows, no desktop session on Linux) and starts Qt only once an agent
 //! lets it answer. On Windows it must be in the agent's folder: the agent
@@ -34,7 +34,7 @@ fn main() -> std::process::ExitCode {
         tray::leave_note();
     }
     if !approval_channel::agent_may_listen() {
-        tracing::info!("No Lunaris agent to answer for on this computer; exiting");
+        tracing::info!("No PhoLink to answer for on this computer; exiting");
         return std::process::ExitCode::SUCCESS;
     }
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();

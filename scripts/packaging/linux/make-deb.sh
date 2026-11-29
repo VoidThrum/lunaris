@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds lunaris-mini_<ver>_<arch>.deb (Ubuntu 24.04+, Debian 13+): the agent,
+# Builds pholink_<ver>_<arch>.deb (Ubuntu 24.04+, Debian 13+): the agent,
 # its services and the window, in one package. Run on the build distro:
 # dpkg-shlibdeps computes the shared-library dependencies against it.
 #
@@ -39,17 +39,17 @@ DESKTOP="xdg-desktop-portal, pipewire, mesa-va-drivers, intel-media-va-driver | 
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
-ROOTFS="$WORK/lunaris-mini"
+ROOTFS="$WORK/pholink"
 bash "$HERE/stage.sh" "$TARGET" "$ROOTFS" "$FFMPEG"
-strip --strip-unneeded "$ROOTFS/usr/bin/lunaris-mini" "$ROOTFS/usr/bin/lunaris-mini-helper"
+strip --strip-unneeded "$ROOTFS/usr/bin/pholink" "$ROOTFS/usr/bin/pholink-helper"
 
 mkdir -p "$WORK/debian" "$ROOTFS/DEBIAN"
-printf 'Source: lunaris-mini\n' > "$WORK/debian/control"
+printf 'Source: pholink\n' > "$WORK/debian/control"
 shlibs() { (cd "$WORK" && dpkg-shlibdeps -O -e "$1" 2>/dev/null | sed -n 's/^shlibs:Depends=//p'); }
-DEPENDS="$(shlibs "$ROOTFS/usr/bin/lunaris-mini")"
-WINDOW="$(shlibs "$ROOTFS/usr/bin/lunaris-mini-helper")"
+DEPENDS="$(shlibs "$ROOTFS/usr/bin/pholink")"
+WINDOW="$(shlibs "$ROOTFS/usr/bin/pholink-helper")"
 if grep -qi 'qt6' <<<"$DEPENDS"; then
-    echo "error: lunaris-mini links Qt ($DEPENDS); it must not" >&2
+    echo "error: pholink links Qt ($DEPENDS); it must not" >&2
     exit 1
 fi
 # A dependency on Qt's private ABI pins the package to the exact Qt version of
@@ -61,13 +61,13 @@ fi
 WINDOW="$(qt_package_alternatives <<<"$WINDOW")"
 
 cat > "$ROOTFS/DEBIAN/control" <<EOF
-Package: lunaris-mini
+Package: pholink
 Version: $VERSION
 Architecture: $ARCH
-Maintainer: Lunaris Mini <noreply@lunaris.invalid>
+Maintainer: PhoLink <noreply@lunaris.invalid>
 Section: net
 Priority: optional
-Homepage: https://github.com/VoidThrum/lunaris-mini
+Homepage: https://github.com/VoidThrum/pholink
 Installed-Size: $(du -sk "$ROOTFS" | cut -f1)
 Depends: $DEPENDS
 Recommends: $WINDOW, $QML, $DESKTOP
@@ -81,13 +81,13 @@ cat > "$ROOTFS/DEBIAN/postinst" <<'EOF'
 set -e
 if [ "$1" = configure ]; then
     if command -v systemd-sysusers >/dev/null; then
-        systemd-sysusers lunaris-mini.conf >/dev/null 2>&1 || true
+        systemd-sysusers pholink.conf >/dev/null 2>&1 || true
     fi
-    if ! getent passwd lunaris-mini >/dev/null; then
-        adduser --system --group --home /var/lib/lunaris-mini --no-create-home \
-            --shell /usr/sbin/nologin lunaris-mini >/dev/null 2>&1 || true
+    if ! getent passwd pholink >/dev/null; then
+        adduser --system --group --home /var/lib/pholink --no-create-home \
+            --shell /usr/sbin/nologin pholink >/dev/null 2>&1 || true
         for g in video render input; do
-            if getent group "$g" >/dev/null; then adduser lunaris-mini "$g" >/dev/null 2>&1 || true; fi
+            if getent group "$g" >/dev/null; then adduser pholink "$g" >/dev/null 2>&1 || true; fi
         done
     fi
     modprobe uinput 2>/dev/null || true
@@ -98,16 +98,16 @@ if [ "$1" = configure ]; then
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload >/dev/null 2>&1 || true
         if [ -z "$2" ]; then
-            systemctl enable --now lunaris-mini-capture.service >/dev/null 2>&1 || true
+            systemctl enable --now pholink-capture.service >/dev/null 2>&1 || true
         else
             # Upgrade: keep the admin's choices, run the new binary. (Agents
             # run by users restart themselves once their file is replaced.)
             # The capture service runs while enabled, also when something
             # stopped it (try-restart alone would leave it off).
-            if systemctl -q is-enabled lunaris-mini-capture.service 2>/dev/null; then
-                systemctl restart lunaris-mini-capture.service >/dev/null 2>&1 || true
+            if systemctl -q is-enabled pholink-capture.service 2>/dev/null; then
+                systemctl restart pholink-capture.service >/dev/null 2>&1 || true
             fi
-            systemctl try-restart lunaris-mini-system.service >/dev/null 2>&1 || true
+            systemctl try-restart pholink-system.service >/dev/null 2>&1 || true
         fi
     fi
 fi
@@ -116,7 +116,7 @@ cat > "$ROOTFS/DEBIAN/prerm" <<'EOF'
 #!/bin/sh
 set -e
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
-    systemctl disable --now lunaris-mini-capture.service lunaris-mini-system.service >/dev/null 2>&1 || true
+    systemctl disable --now pholink-capture.service pholink-system.service >/dev/null 2>&1 || true
 fi
 EOF
 cat > "$ROOTFS/DEBIAN/postrm" <<'EOF'
@@ -126,16 +126,16 @@ if [ -d /run/systemd/system ]; then
     systemctl daemon-reload >/dev/null 2>&1 || true
 fi
 # Purge: the system service's data (its certificate and paired devices) goes
-# too; the users' own configs (~/.config/lunaris-mini) stay.
+# too; the users' own configs (~/.config/pholink) stay.
 if [ "$1" = purge ]; then
-    rm -rf /var/lib/lunaris-mini
+    rm -rf /var/lib/pholink
 fi
 EOF
 chmod 755 "$ROOTFS/DEBIAN/postinst" "$ROOTFS/DEBIAN/prerm" "$ROOTFS/DEBIAN/postrm"
 # Files under /etc are the admin's to change (and to keep on upgrades).
 (cd "$ROOTFS" && find etc -type f -printf '/%p\n') > "$ROOTFS/DEBIAN/conffiles"
 
-DEB="$OUT/lunaris-mini_${VERSION}_${ARCH}.deb"
+DEB="$OUT/pholink_${VERSION}_${ARCH}.deb"
 dpkg-deb --build --root-owner-group "$ROOTFS" "$DEB" >/dev/null
 echo "Built $DEB"
 dpkg-deb --field "$DEB" Depends Recommends

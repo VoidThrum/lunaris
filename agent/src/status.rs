@@ -1,4 +1,4 @@
-//! What `lunaris-mini status` says about the agent that runs: the running
+//! What `pholink status` says about the agent that runs: the running
 //! agent keeps a small file next to its config (`agent_status.json`): its
 //! process id and the last error. No
 //! secrets are in it. The file is written when something changes and once a
@@ -157,7 +157,7 @@ mod tests {
 
     #[test]
     fn file_sits_next_to_the_config() {
-        assert_eq!(path_for("/var/lib/lunaris-mini/agent_config.json"), PathBuf::from("/var/lib/lunaris-mini/agent_status.json"));
+        assert_eq!(path_for("/var/lib/pholink/agent_config.json"), PathBuf::from("/var/lib/pholink/agent_status.json"));
         assert_eq!(path_for("agent_config.json"), PathBuf::from("agent_status.json"));
     }
 

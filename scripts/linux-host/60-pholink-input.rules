@@ -1,4 +1,4 @@
-# Lunaris host agent: virtual keyboard/mouse through /dev/uinput.
+# PhoLink: virtual keyboard/mouse through /dev/uinput.
 #
 # TAG+="uaccess" grants the user logged in on the local seat access via ACL,
 # so no group membership (and no re-login) is needed. GROUP="input" keeps

@@ -14,7 +14,7 @@ use base64::Engine as _;
 /// While it is the placeholder, this build installs no update (it still
 /// says when one exists). The release workflow refuses to publish when the
 /// key here does not match the signing key. See docs/release-signing.md.
-// Lunaris Mini has no release key yet: the original project's key must not vouch for it.
+// PhoLink has no release key yet: the original project's key must not vouch for it.
 pub const RELEASE_SIGNING_PUBLIC_KEY_B64: &str = PLACEHOLDER_PUBLIC_KEY;
 
 /// The value of [`RELEASE_SIGNING_PUBLIC_KEY_B64`] before a key is set.

@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Lunaris Mini
+Name=PhoLink
 Comment=Control this computer from a browser on the same network
 Comment[vi]=Điều khiển máy này từ trình duyệt cùng mạng
-Exec=/usr/lib/lunaris-mini/start-session --show
-Icon=lunaris-mini
+Exec=/usr/lib/pholink/start-session --show
+Icon=pholink
 Terminal=false
 Categories=Network;RemoteAccess;

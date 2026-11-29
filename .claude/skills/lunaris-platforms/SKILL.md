@@ -1,16 +1,16 @@
 ---
 name: lunaris-platforms
-description: Use when working on the Windows service, systemd units, login start, Wayland capture service, uinput, config files, the .deb, the NSIS installer or the build workflow of Lunaris Mini.
+description: Use when working on the Windows service, systemd units, login start, Wayland capture service, uinput, config files, the .deb, the NSIS installer or the build workflow of PhoLink.
 ---
 
 # Platforms, services, packaging
 
 | Where | Runs as | Config |
 |---|---|---|
-| Linux desktop | user service `lunaris-mini`, started at login by `/usr/lib/lunaris-mini/start-session` (hands it the display) | `~/.config/lunaris-mini` |
-| Linux without desktop | `lunaris-mini-system` (not enabled by itself), user lunaris-mini, hardened | `/var/lib/lunaris-mini` |
-| Linux capture | `lunaris-mini-capture`, root, no network, never encodes | none |
-| Windows | `LunarisMiniService`, a SYSTEM child in the console session | `%ProgramData%\LunarisMini` |
+| Linux desktop | user service `pholink`, started at login by `/usr/lib/pholink/start-session` (hands it the display) | `~/.config/pholink` |
+| Linux without desktop | `pholink-system` (not enabled by itself), user pholink, hardened | `/var/lib/pholink` |
+| Linux capture | `pholink-capture`, root, no network, never encodes | none |
+| Windows | `PhoLinkService`, a SYSTEM child in the console session | `%ProgramData%\PhoLink` |
 
 - One agent for each config file (`single.rs`).
 - Files: `agent_config.json`, `web_access.json` (devices, password hash), `direct_tls_*.der`, `control.sock`. Mode 0600 through `write_private`.

@@ -1,14 +1,14 @@
-; Lunaris Mini installer for Windows.
+; PhoLink installer for Windows.
 ; Built in CI from the repository root:
 ;   makensis /DVERSION=<x.y.z> scripts\packaging\agent-installer.nsi
-; expecting the command-line agent (lunaris-mini.exe, FFmpeg and MSVC runtime
-; DLLs) in .\lunaris-mini\ and the approval helper (windeployqt'ed) in
-; .\lunaris-mini-helper\.
+; expecting the command-line agent (pholink.exe, FFmpeg and MSVC runtime
+; DLLs) in .\pholink\ and the approval helper (windeployqt'ed) in
+; .\pholink-helper\.
 ;
-; The agent runs as the LunarisMiniService Windows service (as SYSTEM in the
+; The agent runs as the PhoLinkService Windows service (as SYSTEM in the
 ; console session, agent/src/win_service.rs), installed and started here. The
-; tray and window (lunaris-mini-helper.exe, Qt) start at logon. Devices are
-; added by an administrator: lunaris-mini.exe --system pair.
+; tray and window (pholink-helper.exe, Qt) start at logon. Devices are
+; added by an administrator: pholink.exe --system pair.
 
 !include "MUI2.nsh"
 
@@ -16,14 +16,14 @@
   !define VERSION "0.0.0"
 !endif
 
-!define APP     "Lunaris Mini"
-!define EXE     "lunaris-mini.exe"
+!define APP     "PhoLink"
+!define EXE     "pholink.exe"
 !define UNINST  "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP}"
 
 Name "${APP}"
 ; One LZMA stream over all files: about a third smaller than the default.
 SetCompressor /SOLID lzma
-OutFile "..\..\lunaris-mini-installer.exe"
+OutFile "..\..\pholink-installer.exe"
 InstallDir "$PROGRAMFILES64\${APP}"
 InstallDirRegKey HKLM "Software\${APP}" "InstallDir"
 RequestExecutionLevel admin
@@ -32,7 +32,7 @@ Unicode true
 !define MUI_ABORTWARNING
 !define MUI_ICON   "..\..\agent\icons\icon.ico"
 !define MUI_UNICON "..\..\agent\icons\icon.ico"
-!define MUI_FINISHPAGE_TEXT "Lunaris Mini runs as a Windows service and starts with the computer.$\r$\n$\r$\nTo add a device, open a terminal as administrator and run:$\r$\n$\"$INSTDIR\${EXE}$\" --system pair$\r$\n$\r$\nThen open https://<this computer's address>:6868 in a browser on the same LAN or VPN.$\r$\n$\r$\nSettings and log: %ProgramData%\LunarisMini."
+!define MUI_FINISHPAGE_TEXT "PhoLink runs as a Windows service and starts with the computer.$\r$\n$\r$\nTo add a device, open a terminal as administrator and run:$\r$\n$\"$INSTDIR\${EXE}$\" --system pair$\r$\n$\r$\nThen open https://<this computer's address>:6868 in a browser on the same LAN or VPN.$\r$\n$\r$\nSettings and log: %ProgramData%\PhoLink."
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "..\..\LICENSE"
@@ -46,7 +46,7 @@ Unicode true
 !insertmacro MUI_LANGUAGE "English"
 
 
-; The agent's Windows service (LunarisMiniService, `--install-service`, see
+; The agent's Windows service (PhoLinkService, `--install-service`, see
 ; agent/src/win_service.rs) runs the program from its install folder, which
 ; keeps the files in use. An install (also the app's silent update, `/S`)
 ; stops it before copying and starts it again afterwards when it was running.
@@ -164,7 +164,7 @@ Function un.BadRel
   Exch $R0
 FunctionEnd
 
-Section "Lunaris Mini (service)" SecAgent
+Section "PhoLink (service)" SecAgent
   SectionIn RO
   Call CheckInstDir
   StrCmp $InstDirOk 1 +3
@@ -173,29 +173,29 @@ Section "Lunaris Mini (service)" SecAgent
   ; Stop the agent service (if installed and running) so its files can be replaced.
   StrCpy $ServiceWasRunning 0
   StrCpy $ServiceExisted 0
-  nsExec::Exec 'sc query LunarisMiniService'
+  nsExec::Exec 'sc query PhoLinkService'
   Pop $0
   StrCmp $0 0 0 +2
     StrCpy $ServiceExisted 1
-  nsExec::Exec 'net stop LunarisMiniService'
+  nsExec::Exec 'net stop PhoLinkService'
   Pop $0
   StrCmp $0 0 0 svc_not_running
     StrCpy $ServiceWasRunning 1
   svc_not_running:
   ; Replace a running copy on upgrade.
   nsExec::Exec 'taskkill /IM "${EXE}" /F'
-  nsExec::Exec 'taskkill /IM "lunaris-mini-helper.exe" /F'
+  nsExec::Exec 'taskkill /IM "pholink-helper.exe" /F'
 
   ; A first install: settings found already may be another user's plant (any
   ; user can create a folder there, and keep it open). Set aside, not used.
   StrCmp $ServiceExisted 1 data_ok
     SetShellVarContext all
-    IfFileExists "$APPDATA\LunarisMini\*.*" 0 data_ok
+    IfFileExists "$APPDATA\PhoLink\*.*" 0 data_ok
     System::Call 'kernel32::GetTickCount()i.r0'
     ClearErrors
-    Rename "$APPDATA\LunarisMini" "$APPDATA\LunarisMini.old.$0"
+    Rename "$APPDATA\PhoLink" "$APPDATA\PhoLink.old.$0"
     IfErrors 0 data_ok
-      MessageBox MB_OK|MB_ICONSTOP "The folder $APPDATA\LunarisMini exists and is in use. Close what uses it, delete it, and install again." /SD IDOK
+      MessageBox MB_OK|MB_ICONSTOP "The folder $APPDATA\PhoLink exists and is in use. Close what uses it, delete it, and install again." /SD IDOK
       Abort
   data_ok:
 
@@ -208,17 +208,17 @@ Section "Lunaris Mini (service)" SecAgent
   Pop $0
   StrCmp $0 0 +2 0
     Abort "Could not restrict access to $INSTDIR"
-  File /r "..\..\lunaris-mini\*"
+  File /r "..\..\pholink\*"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKLM "Software\${APP}" "InstallDir" "$INSTDIR"
 
   CreateDirectory "$SMPROGRAMS\${APP}"
   CreateShortcut "$SMPROGRAMS\${APP}\Uninstall ${APP}.lnk" "$INSTDIR\uninstall.exe"
-  File /r "..\..\lunaris-mini-helper\*"
+  File /r "..\..\pholink-helper\*"
   ; Started at logon for every user, unelevated in each user's own session;
   ; users can turn it off in Task Manager's Startup apps.
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "LunarisMiniHelper" '"$INSTDIR\lunaris-mini-helper.exe"'
-  CreateShortcut "$SMPROGRAMS\${APP}\${APP}.lnk" "$INSTDIR\lunaris-mini-helper.exe" "--show"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "PhoLinkHelper" '"$INSTDIR\pholink-helper.exe"'
+  CreateShortcut "$SMPROGRAMS\${APP}\${APP}.lnk" "$INSTDIR\pholink-helper.exe" "--show"
 
   ; The page and the media, on networks the person trusts: not on "Public"
   ; ones (a cafe). No other port, and nothing of the program beyond these.
@@ -242,10 +242,10 @@ Section "-Service and records"
 
   WriteRegStr HKLM "${UNINST}" "DisplayName" "${APP}"
   WriteRegStr HKLM "${UNINST}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKLM "${UNINST}" "Publisher" "Lunaris Mini"
+  WriteRegStr HKLM "${UNINST}" "Publisher" "PhoLink"
   WriteRegStr HKLM "${UNINST}" "DisplayIcon" '"$INSTDIR\${EXE}"'
   WriteRegStr HKLM "${UNINST}" "UninstallString" '"$INSTDIR\uninstall.exe"'
-  WriteRegStr HKLM "${UNINST}" "URLInfoAbout" "https://github.com/VoidThrum/lunaris-mini"
+  WriteRegStr HKLM "${UNINST}" "URLInfoAbout" "https://github.com/VoidThrum/pholink"
   WriteRegDWORD HKLM "${UNINST}" "NoModify" 1
   WriteRegDWORD HKLM "${UNINST}" "NoRepair" 1
 
@@ -256,26 +256,26 @@ Section "-Service and records"
     nsExec::ExecToLog '"$INSTDIR\${EXE}" --install-service'
     Pop $0
     StrCmp $0 0 +2
-      MessageBox MB_OK|MB_ICONEXCLAMATION "The Lunaris Mini service could not be installed (exit code $0). Run $\"$INSTDIR\${EXE}$\" --install-service from an elevated prompt." /SD IDOK
+      MessageBox MB_OK|MB_ICONEXCLAMATION "The PhoLink service could not be installed (exit code $0). Run $\"$INSTDIR\${EXE}$\" --install-service from an elevated prompt." /SD IDOK
     Goto svc_done
   svc_upgrade:
   StrCmp $ServiceWasRunning 1 0 svc_done
-    nsExec::Exec 'net start LunarisMiniService'
+    nsExec::Exec 'net start PhoLinkService'
     Pop $0
   svc_done:
 
   ; The helper for the person installing, now (unelevated, through Explorer);
   ; everyone else gets it at their next logon.
   IfSilent +2
-    Exec '"$WINDIR\explorer.exe" "$INSTDIR\lunaris-mini-helper.exe"'
+    Exec '"$WINDIR\explorer.exe" "$INSTDIR\pholink-helper.exe"'
 SectionEnd
 
 Section "Uninstall"
   ; The service first (it runs the program from this folder).
   nsExec::ExecToLog '"$INSTDIR\${EXE}" --uninstall-service'
   nsExec::Exec 'taskkill /IM "${EXE}" /F'
-  nsExec::Exec 'taskkill /IM "lunaris-mini-helper.exe" /F'
-  DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "LunarisMiniHelper"
+  nsExec::Exec 'taskkill /IM "pholink-helper.exe" /F'
+  DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "PhoLinkHelper"
   nsExec::Exec 'netsh advfirewall firewall delete rule name="${APP}"'
 
   Delete "$SMPROGRAMS\${APP}\${APP}.lnk"
@@ -321,6 +321,6 @@ Section "Uninstall"
   un_nolog:
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
-  ; Settings in %ProgramData%\LunarisMini (the service's) and
-  ; %APPDATA%\lunaris-mini are kept.
+  ; Settings in %ProgramData%\PhoLink (the service's) and
+  ; %APPDATA%\pholink are kept.
 SectionEnd

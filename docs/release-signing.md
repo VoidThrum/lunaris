@@ -30,8 +30,8 @@ umask 077
 openssl genpkey -algorithm ed25519 -out lunaris-release-key.pem
 chmod 600 lunaris-release-key.pem
 
-# The private key goes to GitHub as a secret (repository VoidThrum/lunaris-mini).
-gh secret set LUNARIS_RELEASE_SIGNING_KEY --repo VoidThrum/lunaris-mini < lunaris-release-key.pem
+# The private key goes to GitHub as a secret (repository VoidThrum/pholink).
+gh secret set LUNARIS_RELEASE_SIGNING_KEY --repo VoidThrum/pholink < lunaris-release-key.pem
 
 # The raw 32-byte public key, base64: this is what the programs carry.
 openssl pkey -in lunaris-release-key.pem -pubout -outform DER | tail -c 32 | base64
@@ -57,7 +57,7 @@ link to the release page.
 ## Check a release by hand
 
 ```sh
-gh release download v0.6.4 --repo VoidThrum/lunaris-mini -p SHA256SUMS -p SHA256SUMS.sig -p 'lunaris-client_*_amd64.deb'
+gh release download v0.6.4 --repo VoidThrum/pholink -p SHA256SUMS -p SHA256SUMS.sig -p 'lunaris-client_*_amd64.deb'
 # Public key in PEM form, from the base64 one in verify.rs:
 { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; echo '<key>' | base64 -d; } \
   | openssl pkey -pubin -inform DER -out release-pub.pem
@@ -82,7 +82,7 @@ hand from the release page.
 | Development build, zip / tar.gz, Docker, macOS | anything else | Notice and a link to the release page only | — |
 | Standalone server | — | A log line when a newer release exists (`LUNARIS_NO_UPDATE_CHECK=1` turns it off) | — |
 
-The app and the agent check `https://api.github.com/repos/VoidThrum/lunaris-mini/releases/latest`
+The app and the agent check `https://api.github.com/repos/VoidThrum/pholink/releases/latest`
 (stable releases only) about 20 seconds after they start and then daily,
 with the User-Agent `lunaris-updater` and nothing else; "Check for updates
 automatically" in their settings turns that off. They never install an older

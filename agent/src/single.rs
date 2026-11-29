@@ -23,7 +23,7 @@ pub async fn hold(config_path: &str) {
     };
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         tracing::warn!(
-            "Another Lunaris agent runs with {}: waiting until it stops (two would push each other off the server)",
+            "Another PhoLink runs with {}: waiting until it stops (two would push each other off the server)",
             config_path
         );
         let file = match tokio::task::spawn_blocking(move || {

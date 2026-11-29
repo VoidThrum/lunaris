@@ -1,6 +1,6 @@
 ---
 name: lunaris-media
-description: Use when working on screen capture, encoders, codecs, bitrate, frame pacing, key frames, sound, cursor, input injection, black or frozen picture, stutter, latency, or the lunaris-media crate in Lunaris Mini.
+description: Use when working on screen capture, encoders, codecs, bitrate, frame pacing, key frames, sound, cursor, input injection, black or frozen picture, stutter, latency, or the lunaris-media crate in PhoLink.
 ---
 
 # Picture, sound and injected input
@@ -54,4 +54,4 @@ Wayland is decided by `XDG_SESSION_TYPE` alone, in capture and in input: wrong i
 | Stutter | log lines "RTP writer metrics", "Agent media ingress", "Slow RTP write" (debug level) |
 | Blurry | REMB in `setup_bridge_session`; the lowest viewer sets the bitrate |
 | Wrong colours | `encoder_csc_mode`, lunaris-media `colorspace.rs` |
-| No input on Wayland | /dev/uinput rights (`60-lunaris-input.rules`) |
+| No input on Wayland | /dev/uinput rights (`60-pholink-input.rules`) |

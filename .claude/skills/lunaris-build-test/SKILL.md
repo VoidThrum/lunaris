@@ -1,12 +1,12 @@
 ---
 name: lunaris-build-test
-description: Use when building, testing, packaging or running any part of Lunaris Mini, or when a build fails on alsa, pkg-config, FFmpeg, PipeWire, Qt, moc or NASM.
+description: Use when building, testing, packaging or running any part of PhoLink, or when a build fails on alsa, pkg-config, FFmpeg, PipeWire, Qt, moc or NASM.
 ---
 
 # Build and test
 
 ```bash
-export CARGO_TARGET_DIR=~/.cache/lunaris-mini-target PKG_CONFIG_PATH=~/.cache/lunaris-ffmpeg/lib/pkgconfig QMAKE=/usr/bin/qmake6
+export CARGO_TARGET_DIR=~/.cache/pholink-target PKG_CONFIG_PATH=~/.cache/lunaris-ffmpeg/lib/pkgconfig QMAKE=/usr/bin/qmake6
 ```
 
 | Part | Command |
@@ -15,7 +15,7 @@ export CARGO_TARGET_DIR=~/.cache/lunaris-mini-target PKG_CONFIG_PATH=~/.cache/lu
 | common, updater, approval-channel | `cargo test --locked -p common -p updater -p approval-channel` |
 | window | `cargo test --locked -p approval-helper` |
 | page | `node --check` each file, `node --test 'agent/tests/page/*.mjs'` |
-| a real session | `agent/tests/session/run.sh <release lunaris-mini>` |
+| a real session | `agent/tests/session/run.sh <release pholink>` |
 | Windows, as far as it goes here | `cargo check --locked -p approval-channel --target x86_64-pc-windows-msvc` |
 | package | `bash scripts/packaging/linux/make-deb.sh $CARGO_TARGET_DIR <out> ~/.cache/lunaris-ffmpeg` |
 | package in a clean system | `docker run --rm -v <out>:/dist:ro -v $PWD/scripts/packaging/linux/smoke-deb.sh:/s:ro ubuntu:24.04 bash /s /dist` |

@@ -108,14 +108,14 @@ pub fn config_path() -> &'static str {
 
 /// `agent_config.json` in the working directory when one exists there (dev
 /// checkouts, older setups) and may be trusted (`working_dir_config_usable`);
-/// otherwise the per-user config directory (`%APPDATA%\lunaris-mini`,
-/// `~/.config/lunaris-mini`, ...), since the install location (e.g.
+/// otherwise the per-user config directory (`%APPDATA%\pholink`,
+/// `~/.config/pholink`, ...), since the install location (e.g.
 /// Program Files) is not writable. The services always pass `--config`.
 fn default_config_path() -> String {
     const NAME: &str = "agent_config.json";
     let here = std::path::Path::new(NAME);
     if here.exists() {
-        let per_user = dirs::config_dir().map(|d| d.join("lunaris-mini"));
+        let per_user = dirs::config_dir().map(|d| d.join("pholink"));
         match working_dir_config_usable(here, per_user.as_deref()) {
             Ok(()) => return NAME.to_string(),
             // Before logging starts: on standard error. The file is left alone.
@@ -129,7 +129,7 @@ fn default_config_path() -> String {
     }
     match dirs::config_dir() {
         Some(dir) => {
-            let dir = dir.join("lunaris-mini");
+            let dir = dir.join("pholink");
             let _ = fs::create_dir_all(&dir);
             dir.join(NAME).to_string_lossy().into_owned()
         }
@@ -261,13 +261,13 @@ mod identity_tests {
     #[test]
     fn nothing_is_shared_with_the_original() {
         let path = super::default_config_path();
-        assert!(path.contains("lunaris-mini") && !path.contains(concat!("lunaris", "-agent")), "{path}");
+        assert!(path.contains("pholink") && !path.contains(concat!("lunaris", "-agent")), "{path}");
         assert_eq!(super::default_port(), 6868);
         #[cfg(target_os = "linux")]
-        assert_eq!(crate::SYSTEM_DATA_DIR, "/var/lib/lunaris-mini");
-        assert!(approval_channel::PIPE_NAME.contains("lunaris-mini"));
+        assert_eq!(crate::SYSTEM_DATA_DIR, "/var/lib/pholink");
+        assert!(approval_channel::PIPE_NAME.contains("pholink"));
         #[cfg(target_os = "linux")]
-        assert_eq!(crate::capture_service::SOCKET_PATH, "/run/lunaris-mini/capture.sock");
+        assert_eq!(crate::capture_service::SOCKET_PATH, "/run/pholink/capture.sock");
     }
 }
 

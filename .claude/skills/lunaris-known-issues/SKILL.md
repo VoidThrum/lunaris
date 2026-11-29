@@ -1,6 +1,6 @@
 ---
 name: lunaris-known-issues
-description: Use when debugging or planning fixes in Lunaris Mini, before reporting a bug as new, or when a change touches session start, bitrate, Windows encoders or anything not verified on real hardware.
+description: Use when debugging or planning fixes in PhoLink, before reporting a bug as new, or when a change touches session start, bitrate, Windows encoders or anything not verified on real hardware.
 ---
 
 # Known and suspected issues

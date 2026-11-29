@@ -36,7 +36,7 @@ jobs:
       - name: Upload package
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: lunaris-mini-deb
+          name: pholink-deb
           path: dist/*
 
   test-linux:
@@ -55,7 +55,7 @@ jobs:
       - name: Download package
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          name: lunaris-mini-deb
+          name: pholink-deb
           path: dist
 
       - name: Install and start
@@ -191,21 +191,21 @@ jobs:
         run: |
           # Two self-contained folders that the installer puts in one install
           # folder (the agent only lets a helper from its own folder answer):
-          #   lunaris-mini/            the command-line agent (the LunarisMiniService
+          #   pholink/            the command-line agent (the PhoLinkService
           #                             service runs it; no Qt), FFmpeg, the MSVC runtime
-          #   lunaris-mini-helper/  the optional tray (Qt + its QML modules)
-          New-Item -ItemType Directory -Force -Path lunaris-mini, lunaris-mini-helper
-          Copy-Item target/release/lunaris-mini.exe -Destination lunaris-mini/
-          Copy-Item "$env:VCToolsRedistDir/x64/Microsoft.VC143.CRT/*.dll" -Destination lunaris-mini/
-          Copy-Item "C:/ffmpeg/bin/*.dll" -Destination lunaris-mini/
-          Copy-Item LICENSE, scripts/packaging/THIRD-PARTY-NOTICES.md -Destination lunaris-mini/
+          #   pholink-helper/  the optional tray (Qt + its QML modules)
+          New-Item -ItemType Directory -Force -Path pholink, pholink-helper
+          Copy-Item target/release/pholink.exe -Destination pholink/
+          Copy-Item "$env:VCToolsRedistDir/x64/Microsoft.VC143.CRT/*.dll" -Destination pholink/
+          Copy-Item "C:/ffmpeg/bin/*.dll" -Destination pholink/
+          Copy-Item LICENSE, scripts/packaging/THIRD-PARTY-NOTICES.md -Destination pholink/
 
-          Copy-Item target/release/lunaris-mini-helper.exe -Destination lunaris-mini-helper/
-          & "${env:QT_ROOT_DIR}/bin/windeployqt.exe" --qmldir approval-helper/qml --no-translations --no-opengl-sw --no-compiler-runtime lunaris-mini-helper/lunaris-mini-helper.exe
+          Copy-Item target/release/pholink-helper.exe -Destination pholink-helper/
+          & "${env:QT_ROOT_DIR}/bin/windeployqt.exe" --qmldir approval-helper/qml --no-translations --no-opengl-sw --no-compiler-runtime pholink-helper/pholink-helper.exe
           if ($LASTEXITCODE -ne 0) { throw "windeployqt failed" }
           # Drop what the helper does not use (see the script; it adds the MSVC runtime).
-          ./scripts/packaging/windows/prune-qt.ps1 -Dir lunaris-mini-helper
-          Get-ChildItem lunaris-mini, lunaris-mini-helper | Select-Object -First 60 Name
+          ./scripts/packaging/windows/prune-qt.ps1 -Dir pholink-helper
+          Get-ChildItem pholink, pholink-helper | Select-Object -First 60 Name
 
           # Smoke tests with nothing but Windows on PATH and the build machine's
           # Qt hidden: a missing DLL makes the process die at load (0xC0000135).
@@ -213,17 +213,17 @@ jobs:
           # its status (no config yet); the helper exits at once here (no agent
           # service to answer for) after loading its DLLs.
           $clean = "C:\Windows\System32;C:\Windows"
-          $p = Start-Process lunaris-mini/lunaris-mini.exe -ArgumentList "--help" -PassThru -Wait -NoNewWindow -Environment @{ PATH = $clean }
-          if ($p.ExitCode -ne 0) { throw "lunaris-mini --help exited with $($p.ExitCode)" }
-          $p = Start-Process lunaris-mini/lunaris-mini.exe -ArgumentList "--config", "$env:RUNNER_TEMP\smoke_config.json", "status" -PassThru -Wait -NoNewWindow -Environment @{ PATH = $clean }
-          if ($p.ExitCode -ne 0) { throw "lunaris-mini status exited with $($p.ExitCode)" }
-          $p = Start-Process lunaris-mini-helper/lunaris-mini-helper.exe -PassThru -Wait -Environment @{ PATH = $clean }
-          if ($p.ExitCode -ne 0) { throw "lunaris-mini-helper exited with $($p.ExitCode)" }
+          $p = Start-Process pholink/pholink.exe -ArgumentList "--help" -PassThru -Wait -NoNewWindow -Environment @{ PATH = $clean }
+          if ($p.ExitCode -ne 0) { throw "pholink --help exited with $($p.ExitCode)" }
+          $p = Start-Process pholink/pholink.exe -ArgumentList "--config", "$env:RUNNER_TEMP\smoke_config.json", "status" -PassThru -Wait -NoNewWindow -Environment @{ PATH = $clean }
+          if ($p.ExitCode -ne 0) { throw "pholink status exited with $($p.ExitCode)" }
+          $p = Start-Process pholink-helper/pholink-helper.exe -PassThru -Wait -Environment @{ PATH = $clean }
+          if ($p.ExitCode -ne 0) { throw "pholink-helper exited with $($p.ExitCode)" }
 
           # The zip: both in one folder, as installed.
-          New-Item -ItemType Directory -Force -Path lunaris-mini-zip
-          Copy-Item -Recurse lunaris-mini/*, lunaris-mini-helper/* -Destination lunaris-mini-zip/ -Force
-          Compress-Archive -Path lunaris-mini-zip/* -DestinationPath lunaris-mini-windows.zip
+          New-Item -ItemType Directory -Force -Path pholink-zip
+          Copy-Item -Recurse pholink/*, pholink-helper/* -Destination pholink-zip/ -Force
+          Compress-Archive -Path pholink-zip/* -DestinationPath pholink-windows.zip
 
           $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"' | Select-Object -First 1).Matches[0].Groups[1].Value
           makensis /DVERSION=$version scripts/packaging/agent-installer.nsi
@@ -233,14 +233,14 @@ jobs:
       - name: Upload Agent Artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: lunaris-mini-windows
-          path: lunaris-mini-windows.zip
+          name: pholink-windows
+          path: pholink-windows.zip
 
       - name: Upload Agent Installer Artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: lunaris-mini-windows-installer
-          path: lunaris-mini-installer.exe
+          name: pholink-windows-installer
+          path: pholink-installer.exe
 
       # After packaging, so that one run shows both; a failure still fails it.
       - name: Test
@@ -272,19 +272,19 @@ jobs:
       - name: Download packages
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          pattern: lunaris-mini-*
+          pattern: pholink-*
           path: artifacts
 
       - name: Names and checksums
         run: |
           mkdir release
-          mv artifacts/lunaris-mini-deb/lunaris-mini_*.deb release/
-          mv artifacts/lunaris-mini-windows-installer/lunaris-mini-installer.exe "release/lunaris-mini_${GITHUB_REF_NAME#v}_windows_x64_setup.exe"
-          mv artifacts/lunaris-mini-windows/lunaris-mini-windows.zip "release/lunaris-mini_${GITHUB_REF_NAME#v}_windows_x64.zip"
+          mv artifacts/pholink-deb/pholink_*.deb release/
+          mv artifacts/pholink-windows-installer/pholink-installer.exe "release/pholink_${GITHUB_REF_NAME#v}_windows_x64_setup.exe"
+          mv artifacts/pholink-windows/pholink-windows.zip "release/pholink_${GITHUB_REF_NAME#v}_windows_x64.zip"
           cd release && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
 
       # Says, signed by GitHub, which commit and workflow made these files:
-      # gh attestation verify <file> --repo VoidThrum/lunaris-mini
+      # gh attestation verify <file> --repo VoidThrum/pholink
       - name: Attest where they were built
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         with:
@@ -295,4 +295,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           { cat "docs/releases/$GITHUB_REF_NAME.md"; echo; echo '## SHA-256'; echo; echo '```'; cat release/SHA256SUMS; echo '```'; echo; echo "Built by GitHub Actions from commit $GITHUB_SHA ([log]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID))."; } > notes.md
-          gh release create "$GITHUB_REF_NAME" release/* --verify-tag --prerelease --title "Lunaris Mini ${GITHUB_REF_NAME#v}" --notes-file notes.md
+          gh release create "$GITHUB_REF_NAME" release/* --verify-tag --prerelease --title "PhoLink ${GITHUB_REF_NAME#v}" --notes-file notes.md
