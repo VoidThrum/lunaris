@@ -200,6 +200,13 @@ pub fn answer(id: u64, accept: bool) {
 /// The agent's questions, for the approval helper's channel.
 struct HelperQuestions;
 
+/// What the window at this computer manages (web/control.rs).
+static WEB: Mutex<Option<std::sync::Weak<crate::web::listener::Web>>> = Mutex::new(None);
+
+pub fn set_web(web: &Arc<crate::web::listener::Web>) {
+    *WEB.lock().unwrap() = Some(Arc::downgrade(web));
+}
+
 /// The web page of the agent's server, for the tray's "Open".
 static WEB_URL: Mutex<Option<String>> = Mutex::new(None);
 
@@ -246,16 +253,15 @@ fn restart_agent() {
 
 impl approval_channel::Answerer for HelperQuestions {
     fn info(&self) -> approval_channel::AgentInfo {
-        approval_channel::AgentInfo { web_url: WEB_URL.lock().unwrap().clone(), chat: true }
+        approval_channel::AgentInfo { web_url: WEB_URL.lock().unwrap().clone() }
     }
-    fn chat_attach(&self, sink: Box<dyn Fn(approval_channel::ChatEntry) + Send + Sync>) -> u64 {
-        crate::chat::attach(sink)
-    }
-    fn chat_detach(&self, token: u64) {
-        crate::chat::detach(token)
-    }
-    fn chat_send(&self, send: approval_channel::ChatSend) {
-        crate::chat::send(send)
+    fn control(&self, request: &str) -> String {
+        let web = WEB.lock().unwrap().as_ref().and_then(|w| w.upgrade());
+        match (web, serde_json::from_str(request)) {
+            (Some(web), Ok(request)) => crate::web::control::answer(&web, request).to_string(),
+            (None, _) => r#"{"error":"not served"}"#.into(),
+            (_, Err(_)) => r#"{"error":"not understood"}"#.into(),
+        }
     }
     fn restart(&self) {
         restart_agent();

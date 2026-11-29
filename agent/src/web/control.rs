@@ -16,14 +16,34 @@ pub const SOCKET: &str = "control.sock";
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    Pair,
+    /// `fingerprint`: how the browser's own certificate window shows it, at
+    /// least 16 hex digits. Compared before there is a code or a password to
+    /// steal: somebody in between serves a page of their own, so nothing the
+    /// page shows proves anything. `trust_network`: nobody can be in between.
+    Pair {
+        #[serde(default)]
+        fingerprint: String,
+        #[serde(default)]
+        trust_network: bool,
+    },
     ClosePairing,
     Pending,
     Answer { check: String, accept: bool },
     Devices,
     Revoke { id: String },
     Password { password: String },
+    /// A strong one, made here and told once.
+    NewPassword,
+    /// Ends what is open now; the device has to sign in again.
+    Disconnect,
     Status,
+}
+
+/// Whether `typed` begins this computer's fingerprint: 16 hex digits at
+/// least (fewer could be matched by a certificate made for it).
+pub fn fingerprint_matches(typed: &str, cert: &str) -> bool {
+    let typed: String = typed.chars().filter(|c| !c.is_whitespace() && *c != ':').collect::<String>().to_ascii_lowercase();
+    typed.len() >= 16 && cert.starts_with(&typed)
 }
 
 pub fn answer(web: &Web, request: Request) -> Value {
@@ -33,8 +53,11 @@ pub fn answer(web: &Web, request: Request) -> Value {
     };
     let now = Instant::now();
     match request {
-        Request::Pair => match web.access.open_pairing(now) {
-            Ok(code) => json!({ "code": code, "cert": web.access.cert }),
+        Request::Pair { fingerprint, trust_network } if !trust_network && !fingerprint_matches(&fingerprint, &web.access.cert) => {
+            json!({ "error": "that is not this computer's certificate: do not type a code or password into that page. Somebody may be between the browser and this computer, or it was mistyped" })
+        }
+        Request::Pair { .. } => match web.access.open_pairing(now) {
+            Ok(code) => json!({ "code": code }),
             Err(e) => json!({ "error": e }),
         },
         Request::ClosePairing => {
@@ -49,7 +72,26 @@ pub fn answer(web: &Web, request: Request) -> Value {
         }
         Request::Revoke { id } => done(web.access.revoke(&id)),
         Request::Password { password } => done(web.access.set_password(&password)),
-        Request::Status => json!({ "password": web.access.has_password(), "cert": web.access.cert, "controlled_by": web.controller.device() }),
+        Request::NewPassword => {
+            let password = crate::pairing::generate_direct_password();
+            match web.access.set_password(&password) {
+                Ok(()) => json!({ "password": password }),
+                Err(e) => json!({ "error": e }),
+            }
+        }
+        Request::Disconnect => {
+            if let Some(device) = web.controller.device() {
+                web.access.sign_out(&device);
+            }
+            json!({ "ok": true })
+        }
+        Request::Status => {
+            let known = web.access.devices();
+            let controlled_by = web.controller.device().map(|id| known.iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or(id));
+            let devices: Vec<Value> = known.iter().map(|d| json!({ "id": d.id, "name": d.name, "last_used": d.last_used })).collect();
+            let addresses = web.addresses.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            json!({ "password": web.access.has_password(), "controlled_by": controlled_by, "addresses": addresses, "devices": devices, "pending": web.access.pending(now), "open": web.access.pairing_open(now) })
+        },
     }
 }
 
@@ -138,7 +180,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lm-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(SOCKET);
-        let web = Arc::new(Web { access: Arc::new(Access::open(None, "ab".into()).unwrap()), controller: Controller::default(), computer: "x".into() });
+        let web = Arc::new(Web { access: Arc::new(Access::open(None, "ab01cd23ef456789".repeat(4)).unwrap()), controller: Controller::default(), computer: "x".into(), addresses: Default::default() });
         let task = tokio::spawn(serve(path.clone(), web.clone()));
         while !path.exists() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -149,10 +191,17 @@ mod tests {
             let path = path.clone();
             async move { tokio::task::spawn_blocking(move || super::ask(&path, &r)).await.unwrap() }
         };
-        assert!(ask(Request::Pair).await.is_err(), "no password yet");
+        let pair = |f: &str| Request::Pair { fingerprint: f.into(), trust_network: false };
+        assert!(ask(pair("ab01cd23ef456789")).await.is_err(), "no password yet");
         assert!(ask(Request::Password { password: "short".into() }).await.is_err());
         assert!(ask(Request::Password { password: "a-long-password".into() }).await.is_ok());
-        assert_eq!(ask(Request::Pair).await.unwrap()["code"].as_str().unwrap().len(), 9);
+        for no in ["", "ab01cd23ef45678", "ab01cd23ef456788"] {
+            assert!(ask(pair(no)).await.is_err(), "{no}");
+            assert_eq!(ask(Request::Pending).await.unwrap()["open"], false);
+        }
+        let status = ask(Request::Status).await.unwrap().to_string();
+        assert!(!status.contains("ab01cd23"), "nothing to copy the fingerprint from");
+        assert_eq!(ask(pair("AB:01:CD:23:EF:45:67:89")).await.unwrap()["code"].as_str().unwrap().len(), 9);
         assert_eq!(ask(Request::Pending).await.unwrap()["open"], true);
         ask(Request::ClosePairing).await.unwrap();
         assert_eq!(ask(Request::Pending).await.unwrap()["open"], false);

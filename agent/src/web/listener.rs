@@ -121,12 +121,13 @@ impl Controller {
     }
 
     /// Takes control for `conn`. The same device takes over from itself
-    /// (the connection replaced is returned); another device does not.
-    fn claim(&self, device: &str, conn: &str, tx: &mpsc::UnboundedSender<ServerToClientMessage>) -> Result<Option<String>, ()> {
+    /// (the connection replaced is returned); another device does not, unless
+    /// the person here `allowed` it.
+    fn claim(&self, device: &str, conn: &str, tx: &mpsc::UnboundedSender<ServerToClientMessage>, allowed: bool) -> Result<Option<String>, ()> {
         let mut control = self.lock();
         let replaced = match control.holder.as_ref() {
             Some(h) if h.conn == conn => return Ok(None),
-            Some(h) if h.device != device => return Err(()),
+            Some(h) if h.device != device && !allowed => return Err(()),
             Some(h) => {
                 let _ = h.tx.send(ServerToClientMessage::Signaling(SignalingMessage::EndSession { target_id: "this".into() }));
                 Some(h.conn.clone())
@@ -159,6 +160,8 @@ pub struct Web {
     pub controller: Controller,
     /// This computer's name, as a `Host` may say it.
     pub computer: String,
+    /// Where the page is reached, for the person here.
+    pub addresses: Mutex<Vec<String>>,
 }
 
 #[derive(Clone)]
@@ -233,10 +236,19 @@ pub async fn serve(
     inbound: mpsc::UnboundedSender<SignalingMessage>,
 ) {
     let (_running, running) = tokio::sync::watch::channel(());
+    let port = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+    let page = web.clone();
     let app = router(Shared { web, hub, inbound, running });
     let open = Arc::new(Open::default());
     // Ended with this future.
     let mut connections = tokio::task::JoinSet::new();
+    connections.spawn(async move {
+        loop {
+            let here = crate::direct::local_addresses().await;
+            *page.addresses.lock().unwrap_or_else(|p| p.into_inner()) = here.iter().map(|a| format!("https://{a}:{port}")).collect();
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        }
+    });
     loop {
         while connections.try_join_next().is_some() {}
         let (stream, peer) = match listener.accept().await {
@@ -469,35 +481,37 @@ async fn ws(State(s): State<Shared>, Extension(peer): Extension<Peer>, headers: 
 /// VPN; `peer` is where this very browser's connection comes from. None for
 /// an address outside the LAN and VPN, or no address at all: media is sent
 /// there unasked.
+///
+/// Written anew from what was understood: the reader behind it cannot
+/// understand something else.
 fn candidate_of(line: &str, peer: IpAddr) -> Option<String> {
-    let mut parts: Vec<&str> = line.split_whitespace().collect();
-    // candidate:<foundation> <component> <protocol> <priority> <address> <port> typ ...
-    let address = *parts.get(4)?;
-    let text;
-    if address.to_ascii_lowercase().ends_with(".local") {
-        text = peer.to_canonical().to_string();
-        parts[4] = &text;
-    } else if !address.parse::<IpAddr>().is_ok_and(net::peer_allowed) {
+    let parts: Vec<&str> = line.split(' ').collect();
+    // candidate:<foundation> <component> udp <priority> <address> <port> typ <type> ...
+    let [foundation, component, protocol, priority, address, port, "typ", kind, ..] = parts[..] else { return None };
+    let foundation = foundation.strip_prefix("candidate:")?;
+    let plain = |t: &str| !t.is_empty() && t.len() <= 32 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/-_".contains(&b));
+    if !plain(foundation) || !protocol.eq_ignore_ascii_case("udp") || !["host", "srflx", "prflx"].contains(&kind) {
         return None;
     }
-    Some(parts.join(" "))
+    let (component, priority, port): (u8, u32, u16) = (component.parse().ok()?, priority.parse().ok()?, port.parse().ok()?);
+    let address = if address.to_ascii_lowercase().ends_with(".local") {
+        peer.to_canonical()
+    } else {
+        address.parse::<IpAddr>().ok().filter(|ip| net::peer_allowed(*ip))?.to_canonical()
+    };
+    // (All are host candidates to this side: others name a related address.)
+    Some(format!("candidate:{foundation} {component} udp {priority} {address} {port} typ host"))
 }
 
-/// The candidates inside an SDP, the same way.
-fn sdp_of(sdp: &str, peer: IpAddr) -> String {
+/// An SDP without candidates: those come one by one and are checked there.
+/// Any line that speaks of one goes, however it is written.
+fn sdp_of(sdp: &str) -> String {
     let mut out = String::with_capacity(sdp.len());
-    for line in sdp.lines() {
-        match line.strip_prefix("a=candidate:") {
-            None => out.push_str(line),
-            Some(_) => match candidate_of(&line[2..], peer) {
-                Some(c) => {
-                    out.push_str("a=");
-                    out.push_str(&c);
-                }
-                None => continue,
-            },
+    for line in sdp.split(['\r', '\n']) {
+        if !line.is_empty() && !line.to_ascii_lowercase().contains("candidate") {
+            out.push_str(line);
+            out.push_str("\r\n");
         }
-        out.push_str("\r\n");
     }
     out
 }
@@ -520,7 +534,7 @@ fn admitted(sig: SignalingMessage, conn: &str, peer: IpAddr) -> Option<Signaling
         IceCandidate { candidate, .. } if !candidate.candidate.is_empty() => {
             candidate.candidate = candidate_of(&candidate.candidate, peer)?;
         }
-        Sdp { sdp, .. } => sdp.sdp = sdp_of(&sdp.sdp, peer),
+        Sdp { sdp, .. } => sdp.sdp = sdp_of(&sdp.sdp),
         _ => {}
     }
     Some(sig)
@@ -598,11 +612,23 @@ async fn pump(
     let mut ping = tokio::time::interval(PING);
     let (mut heard, mut tokens, mut last) = (Instant::now(), MESSAGE_BURST, Instant::now());
     let mut slow: HashMap<std::mem::Discriminant<SignalingMessage>, Instant> = HashMap::new();
+    // The person here is asked to let this device take over: the request,
+    // and their answer. Withdrawn with this connection.
+    let mut asking: Option<(SignalingMessage, std::pin::Pin<Box<dyn std::future::Future<Output = crate::approval::Decision> + Send>>)> = None;
     loop {
         tokio::select! {
             _ = ping.tick() => {
                 if heard.elapsed() > SILENCE || send(&mut out, Message::Ping(Default::default())).await.is_err() {
                     return;
+                }
+            }
+            decision = async { asking.as_mut().expect("checked").1.as_mut().await }, if asking.is_some() => {
+                let Some((sig, _)) = asking.take() else { continue };
+                if decision == crate::approval::Decision::Accepted {
+                    take(shared, who, &tx, sig, true);
+                } else {
+                    let status = decision.status().to_string();
+                    let _ = tx.send(ServerToClientMessage::Signaling(SignalingMessage::AccessRequest { target_id: "this".into(), status }));
                 }
             }
             message = rx.recv() => {
@@ -632,12 +658,26 @@ async fn pump(
                         continue;
                     }
                     // (One that was refused did not take long.)
-                    if take(shared, who, &tx, sig) {
-                        slow.insert(kind, heard);
+                    match take(shared, who, &tx, sig, false) {
+                        Taken::Passed => {
+                            slow.insert(kind, heard);
+                        }
+                        Taken::Ask(sig) if asking.is_none() && crate::approval::attended() => {
+                            let name = shared.web.access.devices().into_iter().find(|d| d.id == who.device).map(|d| d.name).unwrap_or_default();
+                            let requester = format!("{} ({})", name, who.peer.to_canonical());
+                            let status = "waiting".to_string();
+                            let _ = tx.send(ServerToClientMessage::Signaling(SignalingMessage::AccessRequest { target_id: "this".into(), status }));
+                            asking = Some((sig, Box::pin(async move { crate::approval::ask(&requester, crate::approval::Kind::Control).await })));
+                        }
+                        Taken::Ask(_) if asking.is_none() => {
+                            info!("Web: {} refused: another device controls this computer", who.conn);
+                            let _ = tx.send(ServerToClientMessage::Signaling(SignalingMessage::Error { message: "busy".into() }));
+                        }
+                        _ => {}
                     }
                     continue;
                 }
-                take(shared, who, &tx, sig);
+                take(shared, who, &tx, sig, false);
             }
         }
     }
@@ -651,29 +691,41 @@ async fn send(out: &mut futures_util::stream::SplitSink<WebSocket, Message>, mes
     }
 }
 
+enum Taken {
+    Passed,
+    Dropped,
+    /// Another device controls this computer: to be asked for (it is
+    /// admitted already).
+    Ask(SignalingMessage),
+}
+
 /// Passes a message on to the session logic, when it may be.
-fn take(shared: &Shared, who: &Who<'_>, tx: &mpsc::UnboundedSender<ServerToClientMessage>, sig: SignalingMessage) -> bool {
+fn take(shared: &Shared, who: &Who<'_>, tx: &mpsc::UnboundedSender<ServerToClientMessage>, sig: SignalingMessage, allowed: bool) -> Taken {
     let Who { conn, device, peer } = *who;
-    let Some(sig) = admitted(sig, conn, peer) else { return false };
+    let sig = match sig {
+        // (Asked for before: only `take` itself makes one.)
+        sig @ SignalingMessage::IncomingSession { .. } if allowed => sig,
+        sig => match admitted(sig, conn, peer) {
+            Some(sig) => sig,
+            None => return Taken::Dropped,
+        },
+    };
     let controller = &shared.web.controller;
     match &sig {
         SignalingMessage::GetCapabilities { .. } => {}
-        SignalingMessage::IncomingSession { .. } => match controller.claim(device, conn, tx) {
+        SignalingMessage::IncomingSession { .. } => match controller.claim(device, conn, tx, allowed) {
             Ok(None) => {}
             Ok(Some(old)) => {
                 let _ = shared.inbound.send(SignalingMessage::EndSession { target_id: old });
             }
-            Err(()) => {
-                info!("Web: {conn} refused: another device controls this computer");
-                let _ = tx.send(ServerToClientMessage::Signaling(SignalingMessage::Error { message: "busy".into() }));
-                return false;
-            }
+            Err(()) => return Taken::Ask(sig),
         },
-        _ if !controller.holds(conn) => return false,
+        _ if !controller.holds(conn) => return Taken::Dropped,
         SignalingMessage::EndSession { .. } => controller.release(conn),
         _ => {}
     }
-    shared.inbound.send(sig).is_ok()
+    let _ = shared.inbound.send(sig);
+    Taken::Passed
 }
 
 #[cfg(test)]
@@ -694,7 +746,7 @@ mod tests {
         let cert = tls.cert_hash.iter().map(|b| format!("{b:02x}")).collect();
         let access = Arc::new(Access::open(None, cert).unwrap());
         access.set_password(PW).unwrap();
-        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into() });
+        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into(), addresses: Default::default() });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, inbound) = mpsc::unbounded_channel();
@@ -928,6 +980,8 @@ mod tests {
 
     #[tokio::test]
     async fn one_device_controls_and_its_newer_window_takes_over() {
+        let _serial = crate::approval::TEST_SERIAL.lock().await;
+        crate::approval::detach();
         let mut s = site().await;
         let (one, two) = (paired(&s.web.access).await, paired(&s.web.access).await);
         let (c1, c2) = (s.cookie(&one).await, s.cookie(&two).await);
@@ -1089,14 +1143,31 @@ mod tests {
     fn candidates_stay_on_the_lan() {
         let peer = "192.168.1.20".parse().unwrap();
         let c = |a: &str| candidate_of(&format!("candidate:1 1 udp 2113937151 {a} 52004 typ host generation 0"), peer);
-        assert_eq!(c("53ada031-5994.local").unwrap(), "candidate:1 1 udp 2113937151 192.168.1.20 52004 typ host generation 0");
+        assert_eq!(c("53ada031-5994.local").unwrap(), "candidate:1 1 udp 2113937151 192.168.1.20 52004 typ host");
         assert!(c("10.0.0.7").unwrap().contains(" 10.0.0.7 "));
-        for no in ["8.8.8.8", "evil.example", "2001:4860::1", "0.0.0.0", "255.255.255.255", "224.0.0.1", "x.local.evil.example"] {
+        for no in ["8.8.8.8", "evil.example", "2001:4860::1", "0.0.0.0", "255.255.255.255", "224.0.0.1", "x.local.evil.example", "10.0.0.7\t8.8.8.8", "10.0.0.7 8.8.8.8", ""] {
             assert!(c(no).is_none(), "{no}");
         }
-        assert!(candidate_of("candidate:1 1 udp", peer).is_none());
-        let sdp = "v=0\r\na=candidate:1 1 udp 1 8.8.8.8 1 typ host\r\na=candidate:1 1 udp 1 x.local 1 typ host\r\na=mid:0\r\n";
-        assert_eq!(sdp_of(sdp, peer), "v=0\r\na=candidate:1 1 udp 1 192.168.1.20 1 typ host\r\na=mid:0\r\n");
+        for no in [
+            "candidate:1 1 udp",
+            "a=candidate:1 1 udp 1 10.0.0.7 1 typ host",
+            "candidate: 1 udp 1 10.0.0.7 1 typ host",
+            "candidate:1 1 udp 1 10.0.0.7 1 typ relay raddr 8.8.8.8 rport 1",
+            "candidate:1 1 tcp 1 10.0.0.7 1 typ host",
+            "candidate:1\r\na=candidate:2 1 udp 1 10.0.0.7 1 typ host",
+            "candidate:1 1 udp 1 10.0.0.7 99999 typ host",
+        ] {
+            assert!(candidate_of(no, peer).is_none(), "{no}");
+        }
+        // What follows is not passed on.
+        let long = candidate_of("candidate:1 1 udp 1 10.0.0.7 1 typ host raddr 8.8.8.8 rport 9\r\na=candidate:x", peer).unwrap();
+        assert_eq!(long, "candidate:1 1 udp 1 10.0.0.7 1 typ host");
+        for line in ["a=candidate:1 1 udp 1 8.8.8.8 1 typ host", "a= candidate:1 1 udp 1 8.8.8.8 1 typ host", "a=Candidate:1", " a=candidate:1", "a=remote-candidates:1 8.8.8.8 1"] {
+            for end in ["\r\n", "\n", "\r"] {
+                let sdp = format!("v=0{end}{line}{end}a=mid:0{end}");
+                assert_eq!(sdp_of(&sdp), "v=0\r\na=mid:0\r\n", "{line:?}");
+            }
+        }
     }
 
     #[test]
@@ -1106,6 +1177,71 @@ mod tests {
             assert!(admit(&open, no.parse().unwrap()).is_none(), "{no}");
         }
         assert!(admit(&open, "192.168.1.20".parse().unwrap()).is_some());
+    }
+
+    /// Another device comes in over a running session only by a yes here.
+    #[tokio::test]
+    async fn a_second_device_takes_over_only_when_the_person_here_says_so() {
+        let _serial = crate::approval::TEST_SERIAL.lock().await;
+        for yes in [false, true] {
+            crate::approval::detach();
+            let mut s = site().await;
+            let (one, two) = (paired(&s.web.access).await, paired(&s.web.access).await);
+            let (c1, c2) = (s.cookie(&one).await, s.cookie(&two).await);
+            let mut first = s.socket(&c1).await;
+            say(&mut first, request_session(None)).await;
+            assert!(hears(&mut s.inbound).await.is_some());
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let a = asked.clone();
+            crate::approval::attach(move |e| a.lock().unwrap().push(e));
+            let mut other = s.socket(&c2).await;
+            say(&mut other, request_session(None)).await;
+            let question = loop {
+                if let Some(crate::approval::Event::Ask(q)) = asked.lock().unwrap().first() {
+                    break q.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            };
+            assert!(question.requester.contains("127.0.0.1"), "{}", question.requester);
+            assert!(hears(&mut s.inbound).await.is_none(), "nothing before the answer");
+            crate::approval::answer(question.id, yes);
+            if yes {
+                assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::EndSession { .. })));
+                assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::IncomingSession { .. })));
+                assert_eq!(s.web.controller.device().as_deref(), Some(two.id.as_str()));
+            } else {
+                assert!(hears(&mut s.inbound).await.is_none());
+                assert_eq!(s.web.controller.device().as_deref(), Some(one.id.as_str()));
+            }
+            crate::approval::detach();
+        }
+    }
+
+    /// Revoked while the question is up: the question goes, nothing is let in.
+    #[tokio::test]
+    async fn a_question_goes_with_the_device_that_asked() {
+        let _serial = crate::approval::TEST_SERIAL.lock().await;
+        crate::approval::detach();
+        let mut s = site().await;
+        let (one, two) = (paired(&s.web.access).await, paired(&s.web.access).await);
+        let (c1, c2) = (s.cookie(&one).await, s.cookie(&two).await);
+        let mut first = s.socket(&c1).await;
+        say(&mut first, request_session(None)).await;
+        assert!(hears(&mut s.inbound).await.is_some());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let a = asked.clone();
+        crate::approval::attach(move |e| a.lock().unwrap().push(e));
+        let mut other = s.socket(&c2).await;
+        say(&mut other, request_session(None)).await;
+        while asked.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        s.web.access.revoke(&two.id).unwrap();
+        assert!(closed(&mut other).await);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(matches!(asked.lock().unwrap().last(), Some(crate::approval::Event::Cancel(_))));
+        assert_eq!(s.web.controller.device().as_deref(), Some(one.id.as_str()));
+        crate::approval::detach();
     }
 
     #[test]
@@ -1120,8 +1256,8 @@ mod tests {
                 closed.fetch_add(1, Ordering::SeqCst);
             })
         };
-        c.claim("d", "old", &tx).unwrap();
-        c.claim("d", "new", &tx).unwrap();
+        c.claim("d", "old", &tx, false).unwrap();
+        c.claim("d", "new", &tx, false).unwrap();
         // The older window's, finished after the newer one took over.
         assert!(!c.attach("old", close()));
         assert_eq!(closed.load(Ordering::SeqCst), 1);

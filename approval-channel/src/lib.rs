@@ -150,76 +150,12 @@ pub struct AgentInfo {
     /// has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_url: Option<String>,
-    /// The agent passes on the chat of its sessions ([`ChatEntry`]): a
-    /// helper that shows it says so with [`CHAT_READY_LINE`]. Agents from
-    /// before the chat leave it out and take no chat lines.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub chat: bool,
 }
 
-/// A file named in a chat line: it is on this computer at `path`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChatEntryFile {
-    pub name: String,
-    #[serde(default)]
-    pub size: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-}
-
-/// A line of the chat of this computer's sessions, as the helper shows it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChatEntry {
-    pub id: String,
-    #[serde(default)]
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file: Option<ChatEntryFile>,
-    /// The writer's name.
-    #[serde(default)]
-    pub from: String,
-    /// Written here, at this computer.
-    #[serde(default)]
-    pub from_host: bool,
-    /// Milliseconds since 1970.
-    #[serde(default)]
-    pub sent_at: i64,
-}
-
-/// What the person here writes in the chat: a text, or a file of this
-/// computer to offer (its full path).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChatSend {
-    #[serde(default)]
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file_path: Option<String>,
-}
-
-/// The helper shows the chat: the agent sends its lines from now on.
-pub const CHAT_READY_LINE: &str = "@lunaris-chat-ready";
-const CHAT_PREFIX: &str = "@lunaris-chat ";
-const CHAT_SEND_PREFIX: &str = "@lunaris-chat-send ";
-
-/// The line of a chat entry, agent to helper (without the newline).
-pub fn chat_line(entry: &ChatEntry) -> String {
-    format!("{CHAT_PREFIX}{}", serde_json::to_string(entry).unwrap_or_default())
-}
-
-/// The entry in a line of [`chat_line`]; None for anything else.
-pub fn parse_chat_line(line: &str) -> Option<ChatEntry> {
-    serde_json::from_str(line.trim().strip_prefix(CHAT_PREFIX)?).ok()
-}
-
-/// The line of what the person here writes, helper to agent.
-pub fn chat_send_line(send: &ChatSend) -> String {
-    format!("{CHAT_SEND_PREFIX}{}", serde_json::to_string(send).unwrap_or_default())
-}
-
-/// What the person wrote in a line of [`chat_send_line`]; None for anything else.
-pub fn parse_chat_send_line(line: &str) -> Option<ChatSend> {
-    serde_json::from_str(line.trim().strip_prefix(CHAT_SEND_PREFIX)?).ok()
-}
+/// A request of the person here to the agent (JSON on one line, see agent
+/// web/control.rs), and its answer.
+const CONTROL_PREFIX: &str = "@lunaris-mini-control ";
+const REPLY_PREFIX: &str = "@lunaris-mini-control-reply ";
 
 /// The line of the agent's info (without the newline).
 pub fn info_line(info: &AgentInfo) -> String {
@@ -243,11 +179,8 @@ pub enum HelperRequest {
     Answer { id: u64, accept: bool },
     /// Start the agent again (the tray's "Restart").
     Restart,
-    /// This helper shows the chat ([`CHAT_READY_LINE`]); only to an agent
-    /// whose [`AgentInfo::chat`] is set.
-    ChatReady,
-    /// The person here wrote in the chat; only after `ChatReady`.
-    Chat(ChatSend),
+    /// Something the window asks of the agent (one line of JSON).
+    Control(String),
 }
 
 /// The agent's questions, as the listening side sees them.
@@ -258,15 +191,10 @@ pub trait Answerer: Send + Sync + 'static {
     }
     /// The person here asked the agent to start again.
     fn restart(&self) {}
-    /// A helper shows the chat from now on: each line goes to `sink` (which
-    /// must not block). Returns what [`Answerer::chat_detach`] takes.
-    fn chat_attach(&self, _sink: Box<dyn Fn(ChatEntry) + Send + Sync>) -> u64 {
-        0
+    /// The person here asks something of the agent: the answer, one line.
+    fn control(&self, _request: &str) -> String {
+        "{}".into()
     }
-    /// The helper of `chat_attach`'s `token` went away.
-    fn chat_detach(&self, _token: u64) {}
-    /// The person here wrote in the chat.
-    fn chat_send(&self, _send: ChatSend) {}
     /// A helper answers from now on: each question and withdrawal goes to
     /// `sink` (which must not block). Returns what [`Answerer::detach`]
     /// takes.
@@ -337,8 +265,7 @@ where
     let generation = answerer.attach(Box::new(move |event| {
         let _ = tx.send(event);
     }));
-    let (chat_tx, mut chat_rx) = mpsc::unbounded_channel::<ChatEntry>();
-    let chat_token = std::sync::Mutex::new(None::<u64>);
+    let (reply_tx, mut reply_rx) = mpsc::unbounded_channel::<String>();
     let mut reader = BufReader::new(reader);
     let read = async {
         loop {
@@ -350,18 +277,8 @@ where
                 answerer.restart();
                 continue;
             }
-            if line.trim() == CHAT_READY_LINE {
-                let mut token = chat_token.lock().unwrap_or_else(|e| e.into_inner());
-                if token.is_none() {
-                    let tx = chat_tx.clone();
-                    *token = Some(answerer.chat_attach(Box::new(move |entry| {
-                        let _ = tx.send(entry);
-                    })));
-                }
-                continue;
-            }
-            if let Some(send) = parse_chat_send_line(&line) {
-                answerer.chat_send(send);
+            if let Some(request) = line.strip_prefix(CONTROL_PREFIX) {
+                let _ = reply_tx.send(answerer.control(request).replace('\n', " "));
                 continue;
             }
             match parse_answer_line(&line) {
@@ -378,7 +295,7 @@ where
                     Some(event) => event_line(&event),
                     None => break,
                 },
-                Some(entry) = chat_rx.recv() => chat_line(&entry),
+                Some(reply) = reply_rx.recv() => format!("{REPLY_PREFIX}{reply}"),
             };
             line.push('\n');
             writer.write_all(line.as_bytes()).await?;
@@ -391,9 +308,6 @@ where
         w = write => w,
     };
     answerer.detach(generation);
-    if let Some(token) = chat_token.lock().unwrap_or_else(|e| e.into_inner()).take() {
-        answerer.chat_detach(token);
-    }
     result
 }
 
@@ -409,7 +323,7 @@ pub async fn run_answerer<R, W>(
     on_ready: impl FnOnce(),
     on_event: impl Fn(Event),
     on_info: impl Fn(AgentInfo),
-    on_chat: impl Fn(ChatEntry),
+    on_reply: impl Fn(String),
     requests: &mut mpsc::UnboundedReceiver<HelperRequest>,
 ) -> io::Result<()>
 where
@@ -434,8 +348,8 @@ where
                 on_info(info);
                 continue;
             }
-            if let Some(entry) = parse_chat_line(&line) {
-                on_chat(entry);
+            if let Some(reply) = line.strip_prefix(REPLY_PREFIX) {
+                on_reply(reply.to_string());
                 continue;
             }
             match parse_event_line(&line) {
@@ -449,8 +363,7 @@ where
             let mut line = match request {
                 HelperRequest::Answer { id, accept } => answer_line(id, accept),
                 HelperRequest::Restart => RESTART_LINE.to_string(),
-                HelperRequest::ChatReady => CHAT_READY_LINE.to_string(),
-                HelperRequest::Chat(send) => chat_send_line(&send),
+                HelperRequest::Control(request) => format!("{CONTROL_PREFIX}{}", request.replace('\n', " ")),
             };
             line.push('\n');
             writer.write_all(line.as_bytes()).await?;
@@ -1093,8 +1006,6 @@ mod tests {
         next: AtomicU64,
         answers: Mutex<Vec<(u64, bool)>>,
         restarts: AtomicU64,
-        chat_sink: Mutex<Option<Box<dyn Fn(ChatEntry) + Send + Sync>>>,
-        chat_sent: Mutex<Vec<ChatSend>>,
     }
 
     impl Questions {
@@ -1137,21 +1048,13 @@ mod tests {
             }
         }
         fn info(&self) -> AgentInfo {
-            AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true }
+            AgentInfo { web_url: Some("https://srv.lan:8090/".into()) }
         }
         fn restart(&self) {
             self.restarts.fetch_add(1, Ordering::SeqCst);
         }
-        fn chat_attach(&self, sink: Box<dyn Fn(ChatEntry) + Send + Sync>) -> u64 {
-            *self.chat_sink.lock().unwrap() = Some(sink);
-            7
-        }
-        fn chat_detach(&self, token: u64) {
-            assert_eq!(token, 7);
-            *self.chat_sink.lock().unwrap() = None;
-        }
-        fn chat_send(&self, send: ChatSend) {
-            self.chat_sent.lock().unwrap().push(send);
+        fn control(&self, request: &str) -> String {
+            format!("{{\"got\":\n{request}}}")
         }
     }
 
@@ -1161,7 +1064,7 @@ mod tests {
 
     #[test]
     fn info_lines_round_trip() {
-        let info = AgentInfo { web_url: Some("https://a.b:1/".into()), chat: false };
+        let info = AgentInfo { web_url: Some("https://a.b:1/".into()) };
         let line = info_line(&info);
         assert_eq!(line, r#"@lunaris-mini-info {"web_url":"https://a.b:1/"}"#);
         assert_eq!(parse_info_line(&line), Some(info));
@@ -1250,7 +1153,7 @@ mod tests {
             vec![Event::Ask(question(1, "control")), Event::Ask(question(2, "files")), Event::Cancel(2)]
         );
         // The agent said where its web page is, right after the first line.
-        assert_eq!(*infos.lock().unwrap(), vec![AgentInfo { web_url: Some("https://srv.lan:8090/".into()), chat: true }]);
+        assert_eq!(*infos.lock().unwrap(), vec![AgentInfo { web_url: Some("https://srv.lan:8090/".into()) }]);
         atx.send(HelperRequest::Answer { id: 1, accept: true }).unwrap();
         assert_eq!(questions.wait_answer().await, (1, true));
         // The tray's Restart reaches the agent, and the helper stays.
@@ -1260,57 +1163,18 @@ mod tests {
         }
         assert!(questions.attended());
 
-        // The chat: nothing is sent before the helper says it shows it;
-        // then the lines reach it, and what the person writes comes back.
-        assert!(questions.chat_sink.lock().unwrap().is_none());
-        atx.send(HelperRequest::ChatReady).unwrap();
-        while questions.chat_sink.lock().unwrap().is_none() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        let entry = ChatEntry {
-            id: "m1".into(),
-            text: "xin chào\nline 2".into(),
-            file: Some(ChatEntryFile { name: "a b.txt".into(), size: 3, path: Some("C:\\Users\\me\\a b.txt".into()) }),
-            from: "alice".into(),
-            from_host: false,
-            sent_at: 5,
-        };
-        (questions.chat_sink.lock().unwrap().as_ref().unwrap())(entry.clone());
+        // What the window asks reaches the agent; the answer is one line.
+        atx.send(HelperRequest::Control("{\"cmd\":\n1}".into())).unwrap();
         while chats.lock().unwrap().is_empty() {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        assert_eq!(*chats.lock().unwrap(), vec![entry]);
-        let send = ChatSend { text: "hi\nthere".into(), file_path: Some("/home/me/x.txt".into()) };
-        atx.send(HelperRequest::Chat(send.clone())).unwrap();
-        while questions.chat_sent.lock().unwrap().is_empty() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-        assert_eq!(*questions.chat_sent.lock().unwrap(), vec![send]);
+        assert_eq!(*chats.lock().unwrap(), vec!["{\"got\": {\"cmd\": 1}}".to_string()]);
 
         // The helper goes away (its answers' sender dropped): detached.
         drop(atx);
         helper.await.unwrap().unwrap();
         served.await.unwrap().unwrap();
         assert!(!questions.attended());
-        assert!(questions.chat_sink.lock().unwrap().is_none());
-    }
-
-    /// The chat's lines stay one line each, and an agent from before the
-    /// chat says nothing of it.
-    #[test]
-    fn chat_lines_round_trip() {
-        let entry = ChatEntry { id: "1".into(), text: "a\nb".into(), file: None, from: "x".into(), from_host: true, sent_at: 9 };
-        let line = chat_line(&entry);
-        assert!(!line.contains('\n'));
-        assert_eq!(parse_chat_line(&line), Some(entry));
-        assert_eq!(parse_chat_line("@lunaris-chat nonsense"), None);
-        let send = ChatSend { text: "hello".into(), file_path: None };
-        assert_eq!(chat_send_line(&send), r#"@lunaris-chat-send {"text":"hello"}"#);
-        assert_eq!(parse_chat_send_line(&chat_send_line(&send)), Some(send));
-        assert_eq!(parse_chat_send_line(CHAT_READY_LINE), None);
-        assert_eq!(parse_info_line(r#"@lunaris-mini-info {"web_url":"http://a/"}"#).map(|i| i.chat), Some(false));
-        assert_eq!(info_line(&AgentInfo { web_url: None, chat: false }), "@lunaris-mini-info {}");
-        assert_eq!(info_line(&AgentInfo { web_url: None, chat: true }), r#"@lunaris-mini-info {"chat":true}"#);
     }
 
     #[tokio::test]

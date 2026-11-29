@@ -216,13 +216,6 @@ pub fn revoke(config_path: &str, id: &str) -> Res<()> {
     Ok(())
 }
 
-/// Whether `typed` begins this computer's fingerprint: 16 hex digits at
-/// least (fewer could be matched by a certificate made for it).
-fn fingerprint_matches(typed: &str, cert: &str) -> bool {
-    let typed: String = typed.chars().filter(|c| !c.is_whitespace() && *c != ':').collect::<String>().to_ascii_lowercase();
-    typed.len() >= 16 && cert.starts_with(&typed)
-}
-
 /// `lunaris-mini pair`: only with a person at the terminal.
 pub fn pair(config_path: &str, trust_network: bool) -> Res<()> {
     if !std::io::stdin().is_terminal() {
@@ -233,22 +226,14 @@ pub fn pair(config_path: &str, trust_network: bool) -> Res<()> {
         password(config_path, true)?;
         println!("Write it down: it is not shown again.\n");
     }
-    // Before there is a code or a password to steal: somebody in between
-    // serves a page of their own, so nothing the page shows proves anything.
-    // Only the browser's own certificate window does.
+    let mut fingerprint = String::new();
     if !trust_network {
         println!("Open https://<address of this computer>:<port> in the browser. At its warning, show the");
         println!("certificate and type here the first 16 characters of its SHA-256 fingerprint");
         println!("(not the public key's):");
-        let mut line = String::new();
-        std::io::stdin().lock().read_line(&mut line)?;
-        if !fingerprint_matches(&line, &plain(&status["cert"])) {
-            return Err("that is not this computer's certificate: do not type a code or password into that page. \
-                        Somebody may be between the browser and this computer, or it was mistyped"
-                .into());
-        }
+        std::io::stdin().lock().read_line(&mut fingerprint)?;
     }
-    let opened = ask(config_path, Request::Pair)?;
+    let opened = ask(config_path, Request::Pair { fingerprint, trust_network })?;
     println!("Code (two minutes): {}", plain(&opened["code"]));
     println!("Type it in the browser, with the password.");
     let waiting = loop {
@@ -367,12 +352,12 @@ mod tests {
     fn a_fingerprint_is_compared_as_browsers_show_it() {
         let cert = "ab01cd23ef456789".repeat(4);
         for yes in ["ab01cd23ef456789", "AB:01:CD:23:EF:45:67:89\n", "ab01 cd23 ef45 6789 ab01", &cert] {
-            assert!(fingerprint_matches(yes, &cert), "{yes}");
+            assert!(crate::web::control::fingerprint_matches(yes, &cert), "{yes}");
         }
         for no in ["", "ab01cd23ef45678", "ab01cd23ef456788", "yes", &format!("{cert}0")] {
-            assert!(!fingerprint_matches(no, &cert), "{no}");
+            assert!(!crate::web::control::fingerprint_matches(no, &cert), "{no}");
         }
-        assert!(!fingerprint_matches("ab01cd23ef456789", ""));
+        assert!(!crate::web::control::fingerprint_matches("ab01cd23ef456789", ""));
     }
 
     #[test]

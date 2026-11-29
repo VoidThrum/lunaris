@@ -579,6 +579,13 @@ impl Access {
         state.stored.devices.iter().find(|d| d.id == id).cloned()
     }
 
+    /// Ends every session of a device; it stays paired.
+    pub fn sign_out(&self, device: &str) {
+        let mut state = self.lock();
+        self.end_sessions(&mut state, |s| s.device == device);
+        info!("Web: device {device} signed out at this computer");
+    }
+
     pub fn logout(&self, token: &str) {
         let key = sha256(token.as_bytes());
         self.lock().sessions.remove(&key);
@@ -866,6 +873,17 @@ pub(crate) mod tests {
         std::fs::write(&file, "{").unwrap();
         assert!(Access::open(Some(file.clone()), String::new()).is_err());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn signing_out_here_ends_that_devices_sessions_only() {
+        let a = access();
+        let (b, c) = (paired(&a).await, paired(&a).await);
+        let now = Instant::now();
+        let (tb, tc) = (b.login(&a, PW, now).await.unwrap(), c.login(&a, PW, now).await.unwrap());
+        a.sign_out(&b.id);
+        assert!(a.session(&tb, now).is_none() && a.session(&tc, now).is_some());
+        assert!(b.login(&a, PW, now).await.is_ok(), "still paired");
     }
 
     #[tokio::test]
