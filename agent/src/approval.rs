@@ -349,6 +349,7 @@ mod tests {
             Answer { check: String::new(), accept: true },
             Link { fingerprint: String::new() },
             Invite,
+            Address,
             Revoke { id: String::new() },
             Password { password: String::new() },
             NewPassword,

@@ -994,7 +994,7 @@ pub async fn setup_bridge_session(
         .create_data_channel("keyboard", None)
         .await?;
 
-    // Clipboard sharing (share.rs); files have their own connection (files.rs).
+    // Clipboard sharing (share.rs).
     match crate::share::attach(&peer_connection).await {
         Ok(tasks) => spawned_tasks.extend(tasks),
         Err(e) => warn!("Clipboard channel unavailable: {}", e),

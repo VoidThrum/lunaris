@@ -6,11 +6,23 @@ import * as input from '../../src/web/page/input.js';
 const list = (b) => [...new Uint8Array(b)];
 
 test('packets are what the agent reads', () => {
-  assert.deepEqual(list(input.absolute(0.5, 1, 7)), [1, 8, 0, 16, 0, 16, 0, 16, 0, 0, 0, 0, 7]);
+  assert.deepEqual(list(input.absolute(0.5, 1, 7, { width: 1920, height: 1080 })), [1, 3, 192, 4, 55, 7, 128, 4, 56, 0, 0, 0, 7]);
   assert.deepEqual(list(input.relative(-1, 40000)), [0, 255, 255, 127, 255]);
   assert.deepEqual(list(input.button(3, true)), [2, 1, 3]);
   assert.deepEqual(list(input.wheel(0, -120)), [3, 0, 0, 255, 136]);
   assert.deepEqual(list(input.key(0xA2, true, 2)), [0, 1, 2, 0, 0xA2]);
+});
+
+test('the pointer lands on the very pixel, however wide the display', () => {
+  for (const size of [1280, 1366, 1920, 2560, 3440, 3840, 5120, 7680]) {
+    for (let p = 0; p < size; p++) {
+      const v = new DataView(input.absolute(p / size, 0, 1, { width: size, height: 1080 }));
+      // As the computer works it out (X11, Windows): rounded down.
+      assert.equal(Math.floor((v.getInt16(1) * size) / v.getInt16(5)), p, `${p} of ${size}`);
+    }
+    const edge = new DataView(input.absolute(1, 1, 1, { width: size, height: size }));
+    assert.deepEqual([edge.getInt16(1), edge.getInt16(3)], [size - 1, size - 1]);
+  }
 });
 
 test('small wheel steps add up, and down is down', () => {

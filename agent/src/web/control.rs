@@ -28,6 +28,9 @@ pub enum Request {
     },
     /// The link to copy, for PhoLink's own page (direct.rs).
     Invite,
+    /// A link that says where this computer is now, for browsers paired
+    /// already: no secret in it, and it opens nothing.
+    Address,
     /// The links to copy. With `fingerprint` (as for `Pair`) one for each
     /// address; without, those that work over the VPN, and for the others the
     /// plain address.
@@ -73,7 +76,7 @@ pub fn answer(web: &Web, request: Request) -> Value {
             Ok(code) => json!({ "code": code }),
             Err(e) => json!({ "error": e }),
         },
-        Request::Invite => {
+        Request::Invite | Request::Address => {
             let (Some(certs), port) = (&web.certs, web.direct_port.load(std::sync::atomic::Ordering::SeqCst)) else {
                 return json!({ "error": "links do not work on this computer" });
             };
@@ -81,19 +84,20 @@ pub fn answer(web: &Web, request: Request) -> Value {
             if port == 0 || ips.is_empty() {
                 return json!({ "error": "this computer has no address on a LAN or VPN" });
             }
-            match web.access.open_direct(now) {
-                Ok(secret) => {
-                    // The certificate in use and the next one (it may change
-                    // before the link is opened).
-                    let hashes: Vec<String> = certs.hashes(super::access::unix_now()).into_iter().take(3).collect();
-                    let ips: Vec<String> = ips.iter().take(super::listener::MAX_ADDRESSES_TOLD).map(|ip| ip.to_string()).collect();
-                    let link = json!({ "n": web.computer, "p": port, "a": ips, "h": hashes, "s": secret });
-                    use base64::Engine;
-                    let link = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(link.to_string());
-                    json!({ "link": format!("{}#{link}", super::direct::PAGE) })
+            // The certificate in use and the next ones (it may change before
+            // the link is opened).
+            let hashes: Vec<String> = certs.hashes(super::access::unix_now()).into_iter().take(3).collect();
+            let ips: Vec<String> = ips.iter().take(super::listener::MAX_ADDRESSES_TOLD).map(|ip| ip.to_string()).collect();
+            let mut link = json!({ "n": web.computer, "p": port, "a": ips, "h": hashes });
+            if matches!(request, Request::Invite) {
+                match web.access.open_direct(now) {
+                    Ok(secret) => link["s"] = json!(secret),
+                    Err(e) => return json!({ "error": e }),
                 }
-                Err(e) => json!({ "error": e }),
             }
+            use base64::Engine;
+            let link = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(link.to_string());
+            json!({ "link": format!("{}#{link}", super::direct::PAGE) })
         }
         Request::Link { fingerprint } if !fingerprint.trim().is_empty() && !fingerprint_matches(&fingerprint, &web.access.cert) => {
             json!({ "error": NOT_OUR_CERTIFICATE })

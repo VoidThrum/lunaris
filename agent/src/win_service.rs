@@ -246,8 +246,7 @@ pub fn console_user_profile_dir() -> Option<PathBuf> {
 
 // ---- Permissions of the data folder ----
 //
-// It holds the service's config (access password, server token, agent key)
-// and its log. Owner Administrators; only SYSTEM and Administrators have
+// It holds the service's config, the devices, the certificates and its log. Owner Administrators; only SYSTEM and Administrators have
 // access, and nothing is inherited from ProgramData (where every user may
 // create folders). The app or agent run by a user keeps its own config in
 // that user's profile (pairing.rs `default_config_path`), not here.

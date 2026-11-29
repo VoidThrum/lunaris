@@ -23,8 +23,7 @@ use listener::{Controller, Web};
 /// The devices and the password's hash, beside the config.
 const ACCESS_FILE: &str = "web_access.json";
 
-/// Connections of a browser (`Hub` ids): the session logic gives them no
-/// WebTransport endpoint, files or chat.
+/// Connections of a browser (`Hub` ids).
 pub const CONN_PREFIX: &str = "web-";
 
 /// What the listener runs with, for as long as the agent runs: devices,

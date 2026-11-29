@@ -112,6 +112,14 @@ pub fn password(config_path: &str, random: bool) -> Res<()> {
     Ok(())
 }
 
+/// `pholink address`.
+pub fn address(config_path: &str) -> Res<()> {
+    let made = ask(config_path, Request::Address)?;
+    println!("Open this in a browser that is paired already: it then finds this computer again.");
+    println!("    {}", plain(&made["link"]));
+    Ok(())
+}
+
 /// `pholink devices`.
 pub fn devices(config_path: &str) -> Res<()> {
     let answer = ask(config_path, Request::Devices)?;

@@ -41,6 +41,7 @@ ApplicationWindow {
     readonly property bool onlyLooks: answered && !state.devices
 
     ApprovalBridge { id: bridge }
+    readonly property var agent: bridge
 
     function ask(request) {
         problem = "";
@@ -105,6 +106,7 @@ ApplicationWindow {
                 if (r.error) { window.problem = window.said(r.error); if (asked === "new_password") window.inviteNext = false }
                 else if (asked === "answer") { window.leave(); if (window.secret !== "") window.step = "added" }
                 else if (asked === "invite") { window.step = "invite"; window.link = r.link; window.copy(r.link, "link") }
+                else if (asked === "address") window.copy(r.link, "address")
                 else if (asked === "pair") { window.step = "code"; window.shown = r.code; typed.text = "" }
                 else if (asked === "link") { lanProof.text = ""; window.step = "other"; window.links = r.links; window.copied = "" }
                 else if (asked === "new_password") {
@@ -228,6 +230,7 @@ ApplicationWindow {
             Big {
                 visible: window.step === "" && !window.state.pending && !!window.state.devices
                 enabled: window.waitingFor === ""
+                objectName: "invite"
                 text: window.t("Let another device control this computer", "Cho máy khác điều khiển")
                 onClicked: window.invite()
             }
@@ -250,7 +253,7 @@ ApplicationWindow {
                 }
                 Secret {}
                 RowLayout {
-                    Press { text: window.t("Cancel", "Thôi"); onClicked: { window.ask({ cmd: "close_pairing" }); window.leave() } }
+                    Press { objectName: "cancel"; text: window.t("Cancel", "Thôi"); onClicked: { window.ask({ cmd: "close_pairing" }); window.leave() } }
                     Press { text: window.t("Other ways", "Cách khác"); onClicked: window.ask({ cmd: "link" }) }
                 }
             }
@@ -366,6 +369,13 @@ ApplicationWindow {
 
             Card {
                 visible: !!window.state.devices
+                ColumnLayout {
+                    visible: (window.state.devices || []).length > 0
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Press { objectName: "address"; text: window.copied === "address" ? window.t("Copied", "Đã copy") : window.t("Copy link to new address", "Copy link địa chỉ mới"); onClicked: window.ask({ cmd: "address" }) }
+                    Label { color: Theme.textMuted; text: window.t("For a device above that no longer finds this computer. It still asks for the password.", "Dành cho thiết bị ở trên không còn tìm thấy máy này. Vẫn phải nhập mật khẩu.") }
+                }
                 RowLayout {
                     Layout.fillWidth: true
                     ColumnLayout {

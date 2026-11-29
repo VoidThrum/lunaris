@@ -17,6 +17,7 @@ Nobody gets in by knowing the address, or by knowing the password. A device pair
 | A link: a secret for each address, one use; none on a LAN before the fingerprint was compared (comparing it afterwards proves nothing: whoever is in between takes the secret, then steps aside) | `open_link`, `pair_link`, `control::answer` |
 | A link for the page on GitHub: its secret is taken over `direct.rs` only (the browser checked the certificate there), never by the served page | `open_direct`, `pair_direct` |
 | `direct.rs`: only `PAGE_ORIGIN`; a connection ends with its place (`Held`); small windows, few streams; no wtransport in the program (it panics on socket errors) | `connection`, `Certs::server` |
+| A link without a secret changes only where a paired computer is, after the browser reached it there with a certificate it knew | `newAddress`, `Request::Address` |
 | A certificate file that cannot be read is not replaced | `Certs::open` |
 | The administrator's window loads nothing the user's environment names | `manage::prepare` |
 | The VPN is what Tailscale says: an own, untagged, unshared device that routes for nobody. Addresses prove nothing | `over_vpn`, `same_person` |

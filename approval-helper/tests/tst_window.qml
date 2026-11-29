@@ -1,0 +1,115 @@
+import QtQuick
+import QtTest
+import "../qml"
+
+// The window with an agent that is made up (com/lunaris/approval). Run:
+//   approval-helper/tests/run.sh
+TestCase {
+    id: test
+    name: "Window"
+    when: windowShown
+
+    Component { id: made; Main {} }
+    property var window
+    property var bridge
+
+    function find(item, name) {
+        if (!item) return null;
+        if (item.objectName === name) return item;
+        for (var i = 0; i < (item.children || []).length; i++) { var f = find(item.children[i], name); if (f) return f }
+        return null;
+    }
+    function button(name) { return find(window.contentItem, name) }
+    function ready(more) { bridge.state = JSON.stringify(Object.assign({ password: true, controlled_by: null, addresses: ["https://192.168.1.5:6868"], devices: [], pending: null, open: false, clipboard: false }, more || {})) }
+    function last() { return bridge.asked[bridge.asked.length - 1] }
+
+    function init() {
+        window = made.createObject(test);
+        verify(window);
+        bridge = window.agent;
+        ready();
+        window.show();
+        tryVerify(() => window.answered);
+        bridge.asked = [];
+    }
+    function cleanup() { window.destroy(); window = null }
+
+    function test_anAgentThatIsGone() {
+        button("invite").clicked();
+        compare(window.waitingFor, "invite");
+        verify(!button("invite").enabled);
+        bridge.state = "";
+        tryVerify(() => !window.answered);
+        compare(window.waitingFor, "");
+        verify(!button("invite").visible);
+        // Back again: the button works.
+        ready();
+        tryVerify(() => button("invite").visible && button("invite").enabled);
+    }
+
+    function test_anAnswerIsTakenForItsOwnRequestOnly() {
+        button("invite").clicked();
+        // Asked meanwhile by the tray.
+        bridge.answer("disconnect", { ok: true });
+        wait(1100);
+        compare(window.step, "");
+        compare(window.waitingFor, "invite");
+        bridge.answer("invite", { link: "https://voidthrum.github.io/pholink/#x" });
+        tryCompare(window, "step", "invite");
+        compare(window.link, "https://voidthrum.github.io/pholink/#x");
+        compare(window.copied, "link");
+    }
+
+    function test_cancelThenInviteAgain() {
+        button("invite").clicked();
+        ready({ open: true });
+        bridge.answer("invite", { link: "#first" });
+        tryCompare(window, "step", "invite");
+        button("cancel").clicked();
+        button("invite").clicked();
+        bridge.answer("close_pairing", { ok: true });
+        wait(1100);
+        compare(window.step, "");
+        bridge.answer("invite", { link: "#second" });
+        tryCompare(window, "link", "#second");
+    }
+
+    function test_aPasswordIsMadeFirst() {
+        ready({ password: false });
+        tryVerify(() => !window.state.password);
+        button("invite").clicked();
+        compare(last().cmd, "new_password");
+        bridge.answer("new_password", { password: "abcd-efgh-jkmn" });
+        tryVerify(() => last().cmd === "invite");
+        compare(window.secret, "abcd-efgh-jkmn");
+    }
+
+    function test_whatWentWrongIsSaid() {
+        button("invite").clicked();
+        bridge.answer("invite", { error: "too many paired devices: revoke one first" });
+        tryVerify(() => window.problem !== "");
+        compare(window.step, "");
+        tryVerify(() => button("invite").enabled);
+    }
+
+    function test_theLinkToANewAddress() {
+        verify(!button("address").visible);
+        ready({ devices: [{ id: "1", name: "Chrome", last_used: 0 }] });
+        tryVerify(() => button("address").visible);
+        button("address").clicked();
+        compare(last().cmd, "address");
+        bridge.answer("address", { link: "#where" });
+        tryCompare(window, "copied", "address");
+        compare(window.step, "");
+    }
+
+    function test_closingTheWindowEndsTheInvitation() {
+        button("invite").clicked();
+        ready({ open: true });
+        bridge.answer("invite", { link: "#x" });
+        tryCompare(window, "step", "invite");
+        window.close();
+        compare(last().cmd, "close_pairing");
+        compare(window.secret, "");
+    }
+}

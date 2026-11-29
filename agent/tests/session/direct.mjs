@@ -45,6 +45,7 @@ let bad = 0;
 const check = (what, ok, more = '') => { if (!ok) bad++; console.log(ok ? 'ok  ' : 'FAIL', what, more); };
 const open = async (url) => { await c('Page.navigate', { url: 'about:blank' }); await c('Page.navigate', { url }); };
 
+await c('Page.addScriptToEvaluateOnNewDocument', { source: `window.used = null; window.fail = 0; window.tried = 0; const real = window.WebTransport; if (real) window.WebTransport = class extends real { createBidirectionalStream() { if (fail > 0) { fail--; tried++; window.failed = this; return Promise.reject(new Error('flapping')); } used = this; return super.createBidirectionalStream(); } };` });
 await c('Storage.clearDataForOrigin', { origin: SITE, storageTypes: 'all' });
 await open(`${SITE}/pholink/`);
 check('nothing yet: says how to begin', await until(on('empty')));
@@ -83,6 +84,44 @@ check('in by the password', await until(PICTURE));
 // Seen by the computer: text, as a phone's keyboard sends it.
 await ev(`(()=>{const k=document.getElementById('typing');document.getElementById('keys').click();k.value+='ab';k.dispatchEvent(new InputEvent('input'));})()`); await sleep(500);
 check('text arrives', /KeyPress.*\n[^]*KeyPress/.test(readFileSync(`${H}/events`, 'utf8').split('\n').slice(-12).join('\n')));
+// The very pixel, all over the screen.
+const lines = () => readFileSync(`${H}/events`, 'utf8').trim().split('\n');
+let off = 0; const seenAt = [];
+for (const [x, y] of [[1, 1], [333, 77], [500, 500], [641, 359], [1000, 600], [1279, 719], [777, 444]]) {
+  await c('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }); await sleep(120);
+  const at = lines().filter((l) => / Motion /.test(l)).pop().split(' ').slice(2, 4).map(Number);
+  seenAt.push(`${x},${y}:${at}`); if (at[0] !== x || at[1] !== y) off++;
+}
+check('the pointer is where it is, to the pixel', off === 0, seenAt.join(' '));
+// Keys still go to the computer after the menu was opened with the mouse.
+await ev(`document.getElementById('video').focus()`);
+const box = await ev(`(()=>{const r=document.getElementById('menuButton').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()`);
+for (const type of ['mousePressed', 'mouseReleased']) await c('Input.dispatchMouseEvent', { type, x: box[0], y: box[1], button: 'left', clickCount: 1 });
+await sleep(200); const opened = await ev(on('menu')); const from = lines().length;
+await c('Input.dispatchKeyEvent', { type: 'rawKeyDown', code: 'KeyZ', key: 'z', windowsVirtualKeyCode: 90 });
+await c('Input.dispatchKeyEvent', { type: 'keyUp', code: 'KeyZ', key: 'z', windowsVirtualKeyCode: 90 }); await sleep(300);
+check('keys work with the menu open', opened && lines().slice(from).some((l) => / KeyPress .* z$/.test(l)));
+for (const type of ['mousePressed', 'mouseReleased']) await c('Input.dispatchMouseEvent', { type, x: box[0], y: box[1], button: 'left', clickCount: 1 });
+// Another quality, how long that takes.
+const times = [];
+for (const q of ['sharp', 'auto', 'sharp', 'auto']) {
+  await sleep(1500);
+  const t1 = Date.now();
+  await ev(`(()=>{const q=document.getElementById('quality');q.value='${q}';q.dispatchEvent(new Event('change'))})()`);
+  await sleep(50); await until(PICTURE); times.push(Date.now() - t1);
+}
+console.log('another quality after ms', times.join(' '));
+// The network goes, and is not quite back at the first tries.
+await ev(`fail = 2; used.close()`);
+check('a connection that is lost is said to be', await until(`document.getElementById('state').textContent!==''`, 5), await text('state'));
+check('comes back by itself, without a password', await until(PICTURE) && await ev('tried') === 2 && await ev(`!document.getElementById('session').hidden`), await text('message'));
+check('what was of no use is closed', await ev(`Promise.race([failed.closed.then(() => true, () => true), new Promise((r) => setTimeout(r, 1500, false))])`));
+// A browser that refuses what it is offered.
+await ev(`(()=>{window.wasSet=RTCPeerConnection.prototype.setRemoteDescription;RTCPeerConnection.prototype.setRemoteDescription=function(){return Promise.reject(new Error('refused'))};const q=document.getElementById('quality');q.dispatchEvent(new Event('change'))})()`);
+check('a format that is refused is said to be', await until(`document.getElementById('state').textContent.length>20`), await text('state'));
+await ev(`RTCPeerConnection.prototype.setRemoteDescription=window.wasSet`); await sleep(1500);
+await ev(`document.getElementById('quality').dispatchEvent(new Event('change'))`);
+check('and the next one works', await until(PICTURE));
 // Copy and paste, turned on at the computer: from the next connection on.
 for (const name of ['clipboard-read', 'clipboard-write']) await c('Browser.setPermission', { permission: { name }, setting: 'granted', origin: SITE }, undefined);
 await ctl({ cmd: 'clipboard', on: true });
@@ -103,6 +142,23 @@ await ctl({ cmd: 'disconnect' });
 check('ended at the computer: password asked', await until(on('login')), await text('message'));
 await login(pw);
 check('in once more', await until(PICTURE));
+// Its address changed: what the browser remembers is of no use.
+const stored = (change) => ev(`(async () => { const b = await new Promise((r) => { const o = indexedDB.open('pholink', 1); o.onsuccess = () => r(o.result); }); const s = b.transaction('device', 'readwrite').objectStore('device'); const all = await new Promise((r) => { const q = s.getAll(); q.onsuccess = () => r(q.result); }); ${change} b.close(); return all.map((m) => m.addresses.join()).join(';'); })()`);
+await stored(`for (const m of all) s.put({ ...m, addresses: ['192.0.2.1'] }, m.place);`);
+const { link: address } = await ctl({ cmd: 'address' });
+const decoded = JSON.parse(Buffer.from(address.split('#')[1], 'base64url'));
+check('the link to the new address has no secret', !('s' in decoded));
+// Somebody else's idea of where it is: not kept, since nobody is there.
+await open(`${SITE}/pholink/#${Buffer.from(JSON.stringify({ ...decoded, a: ['192.0.2.7'] })).toString('base64url')}`);
+await until(`document.getElementById('message').textContent!==''`, 15);
+check('an address where it is not is not kept', await stored('') === '192.0.2.1', await stored(''));
+await open(`${SITE}/pholink/#${Buffer.from(JSON.stringify({ ...decoded, h: ['ab'.repeat(32)] })).toString('base64url')}`);
+check('a computer this browser is not paired with is said to be', await until(`document.getElementById('message').textContent!==''`), await text('message'));
+await open(address);
+check('the new address: the password is asked', await until(on('login')), await text('message'));
+await login(pw);
+check('and in, with no yes at the computer', await until(PICTURE));
+check('still one device there', (await ctl({ cmd: 'devices' })).devices.length === 1);
 const again = (await ctl({ cmd: 'invite' })).link;
 await open(`${SITE}/pholink/`);
 await open(again);

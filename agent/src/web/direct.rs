@@ -795,6 +795,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A link for browsers paired already opens nothing, and names no more
+    /// addresses than a page takes.
+    #[tokio::test]
+    async fn the_link_to_a_new_address_has_no_secret() {
+        use super::super::control::{answer, Request};
+        use base64::Engine;
+        let s = site().await;
+        *s.web.addresses.lock().unwrap() = (1..=40).map(|n| format!("https://192.168.1.{n}:6868")).collect();
+        let read = |made: Value| -> Value {
+            let link = made["link"].as_str().unwrap().split('#').nth(1).unwrap().to_string();
+            serde_json::from_slice(&base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(link).unwrap()).unwrap()
+        };
+        let link = read(answer(&s.web, Request::Address));
+        assert!(link.get("s").is_none() && !s.web.access.link_open(Instant::now()), "{link}");
+        assert_eq!((link["a"].as_array().unwrap().len(), link["h"].as_array().unwrap().len()), (16, 3));
+        let invite = read(answer(&s.web, Request::Invite));
+        assert_eq!(invite["s"].as_str().unwrap().len(), 32);
+        assert!(s.web.access.link_open(Instant::now()));
+        // Made while somebody is being invited, it takes nothing from them.
+        answer(&s.web, Request::Address);
+        assert!(s.web.access.pair_direct(invite["s"].as_str().unwrap(), "x", &Browser::new().public(), "192.168.1.5".parse().unwrap(), Instant::now()).is_ok());
+    }
+
     #[tokio::test]
     async fn one_window_too_many_is_told_so() {
         let s = site().await;

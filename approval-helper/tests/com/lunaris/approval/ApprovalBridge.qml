@@ -1,0 +1,24 @@
+import QtQuick
+
+// What the window asks of the agent, made up: the test looks at `asked` and
+// puts answers into `replies` and `state`.
+QtObject {
+    property var asked: []
+    property var replies: []
+    property string state: ""
+    property bool firewall: false
+
+    function control(request) { asked = asked.concat([JSON.parse(request)]) }
+    function takeReply() { if (replies.length === 0) return ""; var r = replies[0]; replies = replies.slice(1); return r }
+    function answer(cmd, what) { replies = replies.concat([JSON.stringify({ asked: cmd, answer: what })]) }
+    function status() { return state }
+    function showWanted() { return false }
+    function approvals() { return "[]" }
+    function answerApproval(id, accept) {}
+    function connected() { return state !== "" }
+    function managing() { return false }
+    function openManager() {}
+    function firewallWanted() { return firewall }
+    function openFirewall() {}
+    function notify(title, text, ms) {}
+}

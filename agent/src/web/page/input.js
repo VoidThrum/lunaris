@@ -37,14 +37,22 @@ const bytes = (size, write) => {
 };
 const i16 = (n) => Math.max(-32768, Math.min(32767, Math.round(n)));
 
-/** Where on the picture, 0 to 1; `sequence` orders what the network mixes up. */
-export const REFERENCE = 4096;
-export const absolute = (x, y, sequence) => bytes(13, (v) => {
+/** The pixel of a display `size` wide that is at `part` (0 to 1) of it. (A
+ *  fraction of a whole pixel may come out a hair below it.) */
+export const pixel = (part, size) => Math.max(0, Math.min(size - 1, Math.floor(part * size + 1e-6)));
+
+/** Where on the picture, 0 to 1, in pixels of the display it shows: the
+ *  computer multiplies by the display's size, divides by what is sent as it,
+ *  and drops the rest. With any other size the pointer is a pixel off now and
+ *  then. `sequence` orders what the network mixes up. */
+export const absolute = (x, y, sequence, size) => bytes(13, (v) => {
+  const w = Math.max(1, i16(size.width));
+  const h = Math.max(1, i16(size.height));
   v.setUint8(0, 1);
-  v.setInt16(1, i16(x * REFERENCE));
-  v.setInt16(3, i16(y * REFERENCE));
-  v.setInt16(5, REFERENCE);
-  v.setInt16(7, REFERENCE);
+  v.setInt16(1, pixel(x, w));
+  v.setInt16(3, pixel(y, h));
+  v.setInt16(5, w);
+  v.setInt16(7, h);
   v.setUint32(9, sequence >>> 0);
 });
 export const relative = (dx, dy) => bytes(5, (v) => { v.setUint8(0, 0); v.setInt16(1, i16(dx)); v.setInt16(3, i16(dy)); });

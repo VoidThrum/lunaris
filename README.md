@@ -90,6 +90,8 @@ Only one device controls the computer at a time. If a second one tries, the pers
 
 After that, open [voidthrum.github.io/pholink](https://voidthrum.github.io/pholink/) on the other device, choose the computer and type its password.
 
+If the computer's address changes, click "Copy link to new address" in its window and open that link in the paired browser.
+
 If the link does not work in your browser, click "Other ways" in the window. You then use a page that computer A serves itself at `https://<address>:6868`, and compare its certificate once.
 
 | Browser | By link |
@@ -104,6 +106,7 @@ PhoLink uses TCP 6868 and UDP 6868-6888. If ufw is on, the window offers to open
 |---|---|
 | `pholink pair` | add a device by a link (`--code`, `--link`: for the page the computer serves itself) |
 | `pholink devices`, `revoke <id>` | list, remove devices |
+| `pholink address` | a link that tells a paired browser the new address |
 | `pholink password [--random]` | change the password, sign every device out |
 | `pholink status` | addresses and state |
 | `pholink set clipboard on` | share the clipboard (off by default) |

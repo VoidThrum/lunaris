@@ -314,7 +314,7 @@ export class Viewer {
   button(number, down, e) {
     this.held.button(number, down);
     const p = e && document.pointerLockElement !== this.video ? this.at(e) : null;
-    if (p) this.out('mouse_reliable', input.absolute(p[0], p[1], ++this.sequence));
+    if (p) this.out('mouse_reliable', this.position(p));
     this.out('mouse_reliable', input.button(number, down));
   }
 
@@ -331,9 +331,15 @@ export class Viewer {
     return input.onPicture(e.clientX, e.clientY, this.video.getBoundingClientRect(), size.width, size.height);
   }
 
+  position(p) {
+    const display = this.displays.find((d) => d.id === this.display);
+    const size = display?.width > 0 && display.height > 0 ? display : { width: this.video.videoWidth, height: this.video.videoHeight };
+    return input.absolute(p[0], p[1], ++this.sequence, size);
+  }
+
   move(e) {
     const p = this.at(e);
-    if (p) this.out('mouse_absolute', input.absolute(p[0], p[1], ++this.sequence), true);
+    if (p) this.out('mouse_absolute', this.position(p), true);
   }
 
   listen() {
@@ -376,7 +382,7 @@ export class Viewer {
       const n = this.wheel.take(e.deltaX, e.deltaY, e.deltaMode);
       if (!n) return;
       const p = locked() ? null : this.at(e);
-      if (p) this.out('mouse_reliable', input.absolute(p[0], p[1], ++this.sequence));
+      if (p) this.out('mouse_reliable', this.position(p));
       this.out('mouse_reliable', input.wheel(n[0], n[1]));
     }, { passive: false });
 

@@ -4,8 +4,7 @@ import QtQuick.Layouts
 
 // Someone connected without the password: let them in? (the agent running
 // as a daemon asks over its channel, see approval-helper/src/pending.rs and
-// agent approval.rs). The same question, wording and behaviour as the
-// Lunaris app's (client-qml/qml/main.qml): the window comes up,
+// agent approval.rs). The window comes up with
 // Accept/Decline, declined by the agent when nobody answers in time.
 Popup {
     id: dialog
@@ -25,7 +24,7 @@ Popup {
     closePolicy: Popup.NoAutoClose
     padding: 20
 
-    // The texts of client-qml/qml/I18n.qml; Vietnamese when the system is.
+    // Vietnamese when the system is.
     readonly property bool vi: Qt.locale().name.indexOf("vi") === 0
     readonly property var viText: ({
         "Someone wants to transfer files": "Có người muốn truyền file",

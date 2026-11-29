@@ -12,8 +12,13 @@ test('a link is read', () => {
   assert.deepEqual(readLink(made(link)), { name: 'máy-tính', port: 6868, addresses: link.a, hashes: link.h, secret: link.s });
 });
 
+test('a link without a secret says where a computer is', () => {
+  const { s: _, ...where } = link;
+  assert.deepEqual(readLink(made(where)), { name: 'máy-tính', port: 6868, addresses: link.a, hashes: link.h, secret: null });
+});
+
 test('anything else is none', () => {
   for (const bad of ['', '#', '#x', '#!!', made([]), made(null), made({ ...link, n: 1 }), made({ ...link, p: 0 }), made({ ...link, p: 70000 }),
     made({ ...link, a: [] }), made({ ...link, a: ['evil.example'] }), made({ ...link, a: ['1.2.3.4/x?'] }), made({ ...link, a: Array(17).fill('1.1.1.1') }),
-    made({ ...link, h: [] }), made({ ...link, h: ['ab'] }), made({ ...link, s: 'x' })]) assert.equal(readLink(bad), null, bad);
+    made({ ...link, h: [] }), made({ ...link, h: ['ab'] }), made({ ...link, s: 'x' }), made({ ...link, s: null }), made({ ...link, s: '' })]) assert.equal(readLink(bad), null, bad);
 });

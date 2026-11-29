@@ -30,7 +30,7 @@ QApplication *g_app = nullptr;
 QSystemTrayIcon *g_tray = nullptr;
 bool g_only_the_program = false;
 
-// The texts of client-qml/qml/I18n.qml; Vietnamese when the system is.
+// Vietnamese when the system is.
 QString text(const char *en, const char *vi) {
     return QString::fromUtf8(QLocale::system().name().startsWith(QLatin1String("vi")) ? vi : en);
 }

@@ -1,7 +1,7 @@
 pragma Singleton
 import QtQuick
 
-// Design tokens shared with the web client (web/src/App.css) and client-qml/qml/Theme.qml.
+// Colours and sizes (from Lunaris).
 // Theme.*       follows the OS light/dark preference (or `mode`).
 // Theme.live.*  is always dark — used by the streaming UI so nothing glares
 //               around the video.

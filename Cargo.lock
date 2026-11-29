@@ -25,7 +25,7 @@ dependencies = [
 
 [[package]]
 name = "agent"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "anyhow",
  "approval-channel",
@@ -174,7 +174,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "approval-channel"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "libc",
  "serde",
@@ -186,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "approval-helper"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "approval-channel",
  "cxx",
@@ -761,7 +761,7 @@ dependencies = [
 
 [[package]]
 name = "common"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "base64 0.23.1",
  "serde",
@@ -4370,7 +4370,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "updater"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "base64 0.23.1",
  "libc",

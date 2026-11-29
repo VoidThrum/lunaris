@@ -127,6 +127,8 @@ enum Command {
         #[arg(long, conflicts_with_all = ["trust_network", "code"])]
         link: bool,
     },
+    /// A link for paired browsers, after this computer's address changed
+    Address,
     /// The devices that may connect
     Devices,
     /// Remove a device; what it has open ends at once
@@ -276,6 +278,7 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
     match &args.command {
         Some(Command::Status) => return cli::status(&config_path).await,
         Some(Command::Pair { trust_network, code, link }) => return cli::pair(&config_path, *trust_network, *code, *link),
+        Some(Command::Address) => return cli::address(&config_path),
         Some(Command::Devices) => return cli::devices(&config_path),
         Some(Command::Revoke { id }) => return cli::revoke(&config_path, id),
         Some(Command::Password { random }) => return cli::password(&config_path, *random),
@@ -572,9 +575,16 @@ async fn run_session_logic(
                     let now = get_current_time_ms();
                     let elapsed = now.saturating_sub(last_stop);
                     if elapsed < 1200 {
-                        let sleep_ms = 1200 - elapsed;
-                        info!("Previous stream was stopped recently ({}ms ago). Delaying new stream setup by {}ms to prevent encoder conflicts...", elapsed, sleep_ms);
-                        tokio::time::sleep(std::time::Duration::from_millis(sleep_ms)).await;
+                        let longest = std::time::Duration::from_millis(1200 - elapsed);
+                        let from = std::time::Instant::now();
+                        // As long as the encoder is in use. On Windows, where
+                        // drivers may hold on to it for longer, all of it.
+                        if cfg!(target_os = "windows") {
+                            tokio::time::sleep(longest).await;
+                        } else {
+                            media_hub::all_ended(longest).await;
+                        }
+                        info!("The previous stream stopped {}ms ago: waited {}ms for its encoder", elapsed, from.elapsed().as_millis());
                     }
                 }
 

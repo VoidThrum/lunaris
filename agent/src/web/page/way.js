@@ -71,7 +71,10 @@ class Wire {
     }
     try {
       return new Wire(first, await first.createBidirectionalStream());
-    } catch { throw new Unreachable(); }
+    } catch {
+      first.close();
+      throw new Unreachable();
+    }
   }
 
   constructor(transport, stream) {
@@ -233,6 +236,8 @@ export const readLink = (hash) => {
     const text = atob(hash.replace(/^#/, '').replace(/-/g, '+').replace(/_/g, '/'));
     const link = JSON.parse(new TextDecoder().decode(Uint8Array.from(text, (c) => c.charCodeAt(0))));
     const place = readPlace(link);
+    // Without a secret it only says where a computer is now.
+    if (place && link.s === undefined) return { ...place, secret: null };
     return place && /^[0-9a-f]{32}$/.test(link.s) ? { ...place, secret: link.s } : null;
   } catch { return null; }
 };

@@ -183,6 +183,31 @@ fn add_viewer(p: &mut Pipeline, pipeline: &Arc<Mutex<Pipeline>>) -> (mpsc::Recei
     (events_rx, commands_tx, viewer)
 }
 
+/// Pipelines that run, or have not let their encoder go yet.
+static RUNNING: LazyLock<tokio::sync::watch::Sender<usize>> = LazyLock::new(|| tokio::sync::watch::channel(0).0);
+
+/// Counts its pipeline until it is gone, however it ends.
+struct Running;
+
+impl Running {
+    fn new() -> Self {
+        RUNNING.send_modify(|n| *n += 1);
+        Self
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        RUNNING.send_modify(|n| *n = n.saturating_sub(1));
+    }
+}
+
+/// Waits until no pipeline holds an encoder, at most `longest`.
+pub async fn all_ended(longest: Duration) {
+    let mut running = RUNNING.subscribe();
+    let _ = tokio::time::timeout(longest, running.wait_for(|n| *n == 0)).await;
+}
+
 /// Starts a pipeline for `screen`, its events handed out to its viewers.
 fn start(screen: &str, config: StreamConfig) -> (u64, Arc<Mutex<Pipeline>>) {
     // A game loading the computer must not starve the stream (stream_priority.rs).
@@ -190,7 +215,9 @@ fn start(screen: &str, config: StreamConfig) -> (u64, Arc<Mutex<Pipeline>>) {
     let (media, mut events, commands) = MediaPipeline::new(config.clone());
     let id = next_id();
     let display_for_run = screen.to_string();
+    let running = Running::new();
     let run = tokio::spawn(async move {
+        let _running = running;
         info!("Running lunaris-media pipeline...");
         if let Err(e) = media.run(&display_for_run).await {
             tracing::error!("Media pipeline exited with error: {:?}", e);
@@ -359,6 +386,36 @@ mod tests {
 
     fn config() -> StreamConfig {
         StreamConfig { bitrate_kbps: 20_000, fps: 60, ..StreamConfig::default() }
+    }
+
+    #[tokio::test]
+    async fn a_new_stream_waits_for_the_encoder_and_no_longer() {
+        let wait = || async {
+            let from = Instant::now();
+            all_ended(Duration::from_millis(600)).await;
+            from.elapsed()
+        };
+        assert!(wait().await < Duration::from_millis(100), "nothing runs");
+        let one = Running::new();
+        let task = tokio::spawn(async move {
+            let _one = one;
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        });
+        let took = wait().await;
+        assert!((Duration::from_millis(120)..Duration::from_millis(450)).contains(&took), "{took:?}");
+        task.await.unwrap();
+        // One that does not end does not hold it up for ever, and an aborted
+        // one counts no more.
+        let stuck = Running::new();
+        let task = tokio::spawn(async move {
+            let _stuck = stuck;
+            std::future::pending::<()>().await
+        });
+        tokio::task::yield_now().await;
+        assert!(wait().await >= Duration::from_millis(590));
+        task.abort();
+        let _ = task.await;
+        assert!(wait().await < Duration::from_millis(100));
     }
 
     #[test]

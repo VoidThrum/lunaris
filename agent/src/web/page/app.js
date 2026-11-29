@@ -133,7 +133,7 @@ const unreachable = async () => {
   if ((await localNetwork()) === 'denied') return t('Trình duyệt đang chặn trang này truy cập mạng nội bộ. Bấm biểu tượng bên trái địa chỉ trang, bật quyền mạng nội bộ, rồi thử lại.');
   // (It has WebTransport, and refuses these connections.)
   if (/Firefox\//.test(navigator.userAgent)) return NO_LINKS();
-  return t('Không tìm thấy {0}. Kiểm tra máy đó đang bật, PhoLink đang chạy, và hai máy chung mạng Wi-Fi hoặc VPN.', me?.name ?? '');
+  return t('Không tìm thấy {0}. Kiểm tra máy đó đang bật, PhoLink đang chạy, và hai máy chung mạng Wi-Fi hoặc VPN. Nếu máy đó đã đổi địa chỉ, bấm “Copy link địa chỉ mới” ở đó.', me?.name ?? '');
 };
 
 /** Runs what the person asked for; says what went wrong. */
@@ -165,6 +165,7 @@ const byLink = async (link, mine) => {
   let w = way;
   if (DIRECT) {
     if (link === 'broken') { await begin(t('Link này hỏng. Xin link mới từ máy kia.')); return; }
+    if (!link.secret) { await newAddress(link, mine); return; }
     w = await reach(link, mine);
     secret = link.secret;
   }
@@ -179,7 +180,7 @@ const byLink = async (link, mine) => {
     Object.assign(who, { place: crypto.randomUUID(), name: link.name, addresses: link.addresses, port: link.port, hashes: link.hashes });
     // Paired again: in the place of the old one. The same computer is who has
     // a certificate of it, which the browser just checked; not who says so.
-    for (const old of await all()) if (link.hashes.every((h) => old.hashes.includes(h))) await forget(old);
+    for (const old of await all()) if (same(old, link)) await forget(old);
   }
   await keep(who);
   still(mine);
@@ -188,6 +189,27 @@ const byLink = async (link, mine) => {
   still(mine);
   if (about) await entered(w, who, about, mine);
   else askPassword();
+};
+
+/** Whether `who` is the computer a link names: by its certificates, all of
+ *  them, not by what it calls itself. */
+const same = (who, link) => link.hashes.every((h) => who.hashes.includes(h));
+
+/** A link that only says where a paired computer is now. Kept once the
+ *  computer was reached there (the browser checked its certificate): such a
+ *  link can come from anybody. */
+const newAddress = async (link, mine) => {
+  const who = (await all()).find((m) => same(m, link));
+  still(mine);
+  if (!who) { await begin(t('Trình duyệt này chưa được ghép với {0}. Ở máy đó, bấm “Cho máy khác điều khiển”.', link.name)); return; }
+  const found = { ...who, addresses: link.addresses, port: link.port };
+  const w = await reach(found, mine);
+  const known = await w.known(found.id);
+  still(mine);
+  if (!known) { await removed(found, mine); return; }
+  await keep(found);
+  still(mine);
+  askPassword();
 };
 
 /** Where one starts: the computers here, or this computer's sign-in. */
