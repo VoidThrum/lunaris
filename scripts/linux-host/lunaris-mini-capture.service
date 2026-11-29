@@ -9,7 +9,7 @@
 # See docs/linux-capture-service.md in the Lunaris sources.
 [Unit]
 Description=Lunaris Mini capture service (unattended screen capture)
-Documentation=https://github.com/VoidThrum/lunaris/blob/main/docs/linux-capture-service.md
+Documentation=https://github.com/VoidThrum/lunaris-mini/blob/main/docs/linux-capture-service.md
 After=systemd-logind.service
 
 [Service]

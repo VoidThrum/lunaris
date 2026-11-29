@@ -8,7 +8,7 @@
 # A computer without a desktop uses lunaris-mini-system.service instead.
 [Unit]
 Description=Lunaris Mini
-Documentation=https://github.com/VoidThrum/lunaris
+Documentation=https://github.com/VoidThrum/lunaris-mini
 PartOf=graphical-session.target
 
 [Service]
