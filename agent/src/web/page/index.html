@@ -38,14 +38,16 @@
   <button id="back" class="quiet" type="button" data-t hidden>Quay lại</button>
 </main>
 <div id="session" hidden>
-  <video id="video" tabindex="0" autoplay playsinline disablepictureinpicture></video>
-  <textarea id="typing" aria-hidden="true" tabindex="-1" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+  <div id="stage">
+    <video id="video" tabindex="0" autoplay playsinline disablepictureinpicture></video>
+    <div id="pointer" hidden><img id="pointerImage" alt="" hidden><svg id="pointerArrow" viewBox="0 0 20 24" aria-hidden="true"><path d="M1 1v18l4.6-4.2 2.9 6.7 3-1.3-2.9-6.6H15z"/></svg></div>
+    <textarea id="typing" data-label="Bàn phím" tabindex="-1" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" enterkeyhint="enter"></textarea>
+  </div>
   <p id="state" role="status"></p>
   <p id="hint" hidden></p>
   <div id="bar">
     <button id="menuButton" type="button" data-label="Tùy chọn" aria-expanded="false">☰</button>
     <span id="name"></span>
-    <button id="keys" type="button" data-label="Bàn phím">⌨</button>
     <button id="full" type="button" data-label="Toàn màn hình">⛶</button>
     <button id="leave" type="button" data-label="Ngắt">✕</button>
   </div>
@@ -55,6 +57,59 @@
     <button id="sound" type="button" aria-pressed="false" data-t>Tiếng</button>
     <button id="cad" type="button">Ctrl+Alt+Del</button>
     <button id="lock" type="button" data-t>Chế độ game (khóa chuột)</button>
+  </div>
+  <p id="stats" hidden></p>
+  <div id="footer">
+    <button id="phoneLeave" type="button" data-label="Ngắt"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    <button id="settings" type="button" data-label="Cài đặt hình"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg></button>
+    <button id="keys" type="button" data-label="Bàn phím"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12h.01M18 12h.01M7 15h10"/></svg></button>
+    <button id="touchMode" type="button" data-label="Chuột cảm ứng"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 2v10M5 10h14"/></svg></button>
+    <button id="phoneSound" type="button" data-label="Tiếng"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path class="on" d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/><path class="off" d="M22 9l-6 6M16 9l6 6"/></svg></button>
+    <button id="phoneFull" type="button" data-label="Toàn màn hình"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button>
+    <button id="statsButton" type="button" data-label="Chỉ số"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 20V10M12 20V4M6 20v-6"/></svg></button>
+    <button id="more" type="button" data-label="Bảng điều khiển"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/></svg></button>
+    <button id="hideFooter" type="button" data-label="Ẩn thanh nút"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+  </div>
+  <button id="pull" type="button" data-label="Hiện thanh nút" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 15l-6-6-6 6"/></svg></button>
+  <div id="keysBar">
+    <button id="hideKeys" type="button" data-label="Ẩn bàn phím"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+    <div id="keysRow"></div>
+  </div>
+  <div id="sheet" hidden>
+    <div id="sheetCard" role="dialog" data-label="Bảng điều khiển">
+      <header><h2 data-t>Bảng điều khiển</h2><button id="sheetClose" type="button" data-label="Đóng"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
+      <h3 data-t>Điều khiển bằng</h3>
+      <div id="modes" role="radiogroup">
+        <button id="modeTrackpad" type="button" role="radio"><strong data-t>Chuột cảm ứng</strong><span data-t>Di con trỏ như bàn di chuột laptop</span></button>
+        <button id="modeDirect" type="button" role="radio"><strong data-t>Chạm trực tiếp</strong><span data-t>Bấm đúng chỗ chạm</span></button>
+      </div>
+      <ul data-mode="trackpad">
+        <li><span data-t>Kéo một ngón</span><span data-t>Di con trỏ</span></li>
+        <li><span data-t>Chạm</span><span data-t>Bấm chuột trái</span></li>
+        <li><span data-t>Chạm rồi chạm giữ và kéo</span><span data-t>Kéo thả</span></li>
+        <li><span data-t>Giữ lâu, hoặc chạm hai ngón</span><span data-t>Chuột phải</span></li>
+        <li><span data-t>Kéo hai ngón</span><span data-t>Cuộn</span></li>
+        <li><span data-t>Chụm hai ngón</span><span data-t>Phóng to, thu nhỏ</span></li>
+      </ul>
+      <ul data-mode="direct" hidden>
+        <li><span data-t>Chạm</span><span data-t>Bấm chỗ đó</span></li>
+        <li><span data-t>Chạm rồi chạm giữ và kéo</span><span data-t>Kéo thả</span></li>
+        <li><span data-t>Giữ lâu, hoặc chạm hai ngón</span><span data-t>Chuột phải</span></li>
+        <li><span data-t>Kéo một ngón</span><span data-t>Dời hình khi đang phóng to</span></li>
+        <li><span data-t>Kéo hai ngón</span><span data-t>Cuộn</span></li>
+        <li><span data-t>Chụm hai ngón</span><span data-t>Phóng to, thu nhỏ</span></li>
+      </ul>
+      <label data-mode="direct" hidden><span><strong data-t>Bấm phía trên ngón tay</strong><span data-t>Bấm cao hơn chỗ chạm 40 px để ngón tay không che.</span></span><input id="above" type="checkbox"></label>
+      <h3 data-t>Thao tác</h3>
+      <div id="actions">
+        <button id="sheetKeys" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12h.01M18 12h.01M7 15h10"/></svg><span data-t>Bàn phím</span></button>
+        <button id="resetZoom" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6"/></svg><span data-t>Về cỡ gốc</span></button>
+        <button id="sheetSound" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path class="on" d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/><path class="off" d="M22 9l-6 6M16 9l6 6"/></svg><span data-t>Tiếng</span></button>
+        <button id="sheetFull" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg><span data-t>Toàn màn hình</span></button>
+        <button id="sheetSettings" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg><span data-t>Cài đặt hình</span></button>
+        <button id="sheetLeave" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v9M6.3 7.5a8 8 0 1 0 11.4 0"/></svg><span data-t>Ngắt</span></button>
+      </div>
+    </div>
   </div>
 </div>
 <script src="./app.js" type="module"></script>

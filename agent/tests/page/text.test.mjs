@@ -8,7 +8,7 @@ const page = (name) => readFileSync(new URL(`../../src/web/page/${name}`, import
 
 test('everything the page says is in both languages', () => {
   const said = new Set();
-  for (const name of ['app.js', 'viewer.js']) for (const m of page(name).matchAll(/\bt\('([^']+)'/g)) said.add(m[1]);
+  for (const name of ['app.js', 'viewer.js', 'phone.js']) for (const m of page(name).matchAll(/\bt\('([^']+)'/g)) said.add(m[1]);
   for (const m of page('index.html').matchAll(/data-t(?: hidden)?>([^<]+)</g)) said.add(m[1]);
   for (const m of page('index.html').matchAll(/data-label="([^"]+)"/g)) said.add(m[1]);
   assert.ok(said.size > 40);

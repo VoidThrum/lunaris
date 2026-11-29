@@ -54,6 +54,10 @@ their licences are MIT, Apache-2.0, BSD, ISC, Zlib, Unicode or MPL-2.0.
   (https://github.com/moonlight-stream/moonlight-qt, GPL-3.0) and RustDesk
   (https://github.com/rustdesk/rustdesk, AGPL-3.0); the key table is Lunaris's.
 
+- `agent/src/web/page/touch.js`, `phone.js`: Lunaris's touch control, which
+  follows RustDesk's mobile client (https://github.com/rustdesk/rustdesk,
+  AGPL-3.0).
+
 ## Hardware encoders and drivers
 
 Hardware encoders (VAAPI, NVENC, AMF, Quick Sync) and NvFBC run in the GPU

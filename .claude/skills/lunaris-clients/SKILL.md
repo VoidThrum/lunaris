@@ -7,6 +7,8 @@ description: Use when working on the browser page of PhoLink - viewer.js, input.
 
 Plain ES modules, no build step. `agent/tests/page/run.sh`. Put logic without DOM in `input.js`. Every text goes through `t()` (`text.js`, a test finds what is missing); what reaches the computer through `way.js` (`Served`, `Direct`). `agent/tests/session/direct.mjs` runs the page as it is on GitHub.
 
+`phone.js` and `touch.js` are what Lunaris has for phones (StreamPlayer.tsx, touchGestures.ts at 6f588f2): touchpad with a drawn pointer, direct touch, the bar, the sheet, the keys bar. It was left out once without being asked for; do not cut it. Whether something is seen on a phone is checked on the screenshot, not by its DOM.
+
 ## Data channels (the agent creates them)
 
 | Label | Delivery | Content |

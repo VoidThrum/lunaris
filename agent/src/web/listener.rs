@@ -445,6 +445,8 @@ fn router(shared: Shared) -> Router {
         .route("/input.js", file(include_str!("page/input.js"), "text/javascript; charset=utf-8"))
         .route("/viewer.js", file(include_str!("page/viewer.js"), "text/javascript; charset=utf-8"))
         .route("/text.js", file(include_str!("page/text.js"), "text/javascript; charset=utf-8"))
+        .route("/phone.js", file(include_str!("page/phone.js"), "text/javascript; charset=utf-8"))
+        .route("/touch.js", file(include_str!("page/touch.js"), "text/javascript; charset=utf-8"))
         .route("/way.js", file(include_str!("page/way.js"), "text/javascript; charset=utf-8"))
         .route("/style.css", file(include_str!("page/style.css"), "text/css; charset=utf-8"))
         .route("/api/state", get(state))

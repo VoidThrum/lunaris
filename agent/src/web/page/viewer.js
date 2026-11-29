@@ -1,5 +1,6 @@
 // The picture, sound and input of a session.
 import * as input from './input.js';
+import { Phone } from './phone.js';
 import { t } from './text.js';
 
 const $ = (id) => document.getElementById(id);
@@ -55,6 +56,7 @@ export class Viewer {
     this.displays = [];
     this.zoom = { scale: 1, x: 0, y: 0 };
     this.listen();
+    this.phone = new Phone(this, (target, name, handler, options = {}) => target.addEventListener(name, handler, { signal: this.stop.signal, ...options }));
     this.connect();
     this.hint();
   }
@@ -216,6 +218,7 @@ export class Viewer {
     this.menu(false);
     this.zoom = { scale: 1, x: 0, y: 0 };
     this.place();
+    this.phone.end();
     this.video.srcObject = null;
     document.exitPointerLock?.();
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -241,6 +244,7 @@ export class Viewer {
     this.shown = input.shownSize(decoded, this.picture);
     const right = decoded.width - this.shown.width;
     const bottom = decoded.height - this.shown.height;
+    this.phone.fit();
     this.video.style.objectViewBox = right || bottom ? `inset(0 ${right}px ${bottom}px 0)` : '';
   }
 
@@ -255,7 +259,9 @@ export class Viewer {
       if (c.seq < this.cursorSeq) return;
       this.cursorSeq = c.seq;
     }
-    if (c.image) this.shape = this.drawn(c.image);
+    const drawn = c.image ? this.drawn(c.image) : null;
+    if (drawn) this.shape = drawn.css;
+    this.phone.host(c, drawn?.url ? drawn : null);
     const moving = this.hostOs === 'windows' && c.in_window_move_size && this.held.buttons.length > 0;
     const css = !c.visible || moving ? 'none' : this.shape ?? 'default';
     if (css !== this.css) { this.css = css; this.video.style.cursor = css; }
@@ -264,15 +270,17 @@ export class Viewer {
   /** The computer's pointer as a CSS cursor: the system moves it, at once. */
   drawn(image) {
     const { width, height } = image;
-    if (!(width > 0 && height > 0 && width <= 128 && height <= 128)) return 'default';
+    if (!(width > 0 && height > 0 && width <= 128 && height <= 128)) return { css: 'default' };
     const raw = Uint8ClampedArray.from(atob(image.rgba), (c) => c.charCodeAt(0));
-    if (raw.length !== width * height * 4) return 'default';
+    if (raw.length !== width * height * 4) return { css: 'default' };
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
     canvas.getContext('2d').putImageData(new ImageData(raw, width, height), 0, 0);
     const at = (v, max) => Math.max(0, Math.min(max - 1, v | 0));
-    return `url(${canvas.toDataURL()}) ${at(image.hotspot_x, width)} ${at(image.hotspot_y, height)}, default`;
+    const url = canvas.toDataURL();
+    const [x, y] = [at(image.hotspot_x, width), at(image.hotspot_y, height)];
+    return { css: `url(${url}) ${x} ${y}, default`, url, x, y };
   }
 
   // ---- Clipboard (only when it is on at the computer) ----
@@ -386,63 +394,6 @@ export class Viewer {
       this.out('mouse_reliable', input.wheel(n[0], n[1]));
     }, { passive: false });
 
-    // Touch: tap clicks, a long press is the right button, a drag drags, two
-    // fingers scroll, or zoom when they move apart.
-    const between = (e) => Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
-    let touch = null;
-    on(v, 'touchstart', (e) => {
-      e.preventDefault();
-      clearTimeout(touch?.timer);
-      if (e.touches.length === 2) {
-        if (touch?.down) this.button(1, false);
-        touch = { two: true, x: e.touches[0].clientX, y: e.touches[0].clientY, apart: between(e) };
-      } else if (e.touches.length === 1) {
-        const t = e.touches[0];
-        const mine = { clientX: t.clientX, clientY: t.clientY, x: t.clientX, y: t.clientY };
-        mine.timer = setTimeout(() => { mine.right = true; this.button(3, true, mine); this.button(3, false); }, 500);
-        touch = mine;
-      }
-    }, { passive: false });
-    on(v, 'touchmove', (e) => {
-      e.preventDefault();
-      const t = e.touches[0];
-      if (!touch) return;
-      if (touch.two && e.touches.length > 1) {
-        const apart = between(e);
-        const x = (e.touches[0].clientX + e.touches[1].clientX) / 2;
-        const y = (e.touches[0].clientY + e.touches[1].clientY) / 2;
-        if (!touch.pinch && Math.abs(apart - touch.apart) > 40) Object.assign(touch, { pinch: true, apart, mx: x, my: y });
-        if (touch.pinch) {
-          this.zoom = input.pinched(this.zoom, apart / touch.apart, x, y, x - touch.mx, y - touch.my, v.offsetWidth, v.offsetHeight);
-          Object.assign(touch, { apart, mx: x, my: y });
-          this.place();
-          return;
-        }
-        const n = this.wheel.take(touch.x - t.clientX, touch.y - t.clientY, 0);
-        touch.x = t.clientX;
-        touch.y = t.clientY;
-        if (n) this.out('mouse_reliable', input.wheel(n[0], n[1]));
-      } else if (!touch.two && !touch.right) {
-        if (!touch.down && Math.hypot(t.clientX - touch.x, t.clientY - touch.y) > 10) {
-          clearTimeout(touch.timer);
-          touch.down = true;
-          this.button(1, true, touch);
-        }
-        if (touch.down) this.move(t);
-      }
-    }, { passive: false });
-    const lifted = (e) => {
-      e.preventDefault();
-      clearTimeout(touch?.timer);
-      if (touch && !touch.two && !touch.right) {
-        if (!touch.down && e.type === 'touchend') this.button(1, true, touch);
-        if (this.held.buttons.includes(1)) this.button(1, false);
-      }
-      if (!e.touches.length) touch = null;
-    };
-    on(v, 'touchend', lifted, { passive: false });
-    on(v, 'touchcancel', lifted, { passive: false });
-
     const mac = /Mac/.test(navigator.platform);
     const typed = (e, down) => {
       if (document.activeElement !== v && document.activeElement !== document.body) return;
@@ -480,34 +431,9 @@ export class Viewer {
     on(document, 'pointerlockchange', () => { if (!locked()) this.letGo(); });
     on(v, 'resize', () => this.fit());
 
-    // ---- Keyboard of a phone ----
-    const typing = $('typing');
-    on($('keys'), 'click', () => {
-      if (document.activeElement === typing) { v.focus(); return; }
-      typing.value = input.BLANK;
-      typing.focus();
-      typing.setSelectionRange(1, 1);
-    });
-    // (Or the button would take the focus, and the keyboard go, before the click.)
-    for (const id of ['keys', 'menuButton', 'full']) on($(id), 'pointerdown', (e) => e.preventDefault());
-    let before = input.BLANK;
-    on(typing, 'focus', () => { before = input.BLANK; });
-    on(typing, 'input', (e) => {
-      const { erase, text } = input.typed(before, typing.value);
-      before = typing.value;
-      for (let i = 0; i < erase; i++) { this.key(8, true); this.key(8, false); }
-      for (const part of text.split(/(\n)/)) {
-        if (part === '\n') { this.key(13, true); this.key(13, false); } else for (const piece of input.pieces(part)) this.out('keyboard', input.text(piece));
-      }
-      // Never empty (an empty one says nothing of Backspace), never long.
-      if (!e.isComposing && (!typing.value.startsWith(input.BLANK) || typing.value.length > 200)) {
-        typing.value = input.BLANK;
-        before = input.BLANK;
-      }
-    });
-
     // ---- Toolbar ----
     const bar = $('bar');
+    for (const id of ['menuButton', 'full']) on($(id), 'pointerdown', (e) => e.preventDefault());
     on($('menuButton'), 'click', () => this.menu($('menu').hidden));
     on(v, 'pointerdown', () => this.menu(false));
     // Held by the name it goes aside: it must not cover what is needed there.
@@ -534,11 +460,20 @@ export class Viewer {
       this.tell(t('Nhấn Esc để thả chuột.'));
       Promise.resolve(v.requestPointerLock({ unadjustedMovement: true })).catch(() => v.requestPointerLock());
     });
-    const sound = () => { $('sound').setAttribute('aria-pressed', String(!v.muted)); };
-    on($('sound'), 'click', () => { v.muted = !v.muted; sound(); v.focus(); });
+    const sound = () => {
+      for (const id of ['sound', 'phoneSound', 'sheetSound']) $(id).setAttribute('aria-pressed', String(!v.muted));
+    };
+    on($('sound'), 'click', () => { v.muted = !v.muted; keep('muted', v.muted ? '1' : ''); sound(); v.focus(); });
     // Browsers play sound only after the person did something here.
     v.muted = true;
-    on(v, 'mousedown', () => { v.muted = false; sound(); }, { once: true });
+    let heard = false;
+    this.heard = () => {
+      if (heard) return;
+      heard = true;
+      v.muted = setting('muted', '') === '1';
+      sound();
+    };
+    on(v, 'mousedown', this.heard);
     sound();
     on($('cad'), 'click', () => {
       for (const vk of [0xA2, 0xA4, 0x2E]) this.key(vk, true);
@@ -578,10 +513,10 @@ export class Viewer {
 
   /** How this is used, the first time. */
   hint() {
-    const touch = matchMedia('(any-pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches;
-    const name = touch ? 'hint_touch' : 'hint_mouse';
+    const touch = $('session').classList.contains('phone');
+    const name = touch ? 'hint_touchpad' : 'hint_mouse';
     if (setting(name, '')) return;
     keep(name, '1');
-    this.tell(touch ? t('Chạm: bấm. Giữ: chuột phải. Hai ngón: cuộn, chụm để phóng to.') : t('Bấm ☰ để đổi chất lượng, tiếng, bàn phím. Bấm ✕ để ngắt.'));
+    this.tell(touch ? t('Kéo một ngón để di chuột, chạm để bấm. Nút ⋮ ở dưới: cách điều khiển khác.') : t('Bấm ☰ để đổi chất lượng, tiếng, bàn phím. Bấm ✕ để ngắt.'));
   }
 }

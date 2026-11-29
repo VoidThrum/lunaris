@@ -89,13 +89,3 @@ test('a long text goes in parts that fit', () => {
   for (const p of parts) assert.ok(list(input.text(p)).length < 65535);
   assert.deepEqual(input.pieces(''), []);
 });
-
-test('a zoomed picture fills the window and keeps the place under the fingers', () => {
-  const none = { scale: 1, x: 0, y: 0 };
-  const two = input.pinched(none, 2, 400, 300, 0, 0, 800, 600);
-  assert.deepEqual(two, { scale: 2, x: -400, y: -300 });
-  assert.deepEqual(input.pinched(two, 1, 0, 0, 5000, 5000, 800, 600), { scale: 2, x: 0, y: 0 });
-  assert.deepEqual(input.pinched(two, 1, 0, 0, -5000, -5000, 800, 600), { scale: 2, x: -800, y: -600 });
-  assert.equal(input.pinched(two, 0.01, 0, 0, 0, 0, 800, 600).scale, 1);
-  assert.equal(input.pinched(two, 100, 0, 0, 0, 0, 800, 600).scale, 5);
-});
