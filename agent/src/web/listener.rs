@@ -555,14 +555,12 @@ async fn session(State(s): State<Shared>, headers: HeaderMap) -> Response {
 async fn ws(State(s): State<Shared>, Extension(peer): Extension<Peer>, headers: HeaderMap, upgrade: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>) -> Response {
     let Some(token) = token(&headers).map(str::to_string) else { return denied() };
     let Some(device) = s.web.access.session(&token, Instant::now()) else { return denied() };
-    peer.slot.signed_in();
     match upgrade {
         Ok(upgrade) => upgrade
             .max_message_size(MAX_MESSAGE)
             .max_frame_size(MAX_MESSAGE)
             .on_upgrade(move |socket| async move {
-                let _slot = peer.slot;
-                run_socket(socket, s, token, device.id, peer.ip).await
+                run_socket(socket, s, token, device.id, peer).await
             }),
         Err(_) => StatusCode::BAD_REQUEST.into_response(),
     }
@@ -644,19 +642,21 @@ impl Drop for Gone {
     }
 }
 
-async fn run_socket(socket: WebSocket, shared: Shared, token: String, device: String, peer: IpAddr) {
+async fn run_socket(socket: WebSocket, shared: Shared, token: String, device: String, peer: Peer) {
     let conn = format!("{}{}", super::CONN_PREFIX, uuid::Uuid::new_v4());
     if !shared.web.controller.enter(&conn, &device) {
         info!("Web: device {device} has too many connections open");
         return;
     }
+    // Only now, and as long as it runs: a session token alone holds no place.
+    peer.slot.signed_in();
     let (tx, rx) = mpsc::unbounded_channel::<SignalingMessage>();
     shared.hub.add(conn.clone(), tx.clone());
     let _gone = Gone { shared: shared.clone(), conn: conn.clone() };
     info!("Web: device {device} connected ({conn})");
     // Beside each other: a browser that takes nothing holds up its own
     // messages, never its end.
-    let who = Who { conn: &conn, device: &device, peer };
+    let who = Who { conn: &conn, device: &device, peer: peer.ip };
     tokio::select! {
         biased;
         _ = session_ends(&shared, &conn, &token) => {}
@@ -1317,6 +1317,27 @@ mod tests {
         }
         newcomer.signed_in();
         assert!(Slot::take(&open, ip(901)).is_none());
+    }
+
+    /// Asking with a session does not make a connection one that stays: only a
+    /// WebSocket that runs does, and a device has few of those.
+    #[tokio::test]
+    async fn a_session_alone_holds_no_place() {
+        let s = site().await;
+        let b = paired(&s.web.access).await;
+        let cookie = s.cookie(&b).await;
+        let peer = |open: &Arc<Open>| Peer { ip: "127.0.0.1".parse().unwrap(), local: s.addr, slot: Arc::new(Slot::take(open, "127.0.0.1".parse().unwrap()).unwrap()) };
+        let open = Arc::new(Open::default());
+        let p = peer(&open);
+        let (inbound, _rx) = mpsc::unbounded_channel();
+        let (_running, running) = tokio::sync::watch::channel(());
+        let shared = Shared { web: s.web.clone(), hub: Hub::new(), inbound, running };
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, cookie.parse().unwrap());
+        let no_upgrade: Result<WebSocketUpgrade, _> = <WebSocketUpgrade as axum::extract::FromRequestParts<()>>::from_request_parts(&mut Request::new(axum::body::Body::empty()).into_parts().0, &()).await;
+        let answer = ws(State(shared), Extension(p.clone()), headers, no_upgrade).await;
+        assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+        assert!(!p.slot.known.signed_in.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[tokio::test]

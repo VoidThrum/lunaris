@@ -22,6 +22,8 @@ const MAX_PASSWORD_BYTES: usize = 256;
 const PAIRING_OPEN: Duration = Duration::from_secs(120);
 /// How long the person here has to accept a device that gave the code.
 const PAIRING_ANSWER: Duration = Duration::from_secs(60);
+/// Passwords tried with the right code, from all addresses together.
+const PAIRING_PASSWORDS: u32 = 5;
 /// Wrong codes of one address (they lock that address), and of all together:
 /// somebody on the network must not be able to close every pairing the person
 /// here opens, and a hundred tries at 31^8 codes find nothing.
@@ -85,7 +87,7 @@ struct Waiting {
 
 enum Pairing {
     Closed,
-    Open { code: String, tries: u32, until: Instant },
+    Open { code: String, tries: u32, passwords: u32, until: Instant },
     Waiting(Waiting),
 }
 
@@ -295,7 +297,7 @@ impl Access {
                 code.push(symbol as char);
             }
         }
-        state.pairing = Pairing::Open { code: code.clone(), tries: 0, until: now + PAIRING_OPEN };
+        state.pairing = Pairing::Open { code: code.clone(), tries: 0, passwords: 0, until: now + PAIRING_OPEN };
         state.answered = None;
         info!("Web: pairing opened for {} s", PAIRING_OPEN.as_secs());
         Ok(format!("{}-{}", &code[..4], &code[4..]))
@@ -391,7 +393,7 @@ impl Access {
             if Self::address_locked(&state, ip, now) || password.len() > MAX_PASSWORD_BYTES {
                 return Err(Denied);
             }
-            let Pairing::Open { code: right, tries, until } = &mut state.pairing else { return Err(Denied) };
+            let Pairing::Open { code: right, tries, passwords, until } = &mut state.pairing else { return Err(Denied) };
             if now >= *until {
                 state.pairing = Pairing::Closed;
                 return Err(Denied);
@@ -403,6 +405,13 @@ impl Access {
             *tries += 1;
             let (right, until, over) = (right.clone(), *until, *tries >= PAIRING_TRIES);
             let ok = same(right.as_bytes(), code.as_bytes());
+            if ok {
+                // Before the password is looked at: tries at once count too.
+                if *passwords >= PAIRING_PASSWORDS {
+                    return Err(Denied);
+                }
+                *passwords += 1;
+            }
             if !ok {
                 Self::address_failed(&mut state, ip, now);
                 warn!("Web: wrong pairing code from {ip}");
@@ -419,7 +428,7 @@ impl Access {
         if !self.password_ok(hash, password).await {
             let mut state = self.lock();
             Self::address_failed(&mut state, ip, now);
-            if matches!(&state.pairing, Pairing::Open { code, tries, .. } if *code == stamp.0 && *tries >= PAIRING_TRIES) {
+            if matches!(&state.pairing, Pairing::Open { code, passwords, .. } if *code == stamp.0 && *passwords >= PAIRING_PASSWORDS) {
                 state.pairing = Pairing::Closed;
             }
             drop(state);
@@ -935,11 +944,27 @@ pub(crate) mod tests {
         assert!(a.pair(&code, PW, "x", &Browser::new().public(), ip(), now).await.is_err());
         // The right code with wrong passwords: so many, from any address.
         let code = a.open_pairing(now).unwrap();
-        for i in 0..PAIRING_TRIES as u8 {
+        for i in 0..PAIRING_PASSWORDS as u8 {
             assert!(a.pair(&code, "wrong-password", "x", &Browser::new().public(), IpAddr::from([10, 0, 0, i]), now).await.is_err());
         }
         assert!(!a.pairing_open(now));
         assert!(a.pair(&code, PW, "x", &Browser::new().public(), ip(), now).await.is_err());
+    }
+
+    /// Sent all at once, with the right code: five passwords are looked at,
+    /// whatever comes after them, also the right one.
+    #[tokio::test]
+    async fn passwords_tried_at_once_while_pairing_all_count() {
+        let a = access();
+        let now = Instant::now();
+        let code = a.open_pairing(now).unwrap();
+        let browsers: Vec<String> = (0..20).map(|_| Browser::new().public()).collect();
+        let tries = browsers.iter().enumerate().map(|(i, key)| {
+            let password = if i == 10 { PW } else { "wrong-password" };
+            a.pair(&code, password, "x", key, IpAddr::from([10, 0, 1, i as u8]), now)
+        });
+        assert!(futures_util::future::join_all(tries).await.iter().all(|r| r.is_err()));
+        assert!(!a.pairing_open(now));
     }
 
     #[test]
