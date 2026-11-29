@@ -4,7 +4,7 @@
 
 use std::sync::Mutex;
 
-use approval_channel::{AgentInfo, ChatEntry, ChatSend, Event, HelperRequest, Question};
+use approval_channel::{AgentInfo, Event, HelperRequest, Question};
 use tokio::sync::mpsc::UnboundedSender;
 
 /// The questions waiting for an answer, oldest first.
@@ -13,66 +13,51 @@ static PENDING: Mutex<Vec<Question>> = Mutex::new(Vec::new());
 /// Where the answers go: the agent's channel while connected.
 static REMOTE: Mutex<Option<UnboundedSender<HelperRequest>>> = Mutex::new(None);
 
-/// What the connected agent said of itself (the tray's web page).
-static INFO: Mutex<Option<AgentInfo>> = Mutex::new(None);
+/// The agent's last answer to the window's question for its state, and the
+/// answers to what the person asked for, oldest first.
+static STATUS: Mutex<String> = Mutex::new(String::new());
+static REPLIES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// What was asked and not answered yet, oldest first: whether it was for the
+/// state (answers come in the order of the questions).
+static ASKED: Mutex<std::collections::VecDeque<bool>> = Mutex::new(std::collections::VecDeque::new());
 
-/// The chat's lines the window has not taken yet, oldest first.
-static CHAT: Mutex<Vec<ChatEntry>> = Mutex::new(Vec::new());
-/// Lines kept while the window does not take them.
-const CHAT_KEEP: usize = 500;
+/// What the agent is asked for its state.
+pub const STATUS_REQUEST: &str = r#"{"cmd":"status"}"#;
 
-/// The agent said what the tray offers. One that passes on the chat is
-/// told that this helper shows it.
-pub fn on_info(info: AgentInfo) {
-    if info.chat {
-        if let Some(remote) = REMOTE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            let _ = remote.send(HelperRequest::ChatReady);
-        }
-    }
-    *INFO.lock().unwrap_or_else(|e| e.into_inner()) = Some(info);
-}
+/// What the agent says of itself: nothing the window needs.
+pub fn on_info(_info: AgentInfo) {}
 
-/// Whether the chat can be written in now: an agent that passes it on is
-/// connected.
-pub fn chat_available() -> bool {
-    INFO.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|i| i.chat)
-}
-
-/// A line of the chat from the agent.
-pub fn on_chat(entry: ChatEntry) {
-    let mut chat = CHAT.lock().unwrap_or_else(|e| e.into_inner());
-    if chat.len() >= CHAT_KEEP {
-        chat.remove(0);
-    }
-    chat.push(entry);
-}
-
-/// The lines that came since the last call, as JSON (None: none), for the
-/// chat window.
-pub fn take_chat_json() -> Option<String> {
-    let mut chat = CHAT.lock().unwrap_or_else(|e| e.into_inner());
-    if chat.is_empty() {
-        return None;
-    }
-    let lines = std::mem::take(&mut *chat);
-    serde_json::to_string(&lines).ok()
-}
-
-/// The person here wrote in the chat (nothing without an agent that
-/// passes it on).
-pub fn send_chat(text: String, file_path: Option<String>) {
-    if !chat_available() {
-        return;
-    }
-    if let Some(remote) = REMOTE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-        let _ = remote.send(HelperRequest::Chat(ChatSend { text, file_path }));
+/// An answer of the agent.
+pub fn on_reply(reply: String) {
+    match ASKED.lock().unwrap_or_else(|e| e.into_inner()).pop_front() {
+        Some(true) => *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = reply,
+        Some(false) => REPLIES.lock().unwrap_or_else(|e| e.into_inner()).push(reply),
+        None => {}
     }
 }
 
-/// The web page of the agent's server, while an agent that has one is
-/// connected.
-pub fn web_url() -> Option<String> {
-    INFO.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|i| i.web_url.clone())
+/// Asks the agent for something; nothing without one.
+pub fn control(request: &str) {
+    let remote = REMOTE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(remote) = remote.as_ref() {
+        ASKED.lock().unwrap_or_else(|e| e.into_inner()).push_back(request == STATUS_REQUEST);
+        let _ = remote.send(HelperRequest::Control(request.to_string()));
+    }
+}
+
+/// The agent's state as JSON ("" before the first answer, and without an
+/// agent); asks for the next one.
+pub fn status() -> String {
+    if ASKED.lock().unwrap_or_else(|e| e.into_inner()).len() < 4 {
+        control(STATUS_REQUEST);
+    }
+    STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The next answer to something the person asked for ("": none yet).
+pub fn take_reply() -> String {
+    let mut replies = REPLIES.lock().unwrap_or_else(|e| e.into_inner());
+    if replies.is_empty() { String::new() } else { replies.remove(0) }
 }
 
 /// The tray's Restart: asks the connected agent to start again (nothing
@@ -113,9 +98,9 @@ pub fn answer(id: u64, accept: bool) {
 /// The answers go to `remote` from now on (None: the agent went away).
 /// The questions shown are dropped either way.
 pub fn set_remote(remote: Option<UnboundedSender<HelperRequest>>) {
-    if remote.is_none() {
-        *INFO.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    }
+    STATUS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    REPLIES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    ASKED.lock().unwrap_or_else(|e| e.into_inner()).clear();
     *REMOTE.lock().unwrap_or_else(|e| e.into_inner()) = remote;
     PENDING.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
@@ -145,32 +130,23 @@ mod tests {
         answer(5, true);
         assert_eq!(rx.recv().await, Some(HelperRequest::Answer { id: 5, accept: true }));
         assert!(listed().is_empty());
-        // The tray: the agent's web page, and its Restart.
-        on_info(AgentInfo { web_url: Some("https://srv:8090/".into()), chat: false });
-        assert_eq!(web_url().as_deref(), Some("https://srv:8090/"));
-        // An agent from before the chat: nothing is said of it, nothing sent.
-        assert!(!chat_available());
-        send_chat("lost".into(), None);
         restart_agent();
         assert_eq!(rx.recv().await, Some(HelperRequest::Restart));
-        // An agent with the chat is told this helper shows it; its lines
-        // wait for the window, and what the person writes goes back.
-        on_info(AgentInfo { web_url: None, chat: true });
-        assert_eq!(rx.recv().await, Some(HelperRequest::ChatReady));
-        assert!(chat_available());
-        assert_eq!(take_chat_json(), None);
-        on_chat(ChatEntry { id: "m1".into(), text: "hi".into(), from: "alice".into(), sent_at: 3, ..Default::default() });
-        let lines: Vec<serde_json::Value> = serde_json::from_str(&take_chat_json().unwrap()).unwrap();
-        assert_eq!((lines.len(), lines[0]["id"].as_str(), lines[0]["from"].as_str()), (1, Some("m1"), Some("alice")));
-        assert_eq!(take_chat_json(), None);
-        send_chat("hello".into(), Some("/tmp/a".into()));
-        assert_eq!(rx.recv().await, Some(HelperRequest::Chat(ChatSend { text: "hello".into(), file_path: Some("/tmp/a".into()) })));
+        // Answers come in the order of the questions: the state's is not
+        // taken for what the person asked.
+        assert_eq!(status(), "");
+        control(r#"{"cmd":"pair"}"#);
+        assert_eq!(rx.recv().await, Some(HelperRequest::Control(STATUS_REQUEST.into())));
+        assert_eq!(rx.recv().await, Some(HelperRequest::Control(r#"{"cmd":"pair"}"#.into())));
+        on_reply("state".into());
+        on_reply("code".into());
+        assert_eq!((status().as_str(), take_reply().as_str(), take_reply().as_str()), ("state", "code", ""));
+        assert_eq!(rx.recv().await, Some(HelperRequest::Control(STATUS_REQUEST.into())));
         // The agent went away: what was shown goes, late answers go nowhere.
         on_event(Event::Ask(q(7, "files")));
         set_remote(None);
         assert!(listed().is_empty());
-        assert_eq!(web_url(), None);
-        assert!(!chat_available());
+        assert_eq!(status(), "", "nothing of an agent that is gone");
         answer(7, true);
         assert!(rx.recv().await.is_none());
     }

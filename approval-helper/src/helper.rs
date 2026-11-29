@@ -28,7 +28,7 @@ pub async fn run(mut on_ready: impl FnMut()) {
                     },
                     crate::pending::on_event,
                     crate::pending::on_info,
-                    crate::pending::on_chat,
+                    crate::pending::on_reply,
                     &mut answers,
                 )
                 .await;

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Lunaris Mini
+Comment=Control this computer from a browser on the same network
+Comment[vi]=Điều khiển máy này từ trình duyệt cùng mạng
+Exec=lunaris-mini-helper --show
+Icon=lunaris-mini-helper
+Terminal=false
+Categories=Network;RemoteAccess;

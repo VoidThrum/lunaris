@@ -40,6 +40,22 @@ pub mod qobject {
         #[qinvokable]
         fn connected(self: &ApprovalBridge) -> bool;
 
+        /// The agent's state as JSON (pending.rs `status`).
+        #[qinvokable]
+        fn status(self: &ApprovalBridge) -> QString;
+
+        /// Asks the agent for something (JSON, agent web/control.rs); the
+        /// answer comes with `take_reply`.
+        #[qinvokable]
+        fn control(self: &ApprovalBridge, request: &QString);
+
+        #[qinvokable]
+        fn take_reply(self: &ApprovalBridge) -> QString;
+
+        /// Whether the window was asked for since the last call.
+        #[qinvokable]
+        fn show_wanted(self: &ApprovalBridge) -> bool;
+
         /// A notification from the tray icon (qt_app.cpp).
         #[qinvokable]
         fn notify(self: &ApprovalBridge, title: &QString, text: &QString, timeout_ms: i32);
@@ -60,6 +76,22 @@ impl qobject::ApprovalBridge {
 
     pub fn connected(&self) -> bool {
         crate::helper::CONNECTED.load(Ordering::SeqCst)
+    }
+
+    pub fn status(&self) -> QString {
+        QString::from(&crate::pending::status())
+    }
+
+    pub fn control(&self, request: &QString) {
+        crate::pending::control(&request.to_string());
+    }
+
+    pub fn take_reply(&self) -> QString {
+        QString::from(&crate::pending::take_reply())
+    }
+
+    pub fn show_wanted(&self) -> bool {
+        crate::tray::show_wanted()
     }
 
     pub fn notify(&self, title: &QString, text: &QString, timeout_ms: i32) {

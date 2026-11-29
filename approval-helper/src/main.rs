@@ -30,6 +30,9 @@ fn main() -> std::process::ExitCode {
         .with(tracing_subscriber::EnvFilter::new(std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into())))
         .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
         .try_init();
+    if std::env::args().any(|a| a == "--show") {
+        tray::leave_note();
+    }
     if !approval_channel::agent_may_listen() {
         tracing::info!("No Lunaris agent to answer for on this computer; exiting");
         return std::process::ExitCode::SUCCESS;

@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Lunaris Mini (connection requests)
-Comment=Asks you before anyone connects to this computer without the password
+Name=Lunaris Mini
+Comment=Shows who controls this computer and asks before another device takes over
 Exec=lunaris-mini-helper
 Icon=lunaris-mini-helper
 Terminal=false
