@@ -67,10 +67,10 @@ ApplicationWindow {
                 var asked = window.waitingFor;
                 window.waitingFor = "";
                 if (r.error) window.problem = r.error.indexOf("that is not this computer's certificate") === 0 && window.vi
-                    ? "Vân tay không khớp. Nếu không gõ nhầm thì có thể có người chen giữa: bấm Từ chối." : r.error;
-                else if (asked === "answer") { window.step = ""; window.shown = ""; window.links = []; proof.text = "" }
+                    ? "Vân tay không khớp. Nếu không gõ nhầm thì có thể có người chen giữa: đừng bấm qua cảnh báo ở máy kia." : r.error;
+                else if (asked === "answer") { window.step = ""; window.shown = ""; window.links = [] }
                 else if (asked === "pair") { window.step = "code"; window.shown = r.code; typed.text = "" }
-                else if (asked === "link") { window.step = "link"; window.links = r.links; window.copied = "" }
+                else if (asked === "link") { lanProof.text = ""; window.step = "link"; window.links = r.links; window.copied = "" }
                 else if (asked === "new_password") { window.step = "password"; window.shown = r.password }
             }
         }
@@ -185,8 +185,9 @@ ApplicationWindow {
             ColumnLayout {
                 visible: window.step === "link" && !window.state.pending
                 Layout.fillWidth: true
-                Label { text: window.t("Copy a link, send it to yourself, open it in the other computer's browser and go on past its warning. Ten minutes, for one use; send it to nobody else.",
-                                       "Copy link, gửi cho chính mình, mở bằng trình duyệt máy kia rồi bấm qua cảnh báo. Link sống 10 phút, dùng một lần, đừng gửi cho người khác.") }
+                readonly property bool someWait: window.links.some(l => !l.ready)
+                Label { text: window.t("Copy the link, send it to yourself, open it in the other computer's browser. Ten minutes, for one use; send it to nobody else.",
+                                       "Copy link, gửi cho chính mình, mở bằng trình duyệt máy kia. Link sống 10 phút, dùng một lần, đừng gửi cho người khác.") }
                 Repeater {
                     model: window.links
                     RowLayout {
@@ -195,15 +196,26 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Label { text: one.modelData.address; font.pixelSize: 15 }
                         Press {
-                            main: true
-                            text: window.copied === one.modelData.address ? window.t("Copied", "Đã copy") : window.t("Copy link", "Copy link")
+                            main: one.modelData.ready
+                            text: window.copied === one.modelData.address ? window.t("Copied", "Đã copy")
+                                : one.modelData.ready ? window.t("Copy link", "Copy link") : window.t("Copy address", "Copy địa chỉ")
                             onClicked: { clipText.text = one.modelData.link; clipText.selectAll(); clipText.copy(); clipText.text = ""; window.copied = one.modelData.address }
                         }
                     }
                 }
+                Label {
+                    visible: parent.someWait
+                    color: Theme.textMuted
+                    text: window.t("Tailscale, both computers yours: the 100.x link, at once. On a LAN, once: open the address there, show the certificate from the browser's warning (not from what a page says), copy its SHA-256 and paste it here. Then there is a link. If the browser warns again after that, stop.",
+                                   "Hai máy cùng tài khoản Tailscale: dùng link 100.x ngay. Qua LAN: mở địa chỉ ở máy kia, xem chứng chỉ từ cảnh báo của trình duyệt (không lấy từ nội dung trang), copy dòng SHA-256 rồi dán vào đây để có link. Sau đó nếu trình duyệt cảnh báo lần nữa thì dừng lại.")
+                }
+                RowLayout {
+                    visible: parent.someWait
+                    Layout.fillWidth: true
+                    TextField { id: lanProof; Layout.fillWidth: true; font.family: "monospace"; placeholderText: "SHA-256: AB:12:CD:…"; onAccepted: lanGo.clicked() }
+                    Press { id: lanGo; main: true; enabled: lanProof.text.replace(/[\s:]/g, "").length >= 16; text: window.t("Get the link", "Lấy link"); onClicked: window.ask({ cmd: "link", fingerprint: lanProof.text }) }
+                }
                 TextEdit { id: clipText; visible: false }
-                Label { color: Theme.textMuted; text: window.t("With Tailscale on both: the 100.x address, then only a number to compare. Otherwise also the certificate's fingerprint.",
-                                                               "Cả hai máy có Tailscale: dùng địa chỉ 100.x, chỉ cần so số. Còn lại phải dán thêm vân tay chứng chỉ.") }
                 RowLayout {
                     Press { text: window.t("Type a code instead", "Gõ mã thay vì link"); onClicked: { window.links = []; window.ask({ cmd: "close_pairing" }); window.step = "fingerprint" } }
                     Press { text: window.t("Cancel", "Thôi"); onClicked: { window.step = ""; window.links = []; window.ask({ cmd: "close_pairing" }) } }
@@ -236,18 +248,11 @@ ApplicationWindow {
                 readonly property var p: window.state.pending || ({})
                 Label { text: (parent.p.name || "") + "  (" + (parent.p.address || "") + ") " + window.t("wants to be added. The browser must show the same number:", "muốn được thêm. Trình duyệt phải hiện đúng số này:") }
                 Text { text: parent.p.check || ""; color: Theme.textStrong; font.pixelSize: 30; font.family: "monospace"; font.weight: Font.Bold }
-                Label {
-                    visible: !!window.state.pending && window.state.pending.needs_fingerprint
-                    text: window.t("And one thing more: in that browser, click the warning beside the address, show the certificate, copy its SHA-256 fingerprint and paste it here (16 characters are enough). Only from the browser's own window, never from what a page says.",
-                                   "Thêm một bước: ở trình duyệt đó bấm cảnh báo cạnh thanh địa chỉ, mở chứng chỉ, copy vân tay SHA-256 rồi dán vào đây (16 ký tự đầu là đủ). Chỉ lấy từ cửa sổ của trình duyệt, không lấy từ nội dung trang nào.")
-                }
-                TextField { id: proof; visible: !!window.state.pending && window.state.pending.needs_fingerprint; Layout.fillWidth: true; font.family: "monospace"; placeholderText: "AB:12:CD:…" }
                 RowLayout {
                     Press {
                         main: true
-                        enabled: !!window.state.pending && (!window.state.pending.needs_fingerprint || proof.text.replace(/[\s:]/g, "").length >= 16)
                         text: window.t("The same: allow", "Đúng số: Cho phép")
-                        onClicked: window.ask({ cmd: "answer", check: window.state.pending.check, accept: true, fingerprint: proof.text })
+                        onClicked: window.ask({ cmd: "answer", check: window.state.pending.check, accept: true })
                     }
                     Press { text: window.t("Refuse", "Từ chối"); onClicked: window.ask({ cmd: "answer", check: window.state.pending.check, accept: false }) }
                 }

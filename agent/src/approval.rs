@@ -346,8 +346,8 @@ mod tests {
         use crate::web::control::Request::*;
         let managing = [
             Pair { fingerprint: String::new(), trust_network: true },
-            Answer { check: String::new(), accept: true, fingerprint: String::new() },
-            Link,
+            Answer { check: String::new(), accept: true },
+            Link { fingerprint: String::new() },
             Revoke { id: String::new() },
             Password { password: String::new() },
             NewPassword,

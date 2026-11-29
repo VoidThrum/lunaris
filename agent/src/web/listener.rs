@@ -1235,13 +1235,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_link_pairs_over_the_wire_and_signs_in_once() {
+    async fn a_link_pairs_over_the_wire() {
         let s = site().await;
         let form = |secret: &str, b: &Browser| json!({ "secret": secret, "name": "x", "public_key": b.public() }).to_string();
         let body = |t: &str| serde_json::from_str::<serde_json::Value>(t.split("\r\n\r\n").nth(1).unwrap_or("")).unwrap_or_default();
         let mut b = Browser::new();
         assert_eq!(s.post("/api/pair-link", &form(&"00".repeat(16), &b), "").await.0, 401, "none was made");
-        let links = s.web.access.open_link(&[s.addr.ip(), "100.96.0.5".parse().unwrap()], Instant::now()).unwrap();
+        let links = s.web.access.open_link(&[s.addr.ip(), "100.96.0.5".parse().unwrap()], true, Instant::now()).unwrap();
         assert_eq!(s.get("/api/state", "").await.1.split("\r\n\r\n").nth(1), Some(r#"{"pairing":false}"#), "nobody is told");
         assert_eq!(s.post("/api/pair-link", &form(&links[1].1, &b), "").await.0, 401, "another address's");
         assert_eq!(s.post("/api/pair-link", &form(&links[0].1, &b), "Origin: https://evil.example\r\n").await.0, 403);
@@ -1250,15 +1250,15 @@ mod tests {
         assert_eq!((status, &answer["vpn"]), (200, &json!(false)));
         let request = answer["request"].as_str().unwrap().to_string();
         let pending = s.web.access.pending(Instant::now()).unwrap();
-        assert!(pending.needs_fingerprint && !text.contains(&pending.check));
+        assert!(!text.contains(&pending.check));
         assert!(!text.contains(&s.web.access.cert[..16]), "nothing to copy the fingerprint from");
-        s.web.access.answer(&pending.check, true, &s.web.access.cert, Instant::now()).unwrap();
+        s.web.access.answer(&pending.check, true, Instant::now()).unwrap();
         b.id = body(&s.get(&format!("/api/pair/{request}"), "").await.1)["device"].as_str().unwrap().into();
         let nonce = s.web.access.nonce(unix_now());
         let signature = b.sign(&s.origin(), &s.web.access.cert, &nonce);
         let login = json!({ "device": b.id, "nonce": nonce, "signature": signature, "ticket": request }).to_string();
-        assert_eq!(s.post("/api/login", &login, "").await.0, 200);
-        assert_eq!(s.post("/api/login", &login, "").await.0, 401);
+        assert_eq!(s.post("/api/login", &login, "").await.0, 401, "not over the VPN: the password is asked");
+        assert_eq!(s.login(&b, PW).await.0, 200);
     }
 
     /// The link's address is the one the browser came to, not its own.
@@ -1266,7 +1266,7 @@ mod tests {
     async fn a_link_is_checked_against_this_computers_address() {
         let s = site().await;
         let key = Browser::new().public();
-        let links = s.web.access.open_link(&["127.0.0.1".parse().unwrap(), "127.0.0.9".parse().unwrap()], Instant::now()).unwrap();
+        let links = s.web.access.open_link(&["127.0.0.1".parse().unwrap(), "127.0.0.9".parse().unwrap()], true, Instant::now()).unwrap();
         for (secret, status) in [(&links[1].1, 401), (&links[0].1, 200)] {
             let socket = tokio::net::TcpSocket::new_v4().unwrap();
             socket.bind("127.0.0.9:0".parse().unwrap()).unwrap();

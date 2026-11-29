@@ -26,17 +26,16 @@ pub enum Request {
         #[serde(default)]
         trust_network: bool,
     },
-    /// The links to copy, one for each address.
-    Link,
-    ClosePairing,
-    Pending,
-    /// `fingerprint`: as for `Pair`, when the pending device needs it.
-    Answer {
-        check: String,
-        accept: bool,
+    /// The links to copy. With `fingerprint` (as for `Pair`) one for each
+    /// address; without, those that work over the VPN, and for the others the
+    /// plain address.
+    Link {
         #[serde(default)]
         fingerprint: String,
     },
+    ClosePairing,
+    Pending,
+    Answer { check: String, accept: bool },
     Devices,
     Revoke { id: String },
     Password { password: String },
@@ -70,16 +69,24 @@ pub fn answer(web: &Web, request: Request) -> Value {
             Ok(code) => json!({ "code": code }),
             Err(e) => json!({ "error": e }),
         },
-        Request::Link => {
+        Request::Link { fingerprint } if !fingerprint.trim().is_empty() && !fingerprint_matches(&fingerprint, &web.access.cert) => {
+            json!({ "error": NOT_OUR_CERTIFICATE })
+        }
+        Request::Link { fingerprint } => {
+            let verified = !fingerprint.trim().is_empty();
             let pages = web.addresses.lock().unwrap_or_else(|p| p.into_inner()).clone();
             // (`https://<ip>:<port>`, as the listener put them there.)
             let ips: Vec<std::net::IpAddr> = pages.iter().filter_map(|p| p.parse::<axum::http::Uri>().ok()?.host()?.parse().ok()).collect();
             if ips.len() != pages.len() || ips.is_empty() {
                 return json!({ "error": "this computer has no address on a LAN or VPN" });
             }
-            match web.access.open_link(&ips, now) {
+            match web.access.open_link(&ips, verified, now) {
                 Ok(secrets) => {
-                    let links: Vec<Value> = pages.iter().zip(secrets).map(|(page, (ip, secret))| json!({ "address": ip.to_string(), "link": format!("{page}/#lm={secret}") })).collect();
+                    let links: Vec<Value> = pages.iter().zip(secrets).map(|(page, (ip, secret))| {
+                        // (No secret for what is not to be trusted with one.)
+                        let usable = verified || super::net::tailscale_range(ip);
+                        json!({ "address": ip.to_string(), "link": if usable { format!("{page}/#lm={secret}") } else { page.clone() }, "ready": usable })
+                    }).collect();
                     json!({ "links": links })
                 }
                 Err(e) => json!({ "error": e }),
@@ -90,7 +97,7 @@ pub fn answer(web: &Web, request: Request) -> Value {
             json!({ "ok": true })
         }
         Request::Pending => json!({ "pending": web.access.pending(now), "open": web.access.pairing_open(now) || web.access.link_open(now) }),
-        Request::Answer { check, accept, fingerprint } => done(web.access.answer(&check, accept, &fingerprint, now)),
+        Request::Answer { check, accept } => done(web.access.answer(&check, accept, now)),
         Request::Devices => {
             let devices: Vec<Value> = web.access.devices().into_iter().map(|d| json!({ "id": d.id, "name": d.name, "added": d.added, "last_used": d.last_used })).collect();
             json!({ "devices": devices })
@@ -254,11 +261,15 @@ mod tests {
         assert_eq!(ask(Request::Pending).await.unwrap()["open"], true);
         ask(Request::ClosePairing).await.unwrap();
         assert_eq!(ask(Request::Pending).await.unwrap()["open"], false);
-        assert!(ask(Request::Answer { check: "1".into(), accept: true, fingerprint: String::new() }).await.is_err());
+        assert!(ask(Request::Answer { check: "1".into(), accept: true }).await.is_err());
         assert!(ask(Request::Revoke { id: "x".into() }).await.is_err());
-        assert!(ask(Request::Link).await.is_err(), "no address");
+        assert!(ask(Request::Link { fingerprint: String::new() }).await.is_err(), "no address");
         *web.addresses.lock().unwrap() = vec!["https://192.168.1.5:6868".into(), "https://100.96.0.5:6868".into()];
-        let links = ask(Request::Link).await.unwrap()["links"].clone();
+        let links = ask(Request::Link { fingerprint: " ".into() }).await.unwrap()["links"].clone();
+        assert_eq!(links[0], json!({ "address": "192.168.1.5", "link": "https://192.168.1.5:6868", "ready": false }), "no secret before the fingerprint");
+        assert!(links[1]["link"].as_str().unwrap().starts_with("https://100.96.0.5:6868/#lm="));
+        assert!(ask(Request::Link { fingerprint: "ab01cd23ef456788".into() }).await.is_err());
+        let links = ask(Request::Link { fingerprint: "AB:01:CD:23:EF:45:67:89".into() }).await.unwrap()["links"].clone();
         assert!(links[0]["link"].as_str().unwrap().starts_with("https://192.168.1.5:6868/#lm="), "{links}");
         assert_eq!(links[1]["address"], "100.96.0.5");
         assert_eq!(ask(Request::Pending).await.unwrap()["open"], true);

@@ -14,8 +14,9 @@ Nobody gets in by knowing the address, or by knowing the password. A device pair
 | One refusal for everything | `Denied` |
 | An unreadable access file: no listener, never an empty one | `Access::open` |
 | Fingerprint compared in the agent before a code exists | `control::answer`, `fingerprint_matches` |
-| A link: a secret for each address, one use; the fingerprint is taken when letting in, except where `over_vpn` (both ends and the interface) | `open_link`, `pair_link`, `answer` |
-| The ticket of a link: that device, that request, once, a minute | `login` |
+| A link: a secret for each address, one use; none on a LAN before the fingerprint was compared (comparing it afterwards proves nothing: whoever is in between takes the secret, then steps aside) | `open_link`, `pair_link`, `control::answer` |
+| The VPN is what Tailscale says: an own, untagged, unshared device that routes for nobody. Addresses prove nothing | `over_vpn`, `same_person` |
+| The ticket of a link: only over the VPN; that device, that request, once, a minute | `login` |
 | Ending closes the connection, and does not wait for the browser or the queue | `session_ends`, `Controller::attach` |
 | A yes counts for the holder it was asked about; one question at a time, back-off | `may_ask`, `claim` |
 | A service's management: administrators only; the screen's user gets a reduced status | `allowed_at_screen`, `at_screen`, `ADMIN_PIPE_NAME` |

@@ -48,16 +48,28 @@ pub fn origin_allowed(origin: Option<&str>, host: &str) -> bool {
 }
 
 /// A Tailscale address, of the computer itself or of one of its peers.
-fn tailscale_range(ip: IpAddr) -> bool {
+pub fn tailscale_range(ip: IpAddr) -> bool {
     matches!(ip.to_canonical(), IpAddr::V4(v4) if v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1]))
 }
 
-/// Whether a connection came over Tailscale, where nobody sits in between.
-/// Both ends, and the interface: a neighbour on the LAN can send to this
-/// computer's Tailscale address, and a browser without Tailscale sends what
-/// is for it to the LAN.
+/// Whether a connection came over Tailscale from another device of the same
+/// person, where nobody sits in between. What the addresses say is not
+/// enough (a neighbour on the LAN can send to a Tailscale address; another
+/// device of the tailnet can pass on what somebody else sends): Tailscale
+/// itself is asked who it is. No answer, or any doubt: no.
 pub async fn over_vpn(peer: IpAddr, local: IpAddr) -> bool {
-    over_vpn_with(peer, local, &interfaces().await)
+    let (peer, local) = (peer.to_canonical(), local.to_canonical());
+    if !over_vpn_with(peer, local, &interfaces().await) {
+        return false;
+    }
+    same_person_if_known(whois(peer).await, peer, whois(local).await, local)
+}
+
+fn same_person_if_known(peer_is: Option<serde_json::Value>, peer: IpAddr, here_is: Option<serde_json::Value>, local: IpAddr) -> bool {
+    match (peer_is, here_is) {
+        (Some(peer_is), Some(here_is)) => same_person(&peer_is, peer, &here_is, local),
+        _ => false,
+    }
 }
 
 fn over_vpn_with(peer: IpAddr, local: IpAddr, interfaces: &[(String, IpAddr)]) -> bool {
@@ -66,6 +78,67 @@ fn over_vpn_with(peer: IpAddr, local: IpAddr, interfaces: &[(String, IpAddr)]) -
 
 fn vpn_interface(name: &str) -> bool {
     name.to_ascii_lowercase().starts_with("tailscale")
+}
+
+/// Whether Tailscale's answers about `peer` and about this computer name two
+/// devices of one person. A tagged device is nobody's, one shared into the
+/// tailnet is somebody else's, and one that passes on a whole network (a
+/// subnet router or exit node) may speak for others.
+fn same_person(peer_is: &serde_json::Value, peer: IpAddr, here_is: &serde_json::Value, local: IpAddr) -> bool {
+    let person = |who: &serde_json::Value, ip: IpAddr| -> Option<u64> {
+        let node = who.get("Node")?;
+        let own: Vec<String> = node.get("Addresses")?.as_array()?.iter().filter_map(|a| Some(a.as_str()?.to_string())).collect();
+        let empty = |name: &str| node.get(name).and_then(|v| v.as_array()).is_none_or(|v| v.is_empty());
+        if !own.contains(&format!("{ip}/32")) || !empty("Tags") || node.get("Sharer").and_then(|s| s.as_u64()).unwrap_or(0) != 0 {
+            return None;
+        }
+        let id = who.get("UserProfile")?.get("ID")?.as_u64()?;
+        (id != 0 && node.get("User")?.as_u64() == Some(id)).then_some(id)
+    };
+    // AllowedIPs: its own addresses, or more when it routes for others.
+    let routes = peer_is["Node"]["AllowedIPs"].as_array().is_some_and(|allowed| {
+        allowed.iter().any(|a| !peer_is["Node"]["Addresses"].as_array().is_some_and(|own| own.contains(a)))
+    });
+    let offers = !peer_is["Node"]["Hostinfo"]["RoutableIPs"].as_array().is_none_or(|r| r.is_empty());
+    match (person(peer_is, peer), person(here_is, local)) {
+        (Some(a), Some(b)) => a == b && !routes && !offers,
+        _ => false,
+    }
+}
+
+/// What Tailscale on this computer says of an address (its local API, which
+/// only answers programs here). Only Linux; elsewhere nothing is known.
+#[cfg(target_os = "linux")]
+async fn whois(ip: IpAddr) -> Option<serde_json::Value> {
+    use std::os::unix::fs::MetadataExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    const SOCKET: &str = "/var/run/tailscale/tailscaled.sock";
+    // Root's, or somebody else could answer in its place.
+    if std::fs::symlink_metadata(SOCKET).ok()?.uid() != 0 {
+        return None;
+    }
+    let ask = async {
+        let mut s = tokio::net::UnixStream::connect(SOCKET).await.ok()?;
+        if s.peer_cred().ok()?.uid() != 0 {
+            return None;
+        }
+        let request = format!("GET /localapi/v0/whois?addr={ip}:1 HTTP/1.0\r\nHost: local-tailscaled.sock\r\n\r\n");
+        s.write_all(request.as_bytes()).await.ok()?;
+        let mut answer = Vec::new();
+        s.take(256 * 1024).read_to_end(&mut answer).await.ok()?;
+        let text = String::from_utf8(answer).ok()?;
+        let (head, body) = text.split_once("\r\n\r\n")?;
+        if head.split(' ').nth(1) != Some("200") {
+            return None;
+        }
+        serde_json::from_str(body).ok()
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(2), ask).await.ok()?
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn whois(_ip: IpAddr) -> Option<serde_json::Value> {
+    None
 }
 
 async fn interfaces() -> Vec<(String, IpAddr)> {
@@ -109,6 +182,36 @@ mod tests {
     }
 
     #[test]
+    fn only_another_device_of_the_same_person_is_trusted() {
+        let who = |user: u64, ip: &str| serde_json::json!({ "Node": { "User": user, "Addresses": [format!("{ip}/32")], "AllowedIPs": [format!("{ip}/32")] }, "UserProfile": { "ID": user } });
+        let (p, l) = ("100.90.0.9", "100.96.0.5");
+        let here = who(7, l);
+        let is = |peer: &serde_json::Value| same_person(peer, p.parse().unwrap(), &here, l.parse().unwrap());
+        assert!(is(&who(7, p)));
+        for (peer_is, here_is) in [(None, Some(here.clone())), (Some(who(7, p)), None), (None, None)] {
+            assert!(!same_person_if_known(peer_is, p.parse().unwrap(), here_is, l.parse().unwrap()), "Tailscale did not say");
+        }
+        assert!(same_person_if_known(Some(who(7, p)), p.parse().unwrap(), Some(here.clone()), l.parse().unwrap()));
+        assert!(!is(&who(8, p)), "somebody else of the tailnet");
+        assert!(!is(&who(7, "100.90.0.10")), "another device than the one asked about");
+        let with = |change: &dyn Fn(&mut serde_json::Value)| {
+            let mut w = who(7, p);
+            change(&mut w);
+            w
+        };
+        assert!(!is(&with(&|w| w["Node"]["Tags"] = serde_json::json!(["tag:server"]))), "nobody's");
+        assert!(!is(&with(&|w| w["Node"]["Sharer"] = serde_json::json!(9))), "shared into the tailnet");
+        assert!(!is(&with(&|w| w["Node"]["AllowedIPs"] = serde_json::json!(["100.90.0.9/32", "192.168.1.0/24"]))), "routes for a network");
+        assert!(!is(&with(&|w| w["Node"]["Hostinfo"] = serde_json::json!({ "RoutableIPs": ["0.0.0.0/0"] }))), "an exit node");
+        assert!(!is(&with(&|w| w["UserProfile"]["ID"] = serde_json::json!(8))));
+        assert!(!is(&with(&|w| w["Node"]["User"] = serde_json::json!(0))));
+        assert!(!is(&serde_json::json!({})) && !is(&serde_json::Value::Null));
+        assert!(!same_person(&who(0, p), p.parse().unwrap(), &who(0, l), l.parse().unwrap()));
+        let tagged = with(&|w| { w["Node"]["Addresses"] = serde_json::json!(["100.96.0.5/32"]); w["Node"]["Tags"] = serde_json::json!(["tag:x"]) });
+        assert!(!same_person(&who(7, p), p.parse().unwrap(), &tagged, l.parse().unwrap()), "this computer is nobody's");
+    }
+
+    #[test]
     fn the_vpn_is_told_by_both_ends_and_the_interface() {
         let ip = |t: &str| t.parse::<IpAddr>().unwrap();
         let here = [("tailscale0".to_string(), ip("100.96.0.5")), ("eth0".to_string(), ip("192.168.1.5")), ("eth1".to_string(), ip("100.70.0.5"))];
@@ -119,6 +222,8 @@ mod tests {
         // A provider's network that uses the same range.
         assert!(!over_vpn_with(ip("100.70.0.9"), ip("100.70.0.5"), &here));
         assert!(!over_vpn_with(ip("100.90.0.9"), ip("192.168.1.5"), &here));
+        // (On the Tailscale interface, outside its range: no use is known.)
+        assert!(!over_vpn_with(ip("100.90.0.9"), ip("10.0.0.5"), &[("tailscale0".to_string(), ip("10.0.0.5"))]));
         assert!(!over_vpn_with(ip("100.90.0.9"), ip("100.96.0.5"), &[]));
     }
 

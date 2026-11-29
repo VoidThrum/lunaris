@@ -24,8 +24,6 @@ const PAIRING_OPEN: Duration = Duration::from_secs(120);
 const PAIRING_ANSWER: Duration = Duration::from_secs(60);
 /// A link has to get to the other browser first; nobody guesses 128 bits.
 const LINK_OPEN: Duration = Duration::from_secs(600);
-/// The fingerprint has to come back.
-const LINK_ANSWER: Duration = Duration::from_secs(300);
 /// The one sign-in without the password, right after being let in.
 const TICKET: Duration = Duration::from_secs(60);
 /// Passwords tried with the right code, from all addresses together.
@@ -82,10 +80,6 @@ pub struct Pending {
     pub address: String,
     /// Six digits shown on both screens.
     pub check: String,
-    /// Letting it in takes the certificate's fingerprint as the other browser
-    /// shows it: nothing else tells whether somebody is in between.
-    #[serde(default)]
-    pub needs_fingerprint: bool,
 }
 
 struct Waiting {
@@ -93,14 +87,17 @@ struct Waiting {
     device: Device,
     pending: Pending,
     until: Instant,
-    by_link: bool,
+    /// Came by a link over the VPN.
+    ticket: bool,
 }
 
 enum Pairing {
     Closed,
     Open { code: String, tries: u32, passwords: u32, until: Instant },
-    /// By a link only: a code would not have the fingerprint compared at the end.
-    Link { key: [u8; 32], until: Instant },
+    /// `verified`: the fingerprint was compared, before there was a secret for
+    /// a page in between to take. Comparing it afterwards proves nothing:
+    /// whoever is in between takes the secret, then steps aside.
+    Link { key: [u8; 32], until: Instant, verified: bool },
     Waiting(Waiting),
 }
 
@@ -331,7 +328,10 @@ impl Access {
     /// Opens pairing by link: the secret of each address's link. The one of
     /// an address is worth nothing on another, so one that was taken on the
     /// LAN cannot be used as if it came over the VPN.
-    pub fn open_link(&self, addresses: &[IpAddr], now: Instant) -> Result<Vec<(IpAddr, String)>, String> {
+    ///
+    /// `verified`: the fingerprint was compared. Without that a link is only
+    /// taken over the VPN (see `pair_link`).
+    pub fn open_link(&self, addresses: &[IpAddr], verified: bool, now: Instant) -> Result<Vec<(IpAddr, String)>, String> {
         let mut state = self.lock();
         if state.stored.password_hash.is_none() {
             return Err("set a password first".into());
@@ -340,7 +340,7 @@ impl Access {
             return Err("too many paired devices: revoke one first".into());
         }
         let key = random::<32>();
-        state.pairing = Pairing::Link { key, until: now + LINK_OPEN };
+        state.pairing = Pairing::Link { key, until: now + LINK_OPEN, verified };
         state.answered = None;
         info!("Web: pairing by link opened for {} s", LINK_OPEN.as_secs());
         Ok(addresses.iter().map(|ip| (*ip, link_secret(&key, *ip))).collect())
@@ -359,15 +359,9 @@ impl Access {
 
     /// The person's answer to the device with this check number (so that an
     /// answer cannot land on another one that came in between).
-    pub fn answer(&self, check: &str, accept: bool, fingerprint: &str, now: Instant) -> Result<(), String> {
+    pub fn answer(&self, check: &str, accept: bool, now: Instant) -> Result<(), String> {
         let mut state = self.lock();
         let waiting = match std::mem::replace(&mut state.pairing, Pairing::Closed) {
-            Pairing::Waiting(w)
-                if accept && w.pending.needs_fingerprint && w.pending.check == check && !super::control::fingerprint_matches(fingerprint, &self.cert) =>
-            {
-                state.pairing = Pairing::Waiting(w);
-                return Err(super::control::NOT_OUR_CERTIFICATE.into());
-            }
             Pairing::Waiting(w) if now < w.until && w.pending.check == check => w,
             other => {
                 state.pairing = other;
@@ -380,7 +374,7 @@ impl Access {
             return Ok(());
         }
         let device = waiting.device;
-        state.ticket = waiting.by_link.then(|| (waiting.request.clone(), device.id.clone(), now + TICKET));
+        state.ticket = waiting.ticket.then(|| (waiting.request.clone(), device.id.clone(), now + TICKET));
         state.stored.devices.push(device.clone());
         if let Err(e) = self.save(&state.stored) {
             state.stored.devices.pop();
@@ -389,7 +383,7 @@ impl Access {
             return Err(e);
         }
         info!("Web: device {:?} ({}) paired", device.name, device.id);
-        state.answered = Some((waiting.request, PairStatus::Accepted { device: device.id, cert: self.cert.clone(), ticket: waiting.by_link }));
+        state.answered = Some((waiting.request, PairStatus::Accepted { device: device.id, cert: self.cert.clone(), ticket: waiting.ticket }));
         Ok(())
     }
 
@@ -450,7 +444,7 @@ impl Access {
             return Err(Denied);
         }
         let right = match &state.pairing {
-            Pairing::Link { key, until } if now < *until => link_secret(key, local),
+            Pairing::Link { key, until, verified } if now < *until && (*verified || vpn) => link_secret(key, local),
             _ => return Err(Denied),
         };
         if !same(right.as_bytes(), secret.as_bytes()) {
@@ -461,12 +455,14 @@ impl Access {
         if state.stored.devices.iter().any(|d| d.public_key == public_key) {
             return Err(Denied);
         }
-        Ok(self.wait(&mut state, public_key, name, &right, ip, Some(vpn), now))
+        Ok(self.wait(&mut state, public_key, name, &right, ip, vpn, now))
     }
 
-    /// The device waits for the person here. `link`: it came by one, over
-    /// the VPN or not.
-    fn wait(&self, state: &mut State, public_key: String, name: &str, code: &str, ip: IpAddr, link: Option<bool>, now: Instant) -> (String, String) {
+    /// The device waits for the person here. `ticket`: it may sign in once
+    /// without the password. Not on a LAN: there the password, typed into this
+    /// computer's own page, is what a device slipped in by somebody in between
+    /// does not have.
+    fn wait(&self, state: &mut State, public_key: String, name: &str, code: &str, ip: IpAddr, ticket: bool, now: Instant) -> (String, String) {
         let check = check_number(&public_key, code);
         let request = hex(&random::<16>());
         let device = Device {
@@ -477,10 +473,9 @@ impl Access {
             added: unix_now(),
             last_used: 0,
         };
-        let pending = Pending { name: device.name.clone(), address: ip.to_canonical().to_string(), check: check.clone(), needs_fingerprint: link == Some(false) };
+        let pending = Pending { name: device.name.clone(), address: ip.to_canonical().to_string(), check: check.clone() };
         info!("Web: device {:?} from {} waits to be accepted here", pending.name, pending.address);
-        let until = now + if link.is_some() { LINK_ANSWER } else { PAIRING_ANSWER };
-        state.pairing = Pairing::Waiting(Waiting { request: request.clone(), device, pending, until, by_link: link.is_some() });
+        state.pairing = Pairing::Waiting(Waiting { request: request.clone(), device, pending, until: now + PAIRING_ANSWER, ticket });
         (request, check)
     }
 
@@ -546,7 +541,7 @@ impl Access {
         if !still || state.stored.devices.iter().any(|d| d.public_key == public_key) {
             return Err(Denied);
         }
-        Ok(self.wait(&mut state, public_key, name, &right, ip, None, now))
+        Ok(self.wait(&mut state, public_key, name, &right, ip, false, now))
     }
 
     pub fn pair_status(&self, request: &str, now: Instant) -> PairStatus {
@@ -767,7 +762,7 @@ pub(crate) mod tests {
         let mut b = Browser::new();
         let (request, check) = a.pair(&code, PW, "Chrome", &b.public(), ip(), now).await.unwrap();
         assert_eq!(a.pair_status(&request, now), PairStatus::Waiting);
-        a.answer(&check, true, "", now).unwrap();
+        a.answer(&check, true, now).unwrap();
         let PairStatus::Accepted { device, .. } = a.pair_status(&request, now) else { panic!() };
         b.id = device;
         b
@@ -862,10 +857,10 @@ pub(crate) mod tests {
         let (r1, r2) = tokio::join!(a.pair(&code, PW, "1", &p1, ip(), now), a.pair(&code, PW, "2", &p2, ip(), now));
         assert_eq!(r1.is_ok() as u8 + r2.is_ok() as u8, 1);
         let check = a.pending(now).unwrap().check;
-        a.answer(&check, true, "", now).unwrap();
+        a.answer(&check, true, now).unwrap();
         assert_eq!(a.devices().len(), 1);
         assert!(a.pair(&code, PW, "3", &Browser::new().public(), ip(), now).await.is_err());
-        assert!(a.answer(&check, true, "", now).is_err());
+        assert!(a.answer(&check, true, now).is_err());
     }
 
     #[tokio::test]
@@ -875,18 +870,18 @@ pub(crate) mod tests {
         let b = Browser::new();
         let code = a.open_pairing(now).unwrap();
         let (request, check) = a.pair(&code, PW, "x", &b.public(), ip(), now).await.unwrap();
-        assert!(a.answer("not it", true, "", now).is_err());
-        assert!(a.answer(&check, true, "", now + PAIRING_ANSWER).is_err());
+        assert!(a.answer("not it", true, now).is_err());
+        assert!(a.answer(&check, true, now + PAIRING_ANSWER).is_err());
         assert_eq!(a.pair_status(&request, now + PAIRING_ANSWER), PairStatus::Refused);
         assert_eq!(a.pair_status("other", now), PairStatus::Refused);
-        a.answer(&check, false, "", now).unwrap();
+        a.answer(&check, false, now).unwrap();
         assert_eq!(a.pair_status(&request, now), PairStatus::Refused);
         assert!(a.devices().is_empty());
         // Pairing opened anew takes the place of one that waits.
         let code = a.open_pairing(now).unwrap();
         let (_, check) = a.pair(&code, PW, "x", &b.public(), ip(), now).await.unwrap();
         a.open_pairing(now).unwrap();
-        assert!(a.answer(&check, true, "", now).is_err());
+        assert!(a.answer(&check, true, now).is_err());
     }
 
     #[tokio::test]
@@ -1071,7 +1066,7 @@ pub(crate) mod tests {
     const VPN: &str = "100.96.0.5";
 
     fn link(a: &Access, now: Instant) -> (String, String) {
-        let l = a.open_link(&[LAN.parse().unwrap(), VPN.parse().unwrap()], now).unwrap();
+        let l = a.open_link(&[LAN.parse().unwrap(), VPN.parse().unwrap()], true, now).unwrap();
         (l[0].1.clone(), l[1].1.clone())
     }
 
@@ -1080,7 +1075,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_link_pairs_one_device_once_the_fingerprint_is_compared() {
+    async fn a_link_pairs_one_device_and_on_a_lan_the_password_is_still_asked() {
         let a = access();
         let now = Instant::now();
         let (lan, _) = link(&a, now);
@@ -1088,27 +1083,31 @@ pub(crate) mod tests {
         let mut b = Browser::new();
         let (request, check) = by_link(&a, &lan, &b, LAN, false, now).unwrap();
         assert!(by_link(&a, &lan, &Browser::new(), LAN, false, now).is_err(), "once");
-        assert!(a.pending(now).unwrap().needs_fingerprint);
-        for no in ["", "ab", &"cd".repeat(32), &"ab".repeat(7)] {
-            assert!(a.answer(&check, true, no, now).is_err(), "{no}");
-            assert_eq!(a.pair_status(&request, now), PairStatus::Waiting, "a mistype can be mended");
-        }
-        assert!(a.devices().is_empty());
-        a.answer(&check, true, &"ab".repeat(8), now).unwrap();
-        let PairStatus::Accepted { device, ticket: true, .. } = a.pair_status(&request, now) else { panic!() };
+        assert!(a.devices().is_empty(), "not before the person here says so");
+        a.answer(&check, true, now).unwrap();
+        let PairStatus::Accepted { device, ticket: false, .. } = a.pair_status(&request, now) else { panic!() };
         b.id = device;
+        assert!(with_ticket(&a, &b, &request, now).await.is_err(), "no way in without the password");
         assert!(b.login(&a, PW, now).await.is_ok());
     }
 
+    /// Somebody in between would take the secret and then step aside, so that
+    /// the certificate looked at afterwards is the right one: without the
+    /// fingerprint first, a link is worth nothing but over the VPN.
     #[tokio::test]
-    async fn refusing_takes_no_fingerprint() {
+    async fn without_the_fingerprint_first_a_link_is_for_the_vpn_only() {
         let a = access();
         let now = Instant::now();
-        let (lan, _) = link(&a, now);
-        let (request, check) = by_link(&a, &lan, &Browser::new(), LAN, false, now).unwrap();
-        a.answer(&check, false, "", now).unwrap();
-        assert_eq!(a.pair_status(&request, now), PairStatus::Refused);
-        assert!(a.devices().is_empty() && a.lock().ticket.is_none());
+        let open = || {
+            let l = a.open_link(&[LAN.parse().unwrap(), VPN.parse().unwrap()], false, now).unwrap();
+            (l[0].1.clone(), l[1].1.clone())
+        };
+        let (lan, vpn) = open();
+        assert!(by_link(&a, &lan, &Browser::new(), LAN, false, now).is_err());
+        assert!(by_link(&a, &vpn, &Browser::new(), VPN, false, now).is_err(), "to the VPN's address, not over it");
+        let (_, check) = by_link(&a, &vpn, &Browser::new(), VPN, true, now).unwrap();
+        a.answer(&check, true, now).unwrap();
+        assert_eq!(a.devices().len(), 1);
     }
 
     #[tokio::test]
@@ -1117,16 +1116,12 @@ pub(crate) mod tests {
         let now = Instant::now();
         let (lan, vpn) = link(&a, now);
         assert_ne!(lan, vpn);
-        // Taken on the LAN, brought to the VPN's address: no way round the fingerprint.
         assert!(by_link(&a, &lan, &Browser::new(), VPN, true, now).is_err());
         assert!(by_link(&a, &vpn, &Browser::new(), LAN, false, now).is_err());
-        // The VPN's link by somebody who did not come over the VPN.
-        let (_, check) = by_link(&a, &vpn, &Browser::new(), VPN, false, now).unwrap();
-        assert!(a.answer(&check, true, "", now).is_err());
-        // And over it: the number is enough.
-        let (_, vpn) = link(&a, now);
-        let (_, check) = by_link(&a, &vpn, &Browser::new(), VPN, true, now).unwrap();
-        a.answer(&check, true, "", now).unwrap();
+        let (request, check) = by_link(&a, &vpn, &Browser::new(), VPN, true, now).unwrap();
+        a.answer(&check, false, now).unwrap();
+        assert_eq!(a.pair_status(&request, now), PairStatus::Refused);
+        assert!(a.devices().is_empty() && a.lock().ticket.is_none());
     }
 
     #[tokio::test]
@@ -1148,8 +1143,8 @@ pub(crate) mod tests {
         assert!(by_link(&a, &lan, &b, LAN, false, now).is_err(), "a code instead");
         let (lan, _) = link(&a, now);
         let (_, check) = by_link(&a, &lan, &b, LAN, false, now).unwrap();
-        assert!(a.answer(&check, true, &a.cert, now + LINK_ANSWER).is_err(), "answered too late");
-        assert!(Access::open(None, String::new()).unwrap().open_link(&[], now).is_err(), "no password yet");
+        assert!(a.answer(&check, true, now + PAIRING_ANSWER).is_err(), "answered too late");
+        assert!(Access::open(None, String::new()).unwrap().open_link(&[], true, now).is_err(), "no password yet");
     }
 
     #[tokio::test]
@@ -1180,7 +1175,7 @@ pub(crate) mod tests {
         let (_, vpn) = link(a, now);
         let mut b = Browser::new();
         let (request, check) = by_link(a, &vpn, &b, VPN, true, now).unwrap();
-        a.answer(&check, true, "", now).unwrap();
+        a.answer(&check, true, now).unwrap();
         let PairStatus::Accepted { device, .. } = a.pair_status(&request, now) else { panic!() };
         b.id = device;
         (b, request)

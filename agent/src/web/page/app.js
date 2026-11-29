@@ -59,10 +59,9 @@ const newKey = async () => {
 
 /** Shows the number and waits for the person at the computer. Worked out
  *  here, from the key made here. */
-const accepted = async (request, publicKey, code, prove) => {
+const accepted = async (request, publicKey, code) => {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`lunaris-mini pair v1\n${publicKey}\n${code}`));
   $('number').textContent = String(new DataView(digest).getUint32(0) % 1000000).padStart(6, '0');
-  $('prove').hidden = !prove;
   show('check');
   for (;;) {
     await new Promise((r) => setTimeout(r, 1000));
@@ -88,12 +87,12 @@ const byLink = async (secret) => {
   say('');
   const { key, publicKey } = await newKey();
   const asked = await call('/api/pair-link', { secret, name: browserName(), public_key: publicKey });
-  const status = asked && await accepted(asked.request, publicKey, secret, !asked.vpn);
+  const status = asked && await accepted(asked.request, publicKey, secret);
   linking = false;
   if (!status) { say(asked ? 'Máy kia đã từ chối, hoặc hết giờ.' : 'Link đã dùng, hết hạn hoặc sai. Xin link mới từ máy kia.'); await ready(); return; }
   const me = { id: status.device, cert: status.cert, key };
   await keep(me);
-  if (await signIn(me, { ticket: asked.request })) await entered();
+  if (status.ticket && await signIn(me, { ticket: asked.request })) await entered();
   else { show('login'); $('password').focus(); }
 };
 
@@ -127,7 +126,7 @@ $('pair').addEventListener('submit', async (e) => {
   $('pairPassword').value = '';
   $('code').value = '';
   if (!asked) { say(DENIED); await waitForPairing(); return; }
-  const status = await accepted(asked.request, publicKey, code, false);
+  const status = await accepted(asked.request, publicKey, code);
   if (!status) { say('Máy kia đã từ chối, hoặc hết giờ.'); await waitForPairing(); return; }
   await keep({ id: status.device, cert: status.cert, key });
   show('login');
