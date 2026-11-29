@@ -23,3 +23,8 @@ panic = "abort"
 ffmpeg-sys-next = { path = "vendor/ffmpeg-sys-next" }
 
 
+
+# Its QPACK reader shifts too far on nonsense from the network: as in release
+# builds (never turned on there: panic = "abort").
+[profile.dev.package.wtransport-proto]
+overflow-checks = false

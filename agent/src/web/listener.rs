@@ -255,6 +255,13 @@ struct Peer {
 }
 
 #[cfg(test)]
+impl Open {
+    pub(super) fn held(&self) -> Vec<Arc<Known>> {
+        self.0.lock().unwrap().list.values().cloned().collect()
+    }
+}
+
+#[cfg(test)]
 impl Shared {
     pub(super) fn new(web: Arc<Web>, hub: Arc<Hub>, inbound: mpsc::UnboundedSender<SignalingMessage>, running: tokio::sync::watch::Receiver<()>) -> Self {
         Self { web, hub, inbound, running }
@@ -724,7 +731,7 @@ impl Drop for Gone {
 /// the stream of PhoLink's own (direct.rs).
 pub(super) enum Outgoing {
     Page(futures_util::stream::SplitSink<WebSocket, Message>),
-    Direct(wtransport::SendStream),
+    Direct(quinn::SendStream),
 }
 
 pub(super) enum Incoming {

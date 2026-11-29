@@ -13,10 +13,13 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use quinn::{RecvStream, SendStream};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tracing::{debug, error, info, warn};
-use wtransport::tls::{Certificate, CertificateChain, PrivateKey};
-use wtransport::{Endpoint, Identity, RecvStream, SendStream, ServerConfig};
+use wtransport_proto::bytes::BufferReader;
+use wtransport_proto::frame::{Frame, FrameKind};
+use wtransport_proto::headers::Headers;
+use wtransport_proto::session::{SessionRequest, SessionResponse};
 
 use super::access::{unix_now, Login, PairStatus};
 use super::listener::{admit, run_session, Incoming, Known, Open, Outgoing, Shared, HANDSHAKE_TIMEOUT, MAX_MESSAGE};
@@ -95,10 +98,33 @@ impl Certs {
         self.0.iter().filter(|k| k.from + PERIOD + DAY > now).map(|k| crate::pairing::to_hex(ring::digest::digest(&ring::digest::SHA256, &k.cert).as_ref())).collect()
     }
 
-    fn identity(&self, now: u64) -> Result<Identity, String> {
+    fn server(&self, now: u64) -> Result<quinn::ServerConfig, String> {
         let k = self.current(now).ok_or("no certificate for today")?;
-        let cert = Certificate::from_der(k.cert.clone()).map_err(|e| e.to_string())?;
-        Ok(Identity::new(CertificateChain::single(cert), PrivateKey::from_der_pkcs8(k.key.clone())))
+        let cert = rustls::pki_types::CertificateDer::from(k.cert.clone());
+        let key = rustls::pki_types::PrivatePkcs8KeyDer::from(k.key.clone());
+        let mut tls = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .map_err(|e| e.to_string())?
+            .with_no_client_auth()
+            .with_single_cert(vec![cert], key.into())
+            .map_err(|e| e.to_string())?;
+        tls.alpn_protocols = vec![b"h3".to_vec()];
+        let crypto = quinn::crypto::rustls::QuicServerConfig::try_from(tls).map_err(|e| e.to_string())?;
+        let mut config = quinn::ServerConfig::with_crypto(Arc::new(crypto));
+        // Little for whoever is not signed in: what they send waits here.
+        let mut transport = quinn::TransportConfig::default();
+        transport
+            .max_concurrent_bidi_streams(4u32.into())
+            .max_concurrent_uni_streams(8u32.into())
+            .stream_receive_window((64u32 * 1024).into())
+            .receive_window((256u32 * 1024).into())
+            .send_window(512 * 1024)
+            .datagram_receive_buffer_size(Some(8 * 1024))
+            .keep_alive_interval(Some(Duration::from_secs(10)))
+            .max_idle_timeout(Some(quinn::IdleTimeout::from(quinn::VarInt::from_u32(30_000))));
+        config.transport_config(Arc::new(transport)).migration(false);
+        config.max_incoming(64).incoming_buffer_size(64 * 1024).incoming_buffer_size_total(1024 * 1024);
+        Ok(config)
     }
 }
 
@@ -113,45 +139,80 @@ fn make(from: u64) -> Result<Kept, String> {
     Ok(Kept { from, cert: cert.der().to_vec(), key: key.serialize_der() })
 }
 
-fn config(certs: &Certs, port: u16) -> Result<ServerConfig, String> {
-    ServerConfig::builder()
-        .with_bind_default(port)
-        .with_identity(certs.identity(unix_now())?)
-        .keep_alive_interval(Some(Duration::from_secs(10)))
-        .max_idle_timeout(Some(Duration::from_secs(30)))
-        .map(|c| c.allow_migration(false).build())
-        .map_err(|_| "idle timeout".to_string())
+/// IPv6 and IPv4; IPv4 alone where IPv6 is off.
+fn socket(port: u16) -> std::io::Result<std::net::UdpSocket> {
+    use socket2::{Domain, Protocol, Socket, Type};
+    let both = || -> std::io::Result<std::net::UdpSocket> {
+        let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
+        socket.set_only_v6(false)?;
+        socket.bind(&std::net::SocketAddr::from((std::net::Ipv6Addr::UNSPECIFIED, port)).into())?;
+        Ok(socket.into())
+    };
+    match both() {
+        Err(e) if e.kind() != std::io::ErrorKind::AddrInUse => std::net::UdpSocket::bind(("0.0.0.0", port)),
+        other => other,
+    }
+}
+
+fn endpoint(certs: &Certs, port: u16) -> Result<quinn::Endpoint, String> {
+    let config = certs.server(unix_now())?;
+    let socket = socket(port).map_err(|e| format!("UDP port {port}: {e}"))?;
+    quinn::Endpoint::new(quinn::EndpointConfig::default(), Some(config), socket, Arc::new(quinn::TokioRuntime)).map_err(|e| e.to_string())
+}
+
+/// Closed however it is left: connections do not outlive the listener.
+struct Listening(quinn::Endpoint);
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        self.0.close(0u32.into(), b"");
+    }
 }
 
 /// Serves until dropped.
 pub(super) async fn serve(port: u16, shared: Shared, open: Arc<Open>) {
     let Some(certs) = shared.web.certs.clone() else { return };
-    let endpoint = match config(&certs, port).and_then(|c| Endpoint::server(c).map_err(|e| e.to_string())) {
-        Ok(endpoint) => endpoint,
-        Err(e) => {
-            error!("Direct: links do not work: UDP port {port}: {e}");
-            return;
+    loop {
+        match endpoint(&certs, port) {
+            Ok(endpoint) => listen(Listening(endpoint), &certs, &shared, &open).await,
+            Err(e) => error!("Direct: links do not work: {e}"),
         }
-    };
-    let bound = endpoint.local_addr().map(|a| a.port()).unwrap_or(port);
-    shared.web.direct_port.store(bound, std::sync::atomic::Ordering::SeqCst);
-    info!("Direct: UDP port {bound}");
+        // The port is taken, or the network went away under the socket.
+        shared.web.direct_port.store(0, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(10)).await;
+    }
+}
+
+async fn listen(listening: Listening, certs: &Certs, shared: &Shared, open: &Arc<Open>) {
+    let endpoint = &listening.0;
+    let Ok(here) = endpoint.local_addr() else { return };
+    shared.web.direct_port.store(here.port(), std::sync::atomic::Ordering::SeqCst);
+    info!("Direct: UDP port {}", here.port());
     let mut period = unix_now() / PERIOD;
+    let mut look = tokio::time::interval(Duration::from_secs(60));
     let mut connections = tokio::task::JoinSet::new();
     loop {
         while connections.try_join_next().is_some() {}
         let incoming = tokio::select! {
-            incoming = endpoint.accept() => incoming,
-            _ = tokio::time::sleep(Duration::from_secs(60)) => {
+            // First: whoever knocks without end does not keep it from coming.
+            biased;
+            _ = look.tick() => {
                 // The next certificate, in time.
                 if unix_now() / PERIOD != period {
-                    match config(&certs, port).and_then(|c| endpoint.reload_config(c, false).map_err(|e| e.to_string())) {
-                        Ok(()) => period = unix_now() / PERIOD,
+                    match certs.server(unix_now()) {
+                        Ok(config) => {
+                            endpoint.set_server_config(Some(config));
+                            period = unix_now() / PERIOD;
+                        }
                         Err(e) => warn!("Direct: the next certificate: {e}"),
                     }
                 }
                 continue;
             }
+            incoming = endpoint.accept() => match incoming {
+                Some(incoming) => incoming,
+                None => return,
+            },
         };
         let ip = incoming.remote_address().ip().to_canonical();
         if !super::net::peer_allowed(ip) {
@@ -160,33 +221,39 @@ pub(super) async fn serve(port: u16, shared: Shared, open: Arc<Open>) {
         }
         // Whoever sends in another's name costs nothing, and takes no place.
         if !incoming.remote_address_validated() {
-            incoming.retry();
+            let _ = incoming.retry();
             continue;
         }
-        let Some(slot) = admit(&open, ip) else {
+        let Some(slot) = admit(open, ip) else {
             incoming.refuse();
             continue;
         };
+        let Ok(connecting) = incoming.accept() else { continue };
         let shared = shared.clone();
         connections.spawn(async move {
             let known = slot.known();
             tokio::select! {
                 _ = known.out.notified() => debug!("Direct: a connection of {ip} made room for another"),
-                _ = connection(incoming, shared, ip, known.clone()) => {}
+                _ = connection(connecting, shared, ip, known.clone()) => {}
             }
             drop(slot);
         });
     }
 }
 
-async fn connection(incoming: wtransport::endpoint::IncomingSession, shared: Shared, ip: std::net::IpAddr, known: Arc<Known>) {
-    let Ok(Ok(request)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, incoming).await else { return };
-    if request.origin() != Some(PAGE_ORIGIN) || request.path() != "/pholink" {
-        request.forbidden().await;
-        return;
+/// Closed however it is left: nothing of it stays when its place is given on.
+struct Held(quinn::Connection);
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.close(0u32.into(), b"");
     }
-    let Ok(Ok(connection)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, request.accept()).await else { return };
-    let Ok(Ok((mut out, incoming))) = tokio::time::timeout(HANDSHAKE_TIMEOUT, connection.accept_bi()).await else { return };
+}
+
+async fn connection(connecting: quinn::Connecting, shared: Shared, ip: std::net::IpAddr, known: Arc<Known>) {
+    let Ok(Ok(quic)) = tokio::time::timeout(HANDSHAKE_TIMEOUT, connecting).await else { return };
+    let held = Held(quic);
+    let Ok(Some((mut out, incoming, _rest))) = tokio::time::timeout(HANDSHAKE_TIMEOUT, web_transport(&held.0)).await else { return };
     let mut lines = Lines(BufReader::new(incoming));
     let until = Instant::now() + STAY;
     let mut signed_in = None;
@@ -204,9 +271,10 @@ async fn connection(incoming: wtransport::endpoint::IncomingSession, shared: Sha
     }
     let Some((token, device)) = signed_in else { return };
     // Read in a task of its own: a line that is half there is not lost when
-    // something else happens meanwhile.
+    // something else happens meanwhile. Ended with this one.
     let (tx, rx) = tokio::sync::mpsc::channel(8);
-    let reader = tokio::spawn(async move {
+    let mut reader = tokio::task::JoinSet::new();
+    reader.spawn(async move {
         while let Some(line) = lines.next().await {
             if tx.send(line).await.is_err() {
                 return;
@@ -214,8 +282,101 @@ async fn connection(incoming: wtransport::endpoint::IncomingSession, shared: Sha
         }
     });
     run_session(Outgoing::Direct(out), Incoming::Direct(rx), shared, token, device, ip, &known).await;
-    reader.abort();
-    connection.close(0u32.into(), b"");
+}
+
+// ---- WebTransport over HTTP/3, as far as one stream needs it ----
+
+/// SETTINGS on the control stream: no dynamic QPACK table, extended CONNECT,
+/// datagrams and WebTransport (with the numbers older browsers know it by).
+const SETTINGS: &[(u64, u64)] = &[(0x01, 0), (0x07, 0), (0x08, 1), (0x33, 1), (0xffd277, 1), (0x2b60_3742, 1), (0xc671_706a, 1), (0x14e9_cd29, 1)];
+/// What begins a WebTransport stream both sides write to.
+const STREAM: u64 = 0x41;
+const MAX_HEADERS: usize = 8 * 1024;
+
+fn varint(n: u64, out: &mut Vec<u8>) {
+    match n {
+        0..=0x3f => out.push(n as u8),
+        0x40..=0x3fff => out.extend((n as u16 | 0x4000).to_be_bytes()),
+        0x4000..=0x3fff_ffff => out.extend((n as u32 | 0x8000_0000).to_be_bytes()),
+        _ => out.extend((n | 0xc000_0000_0000_0000).to_be_bytes()),
+    }
+}
+
+fn settings() -> Vec<u8> {
+    let mut body = Vec::new();
+    for (id, value) in SETTINGS {
+        varint(*id, &mut body);
+        varint(*value, &mut body);
+    }
+    // A control stream (0), its first frame SETTINGS (4).
+    let mut out = vec![0, 4];
+    varint(body.len() as u64, &mut out);
+    out.extend(body);
+    out
+}
+
+/// The request that begins `data`: None while there is more to come.
+fn request(data: &[u8]) -> Option<Result<SessionRequest, ()>> {
+    let mut reader = BufferReader::new(data);
+    loop {
+        match Frame::read(&mut reader) {
+            Ok(None) => return (data.len() >= MAX_HEADERS).then_some(Err(())),
+            // Sent to see whether it is passed over.
+            Ok(Some(f)) if matches!(f.kind(), FrameKind::Exercise(_)) => {}
+            Ok(Some(f)) if matches!(f.kind(), FrameKind::Headers) => {
+                return Some(Headers::with_frame(&f).map_err(|_| ()).and_then(|h| SessionRequest::try_from(h).map_err(|_| ())));
+            }
+            _ => return Some(Err(())),
+        }
+    }
+}
+
+/// What has to stay open as long as the session.
+struct Rest(#[allow(dead_code)] SendStream, #[allow(dead_code)] SendStream, #[allow(dead_code)] RecvStream);
+
+async fn read_varint(stream: &mut RecvStream) -> Option<u64> {
+    let mut first = [0u8; 1];
+    stream.read_exact(&mut first).await.ok()?;
+    let mut n = u64::from(first[0] & 0x3f);
+    for _ in 1..1usize << (first[0] >> 6) {
+        let mut next = [0u8; 1];
+        stream.read_exact(&mut next).await.ok()?;
+        n = n << 8 | u64::from(next[0]);
+    }
+    Some(n)
+}
+
+/// The page's session, and the one stream it opens.
+async fn web_transport(quic: &quinn::Connection) -> Option<(SendStream, RecvStream, Rest)> {
+    let mut control = quic.open_uni().await.ok()?;
+    control.write_all(&settings()).await.ok()?;
+    // (Its own control streams are left unread: nothing there matters here.)
+    let (mut answer, mut asked) = quic.accept_bi().await.ok()?;
+    let session = quinn::VarInt::from(answer.id()).into_inner();
+    let mut data = Vec::new();
+    let request = loop {
+        let mut part = [0u8; 1024];
+        let n = asked.read(&mut part).await.ok()??;
+        data.extend(&part[..n]);
+        if let Some(request) = request(&data) {
+            break request.ok()?;
+        }
+    };
+    let good = request.origin() == Some(PAGE_ORIGIN) && request.path() == "/pholink";
+    let response = if good { SessionResponse::ok() } else { SessionResponse::forbidden() };
+    let mut out = Vec::new();
+    response.headers().generate_frame().write(&mut out).ok()?;
+    answer.write_all(&out).await.ok()?;
+    if !good {
+        let _ = answer.finish();
+        let _ = answer.stopped().await;
+        return None;
+    }
+    let (send, mut receive) = quic.accept_bi().await.ok()?;
+    if read_varint(&mut receive).await? != STREAM || read_varint(&mut receive).await? != session {
+        return None;
+    }
+    Some((send, receive, Rest(control, answer, asked)))
 }
 
 /// Lines of at most `MAX_MESSAGE` bytes; None at the end and for a longer one.
@@ -323,6 +484,7 @@ mod tests {
         port: u16,
         inbound: mpsc::UnboundedReceiver<SignalingMessage>,
         task: tokio::task::JoinHandle<()>,
+        open: Arc<Open>,
     }
 
     async fn site() -> Site {
@@ -333,22 +495,26 @@ mod tests {
         let (tx, inbound) = mpsc::unbounded_channel();
         let (running_tx, running) = tokio::sync::watch::channel(());
         let shared = Shared::new(web.clone(), crate::hub::Hub::new(), tx, running);
-        let task = tokio::spawn(async move {
-            let _running = running_tx;
-            serve(0, shared, Arc::new(Open::default())).await
+        let open = Arc::new(Open::default());
+        let task = tokio::spawn({
+            let open = open.clone();
+            async move {
+                let _running = running_tx;
+                serve(0, shared, open).await
+            }
         });
         while web.direct_port.load(std::sync::atomic::Ordering::SeqCst) == 0 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         let port = web.direct_port.load(std::sync::atomic::Ordering::SeqCst);
-        Site { web, port, inbound, task }
+        Site { web, port, inbound, task, open }
     }
 
     struct Page {
-        _endpoint: Endpoint<wtransport::endpoint::endpoint_side::Client>,
+        _endpoint: wtransport::Endpoint<wtransport::endpoint::endpoint_side::Client>,
         _connection: wtransport::Connection,
-        out: SendStream,
-        lines: Lines,
+        out: wtransport::SendStream,
+        lines: tokio::io::Lines<BufReader<wtransport::RecvStream>>,
     }
 
     impl Site {
@@ -356,14 +522,14 @@ mod tests {
             let bytes: Vec<u8> = (0..hash.len()).step_by(2).map(|i| u8::from_str_radix(&hash[i..i + 2], 16).unwrap()).collect();
             let digest = wtransport::tls::Sha256Digest::new(bytes.try_into().unwrap());
             let config = wtransport::ClientConfig::builder().with_bind_default().with_server_certificate_hashes([digest]).build();
-            let endpoint = Endpoint::client(config).unwrap();
+            let endpoint = wtransport::Endpoint::client(config).unwrap();
             let mut options = wtransport::endpoint::ConnectOptions::builder(format!("https://127.0.0.1:{}{path}", self.port));
             if let Some(origin) = origin {
                 options = options.add_header("origin", origin);
             }
             let connection = tokio::time::timeout(Duration::from_secs(5), endpoint.connect(options.build())).await.ok()?.ok()?;
             let (out, incoming) = connection.open_bi().await.ok()?.await.ok()?;
-            Some(Page { _endpoint: endpoint, _connection: connection, out, lines: Lines(BufReader::new(incoming)) })
+            Some(Page { _endpoint: endpoint, _connection: connection, out, lines: BufReader::new(incoming).lines() })
         }
 
         async fn page(&self) -> Page {
@@ -378,7 +544,7 @@ mod tests {
             self.next().await
         }
         async fn next(&mut self) -> Option<Value> {
-            let line = tokio::time::timeout(Duration::from_secs(3), self.lines.next()).await.ok()??;
+            let line = tokio::time::timeout(Duration::from_secs(3), self.lines.next_line()).await.ok()?.ok()??;
             serde_json::from_str(&line).ok()
         }
         async fn ask(&mut self, ask: Value) -> Value {
@@ -386,8 +552,8 @@ mod tests {
         }
         /// The computer closes: waiting in vain is not it.
         async fn gone(&mut self) {
-            let line = tokio::time::timeout(Duration::from_secs(5), self.lines.next()).await.expect("closed, not silent");
-            assert!(line.is_none(), "{line:?}");
+            let line = tokio::time::timeout(Duration::from_secs(5), self.lines.next_line()).await.expect("closed, not silent");
+            assert!(!matches!(line, Ok(Some(_))), "{line:?}");
         }
         async fn login(&mut self, web: &Web, b: &Browser, password: &str, ticket: Option<&str>) -> Value {
             let nonce = self.ask(json!({ "op": "nonce", "id": 1 })).await["nonce"].as_str().unwrap().to_string();
@@ -560,7 +726,7 @@ mod tests {
             let used = later.current(now + ahead).unwrap();
             let hash = crate::pairing::to_hex(ring::digest::digest(&ring::digest::SHA256, &used.cert).as_ref());
             assert!(hashes.contains(&hash), "{ahead}");
-            assert!(later.identity(now + ahead).is_ok());
+            assert!(later.server(now + ahead).is_ok());
         }
         assert!(Certs::open(Some(&dir), now + 1000 * DAY).unwrap().current(now + 1000 * DAY).is_some());
         #[cfg(unix)]
@@ -571,5 +737,107 @@ mod tests {
         std::fs::write(dir.join(FILE), "{").unwrap();
         assert!(Certs::open(Some(&dir), now).is_err(), "not replaced: devices would be shut out");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A bare QUIC connection, for what no browser does.
+    async fn quic(s: &Site) -> quinn::Connection {
+        #[derive(Debug)]
+        struct Any;
+        use rustls::client::danger::*;
+        impl ServerCertVerifier for Any {
+            fn verify_server_cert(&self, _: &rustls::pki_types::CertificateDer<'_>, _: &[rustls::pki_types::CertificateDer<'_>], _: &rustls::pki_types::ServerName<'_>, _: &[u8], _: rustls::pki_types::UnixTime) -> Result<ServerCertVerified, rustls::Error> {
+                Ok(ServerCertVerified::assertion())
+            }
+            fn verify_tls12_signature(&self, _: &[u8], _: &rustls::pki_types::CertificateDer<'_>, _: &rustls::DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+                Ok(HandshakeSignatureValid::assertion())
+            }
+            fn verify_tls13_signature(&self, _: &[u8], _: &rustls::pki_types::CertificateDer<'_>, _: &rustls::DigitallySignedStruct) -> Result<HandshakeSignatureValid, rustls::Error> {
+                Ok(HandshakeSignatureValid::assertion())
+            }
+            fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+                vec![rustls::SignatureScheme::ECDSA_NISTP256_SHA256]
+            }
+        }
+        let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(Any))
+            .with_no_client_auth();
+        tls.alpn_protocols = vec![b"h3".to_vec()];
+        let mut endpoint = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+        endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(quinn::crypto::rustls::QuicClientConfig::try_from(tls).unwrap())));
+        endpoint.connect(format!("127.0.0.1:{}", s.port).parse().unwrap(), "x").unwrap().await.unwrap()
+    }
+
+    /// Its place and the connection end together: what is left open behind a
+    /// place given on is counted by nobody.
+    #[tokio::test]
+    async fn a_connection_ends_with_its_place() {
+        let s = site().await;
+        let refused = quic(&s).await;
+        let (mut out, _in) = refused.open_bi().await.unwrap();
+        out.write_all(&[0x01, 0x02, 0xff, 0xff]).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(3), refused.closed()).await.expect("nonsense ends it");
+        // Made to make room.
+        let idle = quic(&s).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let held = s.open.held();
+        assert_eq!(held.len(), 1);
+        held[0].out.notify_one();
+        tokio::time::timeout(Duration::from_secs(3), idle.closed()).await.expect("closed with its place");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(s.open.held().is_empty());
+    }
+
+    /// One that says nothing, or does not take the refusal, does not stay.
+    #[tokio::test]
+    async fn the_opening_has_to_be_quick() {
+        let s = site().await;
+        let silent = quic(&s).await;
+        tokio::time::timeout(HANDSHAKE_TIMEOUT + Duration::from_secs(3), silent.closed()).await.expect("closed");
+    }
+
+    #[tokio::test]
+    async fn what_is_sent_unasked_does_not_pile_up() {
+        let s = site().await;
+        let c = quic(&s).await;
+        let mut sent = 0;
+        'streams: for _ in 0..16 {
+            let Ok(Ok((mut out, _in))) = tokio::time::timeout(Duration::from_millis(200), c.open_bi()).await else { break };
+            // (Not the first: that one is read.)
+            if quinn::VarInt::from(out.id()).into_inner() == 0 {
+                out.write_all(&[0x21]).await.unwrap();
+            }
+            loop {
+                match tokio::time::timeout(Duration::from_millis(200), out.write(&[0x21; 4096])).await {
+                    Ok(Ok(n)) => sent += n,
+                    _ => continue 'streams,
+                }
+            }
+        }
+        // (What waits on this side to be sent is not there yet.)
+        assert!(c.stats().udp_tx.bytes < 600 * 1024, "{} of {sent}", c.stats().udp_tx.bytes);
+    }
+
+    #[test]
+    fn any_request_is_read_or_refused() {
+        let mut seed = 1u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as u8
+        };
+        for _ in 0..100_000 {
+            let len = next() as usize;
+            let body: Vec<u8> = (0..len).map(|_| next()).collect();
+            let mut data = vec![1];
+            varint(len as u64, &mut data);
+            data.extend(&body);
+            let _ = request(&data);
+            let _ = request(&body);
+        }
+        assert!(request(&[]).is_none() && request(&[0x21; MAX_HEADERS]).is_some());
+        assert!(matches!(request(&[0, 1, 1]), Some(Err(()))), "data before the request");
+        assert!(request(&[1, 0x40]).is_none());
     }
 }
