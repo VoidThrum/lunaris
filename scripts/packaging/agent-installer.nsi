@@ -186,9 +186,21 @@ Section "Lunaris Mini (service)" SecAgent
   nsExec::Exec 'taskkill /IM "${EXE}" /F'
   nsExec::Exec 'taskkill /IM "lunaris-mini-helper.exe" /F'
 
+  ; A first install: settings found already may be another user's plant (any
+  ; user can create a folder there, and keep it open). Set aside, not used.
+  StrCmp $ServiceExisted 1 data_ok
+    SetShellVarContext all
+    IfFileExists "$APPDATA\LunarisMini\*.*" 0 data_ok
+    System::Call 'kernel32::GetTickCount()i.r0'
+    ClearErrors
+    Rename "$APPDATA\LunarisMini" "$APPDATA\LunarisMini.old.$0"
+    IfErrors 0 data_ok
+      MessageBox MB_OK|MB_ICONSTOP "The folder $APPDATA\LunarisMini exists and is in use. Close what uses it, delete it, and install again." /SD IDOK
+      Abort
+  data_ok:
+
+  ; Restricted before anything is in it.
   SetOutPath "$INSTDIR"
-  File /r "..\..\lunaris-mini\*"
-  WriteUninstaller "$INSTDIR\uninstall.exe"
   ; The service runs this folder's exe as SYSTEM and the approval channel
   ; trusts its folder: only SYSTEM and Administrators may change it, even
   ; when a custom folder was chosen (/D=).
@@ -196,6 +208,8 @@ Section "Lunaris Mini (service)" SecAgent
   Pop $0
   StrCmp $0 0 +2 0
     Abort "Could not restrict access to $INSTDIR"
+  File /r "..\..\lunaris-mini\*"
+  WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKLM "Software\${APP}" "InstallDir" "$INSTDIR"
 
   CreateDirectory "$SMPROGRAMS\${APP}"

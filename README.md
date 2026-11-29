@@ -25,6 +25,7 @@ Tường lửa: TCP 6868 và UDP 6869-6888 (`sudo ufw allow lunaris-mini`).
 - Vào được cần **thiết bị đã duyệt tại máy** và **mật khẩu**. Chỉ biết địa chỉ hay chỉ biết mật khẩu đều không vào được.
 - Chỉ nhận địa chỉ LAN/VPN, chỉ HTTPS. Đừng mở cổng ra Internet.
 - Chứng chỉ tự ký: kẻ chen giữa **đúng lúc thêm thiết bị** có thể đưa trang giả. Bước so vân tay là để chặn việc đó; chỉ bỏ qua (`--trust-network`) khi đi trong VPN.
+- Máy đã ghép mà trình duyệt **lại** cảnh báo chứng chỉ: dừng lại, đừng gõ mật khẩu.
 - Người đang điều khiển được máy thì làm được mọi thứ như người ngồi tại máy, kể cả thêm thiết bị.
 - Windows: cổng web chạy trong dịch vụ quyền SYSTEM (chưa tách tiến trình).
 

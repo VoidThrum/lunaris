@@ -140,6 +140,13 @@ pub(crate) fn flexfec_in_answer(sdp: &str) -> Option<u8> {
     fec_pt.filter(|pt| formats.contains(pt))
 }
 
+/// When a viewer's mouse or keyboard last did something here.
+static LAST_INPUT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+pub(crate) fn input_within(time: Duration) -> bool {
+    LAST_INPUT.lock().unwrap_or_else(|p| p.into_inner()).is_some_and(|at| at.elapsed() < time)
+}
+
 /// UDP ports of the media (the firewall opens these and no others).
 pub const MEDIA_PORTS: std::ops::RangeInclusive<u16> = 6869..=6888;
 
@@ -1693,6 +1700,9 @@ async fn setup_data_channel_handler(
                 }
                 _ => continue,
             };
+            if mouse_gap_label.starts_with("mouse") || mouse_gap_label == "keyboard" {
+                *LAST_INPUT.lock().unwrap_or_else(|p| p.into_inner()) = Some(Instant::now());
+            }
             if mouse_gap_label.starts_with("mouse") {
                 let now = Instant::now();
                 let mut st = mouse_gap_state.lock().unwrap();

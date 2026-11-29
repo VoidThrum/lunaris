@@ -536,6 +536,8 @@ async fn run_session_logic(
     // Stream sessions, by client connection.
     let mut sessions: std::collections::HashMap<String, Arc<BridgeSession>> = std::collections::HashMap::new();
 
+    let mut displays_known: Option<(std::time::Instant, Vec<common::DisplayInfoMsg>)> = None;
+
     while let Some(sig) = inbound.recv().await {
         if web.as_ref().is_some_and(|w| !w.controller.wants(&sig)) {
             continue;
@@ -712,27 +714,28 @@ async fn run_session_logic(
             SignalingMessage::GetCapabilities { target_id } => {
                 info!("Received GetCapabilities request from target: {}", target_id);
 
-                // 1. List displays. Uses the lightweight enumeration
-                // (NvFBC status only, no CUDA context) so opening the
-                // client settings no longer allocates/leaks GPU memory.
-                let mut displays = Vec::new();
-                match lunaris_media::capture::list_displays_for_capabilities().await {
-                    Ok(display_list) => {
-                        info!("[GetCapabilities] Discovered {} display(s)", display_list.len());
-                        for d in &display_list {
-                            info!("  Display: {} ({}) {}x{} @{}Hz primary={}", d.id, d.name, d.width, d.height, d.refresh_rate, d.is_primary);
-                            displays.push(common::DisplayInfoMsg {
-                                id: d.id.clone(),
-                                name: d.name.clone(),
-                                width: d.width,
-                                height: d.height,
-                                refresh_rate: d.refresh_rate,
-                                is_primary: d.is_primary,
-                            });
+                // Looked up at most every few seconds, whoever asks: this
+                // loop serves the one in control as well.
+                if displays_known.as_ref().is_none_or(|(at, _)| at.elapsed() >= std::time::Duration::from_secs(5)) {
+                    let mut displays = Vec::new();
+                    match lunaris_media::capture::list_displays_for_capabilities().await {
+                        Ok(list) => {
+                            for d in list {
+                                displays.push(common::DisplayInfoMsg {
+                                    id: d.id.clone(),
+                                    name: d.name.clone(),
+                                    width: d.width,
+                                    height: d.height,
+                                    refresh_rate: d.refresh_rate,
+                                    is_primary: d.is_primary,
+                                });
+                            }
                         }
+                        Err(e) => error!("Failed to list displays: {:?}", e),
                     }
-                    Err(e) => error!("Failed to list displays: {:?}", e),
+                    displays_known = Some((std::time::Instant::now(), displays));
                 }
+                let displays = displays_known.as_ref().map(|(_, d)| d.clone()).unwrap_or_default();
 
                 let _ = agent_tx.send(SignalingMessage::CapabilitiesResponse {
                     target_id,

@@ -47,7 +47,7 @@ fn tls_server_from(cert: Vec<u8>, key: Vec<u8>) -> anyhow::Result<TlsServer> {
 }
 
 /// The listener's certificate kept in `dir` (made and saved there the first
-/// time): servers that added this computer by address pin it, so it must
+/// time): paired devices keep its fingerprint, so it must
 /// not change when the agent or its listener starts again. A pair that
 /// can't be read or used is replaced (those servers then need a key reset);
 /// one that can't be saved is used for this start only.
@@ -89,8 +89,8 @@ pub(crate) mod test_client {
     use rustls::{DigitallySignedStruct, SignatureScheme};
 
     /// Accepts the agent's self-signed certificate: there is nothing to check it
-    /// against. The password proof is bound to this certificate's hash, which is
-    /// what stops a man in the middle. Handshake signatures are still verified,
+    /// against, and it is not what these tests are about. Handshake signatures
+    /// are still verified,
     /// so the peer must own the key of the certificate it shows.
     #[derive(Debug)]
     struct AcceptAnyCert(Arc<CryptoProvider>);

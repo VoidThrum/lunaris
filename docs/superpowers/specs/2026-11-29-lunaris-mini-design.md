@@ -46,7 +46,7 @@ Nguyên tắc: **biết địa chỉ không đủ, biết mật khẩu cũng kh�
 1. Người ngồi tại máy bấm "Thêm thiết bị". Máy hiện mã 8 ký tự, sống 2 phút, dùng một lần. Ngoài lúc đó **không nhận ghép**.
 2. Trình duyệt nhập mã và mật khẩu, tự tạo cặp khóa ECDSA P-256 không trích xuất được (WebCrypto, IndexedDB), gửi khóa công khai.
 3. Máy hiện tên trình duyệt, IP và 6 số rút từ khóa; trình duyệt hiện cùng 6 số. Người tại máy so và bấm Cho phép. Máy không màn hình: duyệt bằng lệnh tại máy.
-4. Sai 5 lần thì hủy mã.
+4. Một địa chỉ sai 5 lần thì bị khóa 1 phút; sai tổng cộng 100 lần thì hủy mã. (Hủy sau 5 lần bất kể ai: người lạ trong LAN sẽ phá được mọi lần ghép.)
 
 ### Đăng nhập
 
@@ -86,6 +86,10 @@ Chứng chỉ tự ký: lần đầu trình duyệt cảnh báo và người dù
 1. Tailscale có HTTPS: dùng chứng chỉ thật, hết vấn đề. Nên dùng cách này.
 2. Cửa sổ hiện vân tay chứng chỉ để so với trình duyệt trước lần ghép đầu.
 3. Mã ghép ngắn hạn và phải bấm duyệt tại máy; đổi chứng chỉ thì phải ghép lại.
+
+Mỗi lần đăng nhập cũng vậy, không chỉ lần ghép: chữ ký mang vân tay **lưu lúc ghép**, không đo được kết nối TLS đang dùng. Ai bấm qua cảnh báo chứng chỉ **mới xuất hiện** ở máy đã ghép là có thể đưa mật khẩu và một phiên cho kẻ đứng giữa. Trình duyệt đã tin chứng chỉ mà lại cảnh báo: dừng lại.
+
+Chương trình chạy bằng chính tài khoản của chủ máy (Linux) làm được mọi việc của chủ, kể cả ghép thiết bị. Người dùng khác trên cùng máy có thể chiếm cổng 6868 trước (trang giả sẽ bị cảnh báo chứng chỉ). Thu hồi mà không ghi được file thì lệnh báo lỗi: thiết bị bị cắt ngay nhưng có thể trở lại sau khi khởi động lại.
 
 Máy điều khiển đã nhiễm mã độc, hoặc người có quyền admin trên máy bị điều khiển, nằm ngoài khả năng chống.
 

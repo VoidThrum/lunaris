@@ -22,7 +22,10 @@ const MAX_PASSWORD_BYTES: usize = 256;
 const PAIRING_OPEN: Duration = Duration::from_secs(120);
 /// How long the person here has to accept a device that gave the code.
 const PAIRING_ANSWER: Duration = Duration::from_secs(60);
-const PAIRING_TRIES: u32 = 5;
+/// Wrong codes of one address (they lock that address), and of all together:
+/// somebody on the network must not be able to close every pairing the person
+/// here opens, and a hundred tries at 31^8 codes find nothing.
+const PAIRING_TRIES: u32 = 100;
 const NONCE_SECS: u64 = 60;
 pub const SESSION_IDLE: Duration = Duration::from_secs(30 * 60);
 pub const SESSION_MAX: Duration = Duration::from_secs(12 * 3600);
@@ -35,6 +38,7 @@ const MAX_ADDRESSES: usize = 4096;
 /// Wrong passwords with a valid signature, per device.
 const DEVICE_TRIES: u32 = 5;
 const DEVICE_LOCK: Duration = Duration::from_secs(5 * 60);
+const DEVICE_LOCK_MAX: Duration = Duration::from_secs(24 * 3600);
 /// No 0/O, 1/I/L: the code is read from one screen and typed at another.
 const CODE_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ*";
 
@@ -515,14 +519,16 @@ impl Access {
                 return Err(Denied);
             }
             let failures = state.device_failures.entry(login.device.to_string()).or_insert((0, now));
-            if now.duration_since(failures.1) >= DEVICE_LOCK {
-                failures.0 = 0;
-            }
-            if failures.0 >= DEVICE_TRIES || login.password.len() > MAX_PASSWORD_BYTES {
+            // After every five in a row it waits, twice as long each time: a
+            // stolen device does not get to try for ever.
+            let rounds = failures.0 / DEVICE_TRIES;
+            let wait = DEVICE_LOCK.saturating_mul(1 << rounds.saturating_sub(1).min(16)).min(DEVICE_LOCK_MAX);
+            let waiting = failures.0 > 0 && failures.0 % DEVICE_TRIES == 0 && now.duration_since(failures.1) < wait;
+            if waiting || login.password.len() > MAX_PASSWORD_BYTES {
                 return Err(Denied);
             }
             // Counted in advance: tries sent at once count too.
-            *failures = (failures.0 + 1, now);
+            *failures = (failures.0.saturating_add(1), now);
             state.stored.password_hash.clone().ok_or(Denied)?
         };
         if !self.password_ok(hash.clone(), login.password).await {
@@ -535,10 +541,16 @@ impl Access {
             return Err(Denied);
         }
         let Some(device) = state.stored.devices.iter_mut().find(|d| d.id == login.device) else { return Err(Denied) };
-        device.last_used = unix;
+        // (Written at most once an hour: signing in is not slowed by the disk.)
+        let write = unix.saturating_sub(device.last_used) > 3600;
+        if write {
+            device.last_used = unix;
+        }
         info!("Web: device {:?} ({}) signed in from {}", device.name, device.id, ip.to_canonical());
-        if let Err(e) = self.save(&state.stored) {
-            warn!("Web: the list of devices could not be saved: {e}");
+        if write {
+            if let Err(e) = self.save(&state.stored) {
+                warn!("Web: the list of devices could not be saved: {e}");
+            }
         }
         state.device_failures.remove(login.device);
         state.sessions.retain(|_, s| alive(s, now));
@@ -710,12 +722,21 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn five_wrong_codes_close_pairing_whatever_the_address() {
+    async fn wrong_codes_lock_their_address_and_not_the_person_who_pairs() {
         let a = access();
         let now = Instant::now();
         let code = a.open_pairing(now).unwrap();
-        for i in 0..5u8 {
-            let from = IpAddr::from([192, 168, 2, i]);
+        let stranger = IpAddr::from([192, 168, 2, 9]);
+        for _ in 0..1000 {
+            assert!(a.pair("2222-2222", PW, "x", &Browser::new().public(), stranger, now).await.is_err());
+        }
+        assert!(a.pair(&code, PW, "x", &Browser::new().public(), stranger, now).await.is_err(), "locked, also with the code");
+        assert!(a.pairing_open(now), "a stranger does not close it");
+        assert!(a.pair(&code, PW, "x", &Browser::new().public(), ip(), now).await.is_ok());
+        // Many addresses together do: the code is not guessed at for ever.
+        let code = a.open_pairing(now).unwrap();
+        for i in 0..PAIRING_TRIES {
+            let from = IpAddr::from([10, 9, (i / 250) as u8, (i % 250) as u8]);
             assert!(a.pair("2222-2222", PW, "x", &Browser::new().public(), from, now).await.is_err());
         }
         assert!(!a.pairing_open(now));
@@ -817,7 +838,16 @@ pub(crate) mod tests {
         assert!(futures_util::future::join_all(tries).await.iter().all(|r| r.is_err()));
         assert_eq!(a.lock().device_failures[&b.id].0, DEVICE_TRIES);
         assert!(b.login(&a, PW, now).await.is_err(), "locked");
-        assert!(b.login(&a, PW, now + DEVICE_LOCK).await.is_ok());
+        // Longer each time.
+        let later = now + DEVICE_LOCK;
+        for _ in 0..DEVICE_TRIES {
+            assert!(b.login(&a, "wrong-password", later).await.is_err());
+        }
+        assert!(b.login(&a, PW, later + DEVICE_LOCK).await.is_err());
+        assert!(b.login(&a, PW, later + DEVICE_LOCK * 2).await.is_ok());
+        // In again, it starts from nothing.
+        assert!(b.login(&a, "wrong-password", later + DEVICE_LOCK * 2).await.is_err());
+        assert!(b.login(&a, PW, later + DEVICE_LOCK * 2).await.is_ok());
     }
 
     #[tokio::test]
@@ -903,9 +933,9 @@ pub(crate) mod tests {
         let code = a.open_pairing(now).unwrap();
         a.close_pairing();
         assert!(a.pair(&code, PW, "x", &Browser::new().public(), ip(), now).await.is_err());
-        // The right code with wrong passwords: five, from any address.
+        // The right code with wrong passwords: so many, from any address.
         let code = a.open_pairing(now).unwrap();
-        for i in 0..5u8 {
+        for i in 0..PAIRING_TRIES as u8 {
             assert!(a.pair(&code, "wrong-password", "x", &Browser::new().public(), IpAddr::from([10, 0, 0, i]), now).await.is_err());
         }
         assert!(!a.pairing_open(now));
