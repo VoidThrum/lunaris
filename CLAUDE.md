@@ -18,7 +18,7 @@ Full tool + CLI tables, citation/decay rules, and save discipline → `.claude/p
 
 # PhoLink
 
-Independent, smaller fork of `collyn/lunaris` (GPL-3.0-or-later). Work on `main`; nothing goes upstream, and upstream is never merged (single fixes are picked). Keep credits. One install, viewed from a browser on LAN/VPN at `https://<ip>:6868`; the design is in `docs/superpowers/specs`.
+PhoLink: an independent, smaller fork of `collyn/lunaris` (called Lunaris Mini at first; the skills keep their names) (GPL-3.0-or-later). Work on `main`; nothing goes upstream, and upstream is never merged (single fixes are picked). Keep credits. One install, viewed from a browser on LAN/VPN at `https://<ip>:6868`; the design is in `docs/superpowers/specs`.
 
 - **Every code change goes through CodeGraph.** Load the `lunaris-change-workflow` skill before the first edit. A hook refuses edits and commits of code CodeGraph has not shown in this session; run the command it prints. Turning it off is the user's decision.
 - Skills: `lunaris-architecture` (where things are), `lunaris-release-security` (read before touching who gets in, local channels, packages), `lunaris-build-test` (isolation: never against the real screen), `lunaris-clients` (the page), `lunaris-media`, `lunaris-platforms`, `lunaris-known-issues`, `lunaris-upstream-sync`.

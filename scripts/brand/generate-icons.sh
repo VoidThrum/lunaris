@@ -1,45 +1,22 @@
 #!/usr/bin/env bash
-# Regenerates every Lunaris icon from the master artwork assets/brand/lunaris.svg
-# (web favicon, agent and client PNG/ICO/ICNS, QML window icons).
-# Needs: rsvg-convert (librsvg) and ImageMagick 7 (magick).
+# Regenerates the icons from assets/brand/pholink.svg. Needs rsvg-convert, python3.
 set -euo pipefail
-
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SVG="$ROOT/assets/brand/lunaris.svg"
-WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
-
+SVG="$ROOT/assets/brand/pholink.svg"
+WORK="$(mktemp -d)"; trap 'rm -rf "$WORK"' EXIT
 png() { rsvg-convert -w "$1" -h "$1" "$SVG" -o "$2"; }
-
-for size in 16 24 32 48 64 128 256 512 1024; do
-    png "$size" "$WORK/$size.png"
-done
-
-for dir in agent/icons client-desktop/icons; do
-    cp "$WORK/32.png" "$ROOT/$dir/32x32.png"
-    cp "$WORK/128.png" "$ROOT/$dir/128x128.png"
-    cp "$WORK/256.png" "$ROOT/$dir/128x128@2x.png"
-    magick "$WORK"/{16,24,32,48,64,128,256}.png "$ROOT/$dir/icon.ico"
-    # ImageMagick cannot write ICNS: build it from PNG payloads (macOS 10.7+).
-    python3 - "$WORK" "$ROOT/$dir/icon.icns" <<'PY'
+png 256 "$ROOT/agent/icons/128x128@2x.png"
+png 128 "$ROOT/agent/icons/128x128.png"
+png 32 "$ROOT/agent/icons/32x32.png"
+png 256 "$ROOT/approval-helper/qml/icons/icon.png"
+for n in 16 24 32 48 64 128 256; do png "$n" "$WORK/$n.png"; done
+python3 -I - "$WORK" "$ROOT/agent/icons/icon.ico" <<'PY'
 import struct, sys
-work, out = sys.argv[1], sys.argv[2]
-types = [("icp4", 16), ("icp5", 32), ("icp6", 64), ("ic07", 128), ("ic08", 256),
-         ("ic09", 512), ("ic10", 1024), ("ic11", 32), ("ic12", 64), ("ic13", 256), ("ic14", 512)]
-body = b""
-for code, size in types:
-    data = open(f"{work}/{size}.png", "rb").read()
-    body += code.encode() + struct.pack(">I", len(data) + 8) + data
-open(out, "wb").write(b"icns" + struct.pack(">I", len(body) + 8) + body)
+sizes = [16, 24, 32, 48, 64, 128, 256]
+data = [open(f"{sys.argv[1]}/{n}.png", "rb").read() for n in sizes]
+at, head = 6 + 16 * len(sizes), struct.pack("<HHH", 0, 1, len(sizes))
+for n, d in zip(sizes, data):
+    head += struct.pack("<BBBBHHII", n % 256, n % 256, 0, 0, 1, 32, len(d), at)
+    at += len(d)
+open(sys.argv[2], "wb").write(head + b"".join(data))
 PY
-done
-
-cp "$WORK/256.png" "$ROOT/approval-helper/qml/icons/icon.png"
-cp "$WORK/256.png" "$ROOT/client-qml/qml/icon.png"
-cp "$SVG" "$ROOT/web/public/favicon.svg"
-# The mark alone (no tile), the type logo beside RustDesk and Sunshine.
-# assets/brand/lunaris-mark.svg is cut from the master by hand: redo it when
-# the master's drawing changes.
-cp "$ROOT/assets/brand/lunaris-mark.svg" "$ROOT/client-qml/qml/logos/lunaris.svg"
-cp "$ROOT/assets/brand/lunaris-mark.svg" "$ROOT/web/src/assets/logos/lunaris.svg"
-echo "Icons regenerated from $SVG"

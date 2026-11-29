@@ -1313,7 +1313,7 @@ mod tests {
         use std::path::Path;
         assert!(same_folder(
             Path::new(r"C:\Program Files\PhoLink\pholink.exe"),
-            Path::new(r"\\?\c:\program files\lunaris mini\Lunaris-Mini-Helper.exe")
+            Path::new(r"\\?\c:\program files\pholink\PhoLink-Helper.exe")
         ));
         assert!(same_folder(Path::new("/opt/lunaris/agent"), Path::new("/opt/lunaris/other")));
         assert!(!same_folder(

@@ -7,7 +7,7 @@
 //!   (a VPS: connectors and direct access, no screen);
 //! - on Windows as the `PhoLinkService` service (win_service.rs).
 //!
-//! Everything else is managed from the Lunaris server's web page; the
+//! Everything else is done in the window; the
 //! optional tray program `pholink-helper` lets the person at the
 //! computer accept connections. `pholink --help` lists the commands.
 
