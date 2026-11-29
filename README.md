@@ -1,136 +1,136 @@
 # Lunaris Mini
 
-**Điều khiển máy tính từ trình duyệt, trong cùng mạng LAN hoặc VPN.** Chỉ cài lên máy cần điều khiển. Không server, không tài khoản.
+**Control a computer from a web browser, on the same LAN or VPN.** Install it only on the computer you want to control. No server, no accounts.
 
-> **Đây là bản fork không chính thức của [Lunaris](https://github.com/collyn/lunaris)**, tác giả gốc **Nguyen Tien Huy ([@collyn](https://github.com/collyn))**. Nền tảng (quay màn hình, mã hóa, truyền hình, chuột phím, dịch vụ Windows/Linux) là công của tác giả gốc. Bản này đã bị sửa nhiều, không do tác giả gốc phát hành hay bảo trì. Muốn bản đầy đủ tính năng, hãy dùng [bản gốc](https://github.com/collyn/lunaris).
->
-> *An unofficial, modified fork of [Lunaris](https://github.com/collyn/lunaris) by Nguyen Tien Huy ([@collyn](https://github.com/collyn)). Not released or maintained by the original author.*
+> **This is an unofficial fork of [Lunaris](https://github.com/collyn/lunaris)** by **Nguyen Tien Huy ([@collyn](https://github.com/collyn))**. The foundation (screen capture, encoding, streaming, input, the Windows and Linux services) is the original author's work. This version is heavily modified, and is neither released nor maintained by the original author. For the full-featured product, use [the original](https://github.com/collyn/lunaris).
 
-## Vì sao có bản mini
+## Why a mini version
 
-Lunaris gốc là một hệ thống đầy đủ: server trung tâm, quản lý nhiều máy và người dùng, client riêng, truyền file, chat, tay cầm, kết nối RDP/VNC/Sunshine/RustDesk, đi qua Internet. Bản mini chỉ giữ một việc:
+The original Lunaris is a complete system: a central server, many computers and users, a native client, file transfer, chat, game controllers, connections to RDP, VNC, Sunshine and RustDesk, and access over the Internet. Mini keeps one job:
 
-- **Một bộ cài**, không phải hiểu server, agent hay client.
-- **Xem bằng trình duyệt**, máy điều khiển không cài gì.
-- **Chỉ LAN/VPN**, không gọi ra Internet, không dịch vụ trung gian.
-- **Bảo mật trước**: biết IP hay biết mật khẩu đều chưa vào được.
-- **Ít cấu hình, mượt**: giữ đường truyền hình của bản gốc.
+- **One package.** No server, agent or client to understand.
+- **The browser is the viewer.** Nothing to install on the controlling side.
+- **LAN and VPN only.** No Internet access, no service in between.
+- **Security first.** Knowing the address, or the password, is not enough to get in.
+- **Little to configure, and smooth.** The original's streaming path is kept.
 
-| | Lunaris gốc | Lunaris Mini |
+| | Lunaris | Lunaris Mini |
 |---|---|---|
-| Cần cài | server + agent, client tùy chọn | một gói trên máy bị điều khiển |
-| Xem bằng | web, client riêng | trình duyệt |
-| Phạm vi | LAN, VPN, Internet (TURN) | LAN, VPN |
-| Vào bằng | tài khoản trên server, hoặc mật khẩu trực tiếp | thiết bị duyệt tại máy **và** mật khẩu |
-| Nhiều máy, nhiều người dùng, nhóm | có | không |
-| Truyền file, chat, tay cầm | có | không |
-| RDP, VNC, Sunshine, RustDesk | có | không |
+| To install | server + agent, client optional | one package on the controlled computer |
+| Viewer | web, native client | browser |
+| Reach | LAN, VPN, Internet (TURN) | LAN, VPN |
+| Getting in | account on the server, or a direct password | a device approved at the computer **and** a password |
+| Many computers, users, groups | yes | no |
+| File transfer, chat, game controllers | yes | no |
+| RDP, VNC, Sunshine, RustDesk | yes | no |
 
-## Cách hoạt động
+## How it works
 
 ```mermaid
 flowchart LR
-    subgraph B["Máy B: điều khiển"]
-        BR["Trình duyệt<br/>(không cài gì)"]
+    subgraph B["Computer B: controls"]
+        BR["Browser<br/>(nothing installed)"]
     end
-    subgraph A["Máy A: bị điều khiển, cài Lunaris Mini"]
-        WEB["Trang web + đăng nhập<br/>HTTPS 6868"]
-        CORE["Quay màn hình, mã hóa GPU,<br/>chuột và phím"]
-        WIN["Cửa sổ tại máy:<br/>thêm thiết bị, duyệt, ngắt"]
+    subgraph A["Computer A: controlled, runs Lunaris Mini"]
+        WEB["Web page and sign-in<br/>HTTPS 6868"]
+        CORE["Screen capture, GPU encoding,<br/>mouse and keyboard"]
+        WIN["Window at the computer:<br/>add, approve, disconnect"]
         WEB --- CORE
-        WIN -- "kênh nội bộ" --- WEB
+        WIN -- "local channel" --- WEB
     end
     BR -- "HTTPS / WSS, TCP 6868" --> WEB
-    BR <-- "WebRTC: hình, tiếng, chuột, phím<br/>UDP 6869-6888" --> CORE
+    BR <-- "WebRTC: video, sound, mouse, keyboard<br/>UDP 6869-6888" --> CORE
 ```
 
-Hình và chuột phím đi thẳng giữa hai máy, không qua server nào.
+Video and input go directly between the two computers, through no server.
 
-### Thêm thiết bị (mỗi trình duyệt một lần)
+### Adding a device (once per browser)
 
 ```mermaid
 sequenceDiagram
-    actor NA as Người ở máy A
-    participant A as Lunaris Mini (máy A)
-    participant B as Trình duyệt (máy B)
-    NA->>A: Thêm thiết bị
-    alt Hai máy cùng tài khoản Tailscale (máy A chạy Linux)
-        A-->>NA: Link dùng một lần
-    else Qua LAN
-        NA->>B: Mở địa chỉ máy A
-        B-->>NA: Vân tay SHA-256 trong cửa sổ chứng chỉ
-        NA->>A: Dán vân tay, đúng mới có link
-        A-->>NA: Link dùng một lần
+    actor P as Person at computer A
+    participant A as Lunaris Mini (A)
+    participant B as Browser (B)
+    P->>A: Add a device
+    alt Both on the same Tailscale account (A runs Linux)
+        A-->>P: Single-use link
+    else Over the LAN
+        P->>B: Open A's address
+        B-->>P: SHA-256 fingerprint, from the browser's certificate window
+        P->>A: Paste it, a link is made only if it matches
+        A-->>P: Single-use link
     end
-    NA->>B: Gửi link và mở
-    B->>B: Tạo khóa, không lấy ra khỏi trình duyệt được
-    B->>A: Bí mật trong link + khóa công khai
-    A-->>NA: 6 số
-    B-->>NA: 6 số
-    NA->>A: Giống nhau thì Cho phép
-    Note over A,B: Tailscale: vào luôn. LAN: gõ mật khẩu.
+    P->>B: Send the link and open it
+    B->>B: Make a key that cannot leave the browser
+    B->>A: Secret from the link + public key
+    A-->>P: 6 digits
+    B-->>P: 6 digits
+    P->>A: Allow, if they are the same
+    Note over A,B: Tailscale: signed in. LAN: type the password.
 ```
 
-### Các lần sau
+### Every time after that
 
 ```mermaid
 sequenceDiagram
-    participant B as Trình duyệt đã ghép
-    participant A as Máy A
-    B->>A: Mở https://IP:6868
-    A-->>B: Số ngẫu nhiên dùng một lần
-    B->>A: Chữ ký bằng khóa thiết bị + mật khẩu
-    A->>A: Kiểm chữ ký trước, mật khẩu sau (Argon2id)
-    A-->>B: Phiên (30 phút không dùng, tối đa 12 giờ)
-    B->>A: Xin điều khiển
-    A-->>B: Hình và tiếng
-    B->>A: Chuột và phím
+    participant B as Paired browser
+    participant A as Computer A
+    B->>A: Open https://IP:6868
+    A-->>B: Single-use nonce
+    B->>A: Signature by the device's key + password
+    A->>A: Check the signature, then the password (Argon2id)
+    A-->>B: Session (30 min idle, 12 h at most)
+    B->>A: Ask for control
+    A-->>B: Video and sound
+    B->>A: Mouse and keyboard
 ```
 
-Một thiết bị điều khiển một lúc. Thiết bị thứ hai phải được người ở máy A cho phép. Thu hồi thiết bị hay đổi mật khẩu thì phiên đang chạy bị cắt ngay.
+One device controls at a time; a second one has to be allowed by the person at computer A. Removing a device or changing the password cuts a running session at once.
 
-## Dùng
+## Usage
 
-1. **Cài lên máy bị điều khiển.** Linux (Ubuntu 24.04+, Mint 22+, Debian 13+): `sudo apt install ./lunaris-mini_<bản>_amd64.deb`. Windows: bộ cài `.exe` (**chưa được chạy thử**).
-2. **Mở Lunaris Mini** trong menu, bấm **Thêm thiết bị** và làm theo hướng dẫn. Windows: terminal Administrator, `lunaris-mini --system pair --link`.
-3. **Từ đó:** mở trang ở máy kia, gõ mật khẩu, điều khiển.
+1. **Install on the computer to control.** Linux (Ubuntu 24.04+, Mint 22+, Debian 13+): `sudo apt install ./lunaris-mini_<version>_amd64.deb`. Windows: the `.exe` installer (**not tried on a real computer yet**).
+2. **Open Lunaris Mini** from the menu, choose **Add a device** and follow the steps. On Windows, in a terminal as administrator: `lunaris-mini --system pair --link`.
+3. **From then on:** open the page on the other computer, type the password, control.
 
-Tường lửa: TCP 6868 và UDP 6869-6888 (Linux có ufw: `sudo ufw allow lunaris-mini`).
+Firewall: TCP 6868 and UDP 6869-6888 (Linux with ufw: `sudo ufw allow lunaris-mini`).
 
-| Lệnh | Việc |
+| Command | What it does |
 |---|---|
-| `lunaris-mini pair [--link]` | thêm thiết bị bằng mã, hoặc bằng link |
-| `lunaris-mini devices`, `revoke <id>` | xem, xóa thiết bị |
-| `lunaris-mini password [--random]` | đổi mật khẩu, đăng xuất mọi thiết bị |
-| `lunaris-mini status` | địa chỉ, trạng thái |
-| `lunaris-mini set clipboard on` | chia sẻ clipboard (mặc định tắt) |
+| `lunaris-mini pair [--link]` | add a device by a code, or by a link |
+| `lunaris-mini devices`, `revoke <id>` | list, remove devices |
+| `lunaris-mini password [--random]` | change the password, sign every device out |
+| `lunaris-mini status` | addresses and state |
+| `lunaris-mini set clipboard on` | share the clipboard (off by default) |
 
-## Bảo mật
+The web page is in Vietnamese only for now; the window follows the system's language (English or Vietnamese).
 
-- Vào được cần **thiết bị đã duyệt tại máy** và **mật khẩu**. Ngoại lệ: lần đăng nhập ngay sau khi ghép bằng link qua Tailscale không hỏi mật khẩu.
-- Chỉ nhận địa chỉ LAN/VPN, chỉ HTTPS. **Đừng mở cổng ra Internet.**
-- Chứng chỉ tự ký nên lần đầu trình duyệt cảnh báo. Qua LAN phải so vân tay trước khi có link. Máy đã ghép hoặc đã so vân tay mà trình duyệt **lại** cảnh báo: dừng lại, đừng gõ mật khẩu.
-- Người đang điều khiển làm được mọi thứ như người ngồi tại máy, kể cả thêm thiết bị.
-- Windows: cổng web chạy trong dịch vụ quyền SYSTEM (chưa tách tiến trình).
-- Chưa có khóa ký, nên chưa có tự cập nhật.
+## Security
 
-Thiết kế và giới hạn: [`docs/superpowers/specs`](docs/superpowers/specs/2026-11-29-lunaris-mini-design.md).
+- Getting in takes **a device approved at the computer** and **the password**. One exception: the first sign-in right after pairing by a link over Tailscale asks for no password.
+- LAN and VPN addresses only, HTTPS only. **Do not open the ports to the Internet.**
+- The certificate is self-signed, so browsers warn the first time. On a LAN its fingerprint is compared before there is a link. If the browser warns **again** after that, or on a paired device: stop, and do not type the password.
+- Whoever is in control can do what the person at the computer can, including adding devices.
+- Windows: the web port is served by the service that runs as SYSTEM (not separated yet).
+- There is no signing key yet, so there are no automatic updates.
 
-## Build
+Design and limits (in Vietnamese): [`docs/superpowers/specs`](docs/superpowers/specs/2026-11-29-lunaris-mini-design.md).
 
-`scripts/packaging/linux/build-packages.sh <thư mục>` trong container `ubuntu:24.04`. Windows: workflow **Build**, chạy bằng tay. Chi tiết: [`lunaris-build-test`](.claude/skills/lunaris-build-test/SKILL.md).
+## Building
 
-## Nguồn gốc và ghi công
+Linux: `scripts/packaging/linux/build-packages.sh <output dir>` in an `ubuntu:24.04` container. Windows: the **Build** workflow, started by hand. Details: [`lunaris-build-test`](.claude/skills/lunaris-build-test/SKILL.md).
+
+## Origin and credits
 
 | | |
 |---|---|
-| Dự án gốc | [Lunaris](https://github.com/collyn/lunaris) |
-| Tác giả gốc | Nguyen Tien Huy ([@collyn](https://github.com/collyn)) |
-| Phần quay màn hình và mã hóa | [lunaris-media](https://github.com/collyn/lunaris-media), cùng tác giả, dùng nguyên |
-| Tách từ | Lunaris 0.8.10, commit [`6f588f2`](https://github.com/collyn/lunaris/commit/6f588f20d3977396477e33369c940fcff698a624), sửa từ 2026-11-29 |
-| Người sửa bản mini | [VoidThrum](https://github.com/VoidThrum), có dùng trợ lý AI |
-| Giấy phép | GPL-3.0-or-later, giống bản gốc: [LICENSE](LICENSE) |
+| Original project | [Lunaris](https://github.com/collyn/lunaris) |
+| Original author | Nguyen Tien Huy ([@collyn](https://github.com/collyn)) |
+| Capture and encoding | [lunaris-media](https://github.com/collyn/lunaris-media), same author, used unmodified |
+| Forked from | Lunaris 0.8.10, commit [`6f588f2`](https://github.com/collyn/lunaris/commit/6f588f20d3977396477e33369c940fcff698a624), modified since 2026-11-29 |
+| Mini version by | [VoidThrum](https://github.com/VoidThrum), with the help of an AI assistant |
+| License | GPL-3.0-or-later, the same as the original: [LICENSE](LICENSE) |
 
-Lịch sử commit của tác giả gốc được giữ nguyên trong repo này. Lỗi của bản mini là của bản mini: **đừng báo cho tác giả gốc**.
+The original author's commit history is kept in this repository. Please **do not report problems of Lunaris Mini to the original author**.
 
-Cảm ơn Nguyen Tien Huy và các dự án mà Lunaris dựa vào: [RustDesk](https://rustdesk.com/), [Sunshine](https://github.com/LizardByte/Sunshine), [Moonlight](https://moonlight-stream.org/). Thành phần đi kèm và code chuyển thể: [THIRD-PARTY-NOTICES](scripts/packaging/THIRD-PARTY-NOTICES.md).
+Thanks to Nguyen Tien Huy, and to the projects Lunaris builds on: [RustDesk](https://rustdesk.com/), [Sunshine](https://github.com/LizardByte/Sunshine), [Moonlight](https://moonlight-stream.org/). Bundled components and ported code: [THIRD-PARTY-NOTICES](scripts/packaging/THIRD-PARTY-NOTICES.md).
