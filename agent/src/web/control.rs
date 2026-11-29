@@ -1,7 +1,7 @@
 //! The person at this computer speaks to the running agent: opening
 //! pairing, accepting a device, revoking one, the password. A Unix socket
-//! beside the config, for this account (and root) only: one JSON request a
-//! line, one JSON answer a line. (Windows: the tray window, later.)
+//! beside the config, for this account (and root) only; on Windows a pipe for
+//! administrators. One JSON request a line, one JSON answer a line.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -140,9 +140,19 @@ pub async fn serve(path: std::path::PathBuf, web: Arc<Web>) {
     }
 }
 
-#[cfg(not(unix))]
-pub async fn serve(_path: std::path::PathBuf, _web: Arc<Web>) {
-    std::future::pending::<()>().await
+#[cfg(target_os = "windows")]
+pub async fn serve(_path: std::path::PathBuf, web: Arc<Web>) {
+    loop {
+        let result = approval_channel::serve_admin(|line| match serde_json::from_str(line) {
+            Ok(request) => answer(&web, request).to_string(),
+            Err(_) => json!({ "error": "not understood" }).to_string(),
+        })
+        .await;
+        if let Err(e) = result {
+            tracing::error!("Web: the administrators' pipe: {e}; devices cannot be paired now");
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    }
 }
 
 /// One request to the running agent.
@@ -156,16 +166,30 @@ pub fn ask(path: &std::path::Path, request: &Request) -> Result<Value, String> {
     stream.write_all(format!("{text}\n").as_bytes()).map_err(|e| e.to_string())?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line).map_err(|e| e.to_string())?;
-    let answer: Value = serde_json::from_str(&line).map_err(|_| "no answer".to_string())?;
+    understood(&line)
+}
+
+fn understood(line: &str) -> Result<Value, String> {
+    let answer: Value = serde_json::from_str(line).map_err(|_| "no answer".to_string())?;
     match answer.get("error").and_then(Value::as_str) {
         Some(e) => Err(e.to_string()),
         None => Ok(answer),
     }
 }
 
-#[cfg(not(unix))]
-pub fn ask(_path: &std::path::Path, _request: &Request) -> Result<Value, String> {
-    Err("not available on this system yet".into())
+#[cfg(target_os = "windows")]
+pub fn ask(_path: &std::path::Path, request: &Request) -> Result<Value, String> {
+    let text = serde_json::to_string(request).map_err(|e| e.to_string())?;
+    // (A thread of its own: this is called from within the runtime.)
+    let line = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+        runtime
+            .block_on(approval_channel::ask_admin(&text))
+            .map_err(|e| format!("Lunaris Mini is not running, or this prompt is not an administrator's ({e})"))
+    })
+    .join()
+    .map_err(|_| "failed".to_string())??;
+    understood(&line)
 }
 
 #[cfg(all(test, unix))]

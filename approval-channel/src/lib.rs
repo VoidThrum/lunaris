@@ -435,6 +435,41 @@ pub fn agent_may_listen() -> bool {
     }
 }
 
+/// Windows: the pipe an administrator manages the agent through
+/// (`lunaris-mini pair`, `devices`, ... from an elevated prompt). Separate
+/// from the helper's: whoever sits at the screen may answer questions, but
+/// not give themselves a way into a service that runs as SYSTEM.
+pub const ADMIN_PIPE_NAME: &str = r"\\.\pipe\lunaris-mini-control";
+
+/// Agent side of [`ADMIN_PIPE_NAME`]: each line is a request, `handle` gives
+/// its answer (one line).
+#[cfg(target_os = "windows")]
+pub async fn serve_admin(handle: impl Fn(&str) -> String) -> io::Result<()> {
+    pipe::serve_admin(handle).await
+}
+
+/// One request over [`ADMIN_PIPE_NAME`].
+#[cfg(target_os = "windows")]
+pub async fn ask_admin(request: &str) -> io::Result<String> {
+    let (read, mut write) = tokio::io::split(pipe::connect_to(ADMIN_PIPE_NAME)?);
+    write.write_all(format!("{}\n", request.replace('\n', " ")).as_bytes()).await?;
+    write.flush().await?;
+    read_line_capped(&mut BufReader::new(read), MAX_LINE)
+        .await?
+        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "no answer"))
+}
+
+/// Who may open [`ADMIN_PIPE_NAME`]: SYSTEM and administrators (elevated), or
+/// for an agent that is not a service its own user.
+#[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
+fn admin_sddl(as_system: bool, own_sid: &str) -> String {
+    if as_system {
+        "O:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)".to_string()
+    } else {
+        format!("D:P(A;;FA;;;SY)(A;;FA;;;{own_sid})")
+    }
+}
+
 /// Whether two executables are in the same folder (Windows paths: case does
 /// not matter, `\\?\` prefixes are ignored).
 #[cfg_attr(not(any(target_os = "windows", test)), allow(dead_code))]
@@ -778,7 +813,32 @@ mod pipe {
     /// A new instance of the pipe; `first`: none may exist yet (someone
     /// else holding the name is an error, not a pipe shared with them).
     fn create(first: bool, answerer: Option<&str>) -> io::Result<NamedPipeServer> {
-        let sd = Descriptor::new(&sddl_for(answerer)?)?;
+        create_named(PIPE_NAME, first, &sddl_for(answerer)?)
+    }
+
+    pub async fn serve_admin(handle: impl Fn(&str) -> String) -> io::Result<()> {
+        let as_system = running_as_local_system();
+        let own = if as_system { String::new() } else { own_user().ok_or_else(|| io::Error::other("no user of this process"))? };
+        let sddl = admin_sddl(as_system, &own);
+        let mut server = create_named(ADMIN_PIPE_NAME, true, &sddl)?;
+        loop {
+            server.connect().await?;
+            let next = create_named(ADMIN_PIPE_NAME, false, &sddl)?;
+            let (read, mut write) = tokio::io::split(std::mem::replace(&mut server, next));
+            // One after the other: a request is short, and a client that
+            // says nothing is given up on.
+            let mut reader = BufReader::new(read);
+            while let Ok(Ok(Some(line))) = tokio::time::timeout(Duration::from_secs(10), read_line_capped(&mut reader, MAX_LINE)).await {
+                let reply = handle(&line).replace('\n', " ");
+                if write.write_all(format!("{reply}\n").as_bytes()).await.is_err() || write.flush().await.is_err() {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn create_named(name: &str, first: bool, sddl: &str) -> io::Result<NamedPipeServer> {
+        let sd = Descriptor::new(sddl)?;
         let mut sa = SECURITY_ATTRIBUTES {
             nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
             lpSecurityDescriptor: sd.0 .0,
@@ -792,7 +852,7 @@ mod pipe {
                 .write_dac(true)
                 // The one answering and the next one, told to go away.
                 .max_instances(8)
-                .create_with_security_attributes_raw(PIPE_NAME, &mut sa as *mut _ as *mut c_void)
+                .create_with_security_attributes_raw(name, &mut sa as *mut _ as *mut c_void)
         }
     }
 
@@ -964,7 +1024,11 @@ mod pipe {
     }
 
     pub fn connect() -> io::Result<NamedPipeClient> {
-        let name = wide_z(PIPE_NAME);
+        connect_to(PIPE_NAME)
+    }
+
+    pub fn connect_to(name: &str) -> io::Result<NamedPipeClient> {
+        let name = wide_z(name);
         let handle = unsafe {
             CreateFileW(
                 PCWSTR(name.as_ptr()),
@@ -1060,6 +1124,12 @@ mod tests {
 
     fn question(id: u64, kind: &'static str) -> Question {
         Question { id, requester: "huy (direct)".into(), kind, timeout_s: 30 }
+    }
+
+    #[test]
+    fn only_administrators_manage_a_service() {
+        assert_eq!(admin_sddl(true, "S-1-5-21-1"), "O:SYD:P(A;;FA;;;SY)(A;;FA;;;BA)");
+        assert_eq!(admin_sddl(false, "S-1-5-21-1"), "D:P(A;;FA;;;SY)(A;;FA;;;S-1-5-21-1)");
     }
 
     #[test]

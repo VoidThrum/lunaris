@@ -197,6 +197,20 @@ pub fn answer(id: u64, accept: bool) {
     }
 }
 
+fn runs_as_system() -> bool {
+    #[cfg(target_os = "windows")]
+    return crate::win_service::running_as_local_system();
+    #[cfg(not(target_os = "windows"))]
+    false
+}
+
+/// What the window may ask for. On Linux it runs as the agent's own user, who
+/// has the agent's files anyway.
+fn allowed_at_screen(request: &crate::web::control::Request, as_system: bool) -> bool {
+    use crate::web::control::Request;
+    !as_system || matches!(request, Request::Status | Request::Disconnect)
+}
+
 /// The agent's questions, for the approval helper's channel.
 struct HelperQuestions;
 
@@ -258,6 +272,9 @@ impl approval_channel::Answerer for HelperQuestions {
     fn control(&self, request: &str) -> String {
         let web = WEB.lock().unwrap().as_ref().and_then(|w| w.upgrade());
         match (web, serde_json::from_str(request)) {
+            // The person at the screen of a service that runs as SYSTEM is
+            // not its administrator: no devices or password from here.
+            (Some(_), Ok(request)) if !allowed_at_screen(&request, runs_as_system()) => r#"{"error":"administrator"}"#.into(),
             (Some(web), Ok(request)) => crate::web::control::answer(&web, request).to_string(),
             (None, _) => r#"{"error":"not served"}"#.into(),
             (_, Err(_)) => r#"{"error":"not understood"}"#.into(),
@@ -398,6 +415,25 @@ mod tests {
         assert_eq!(ApproveMode::parse("click"), ApproveMode::Click);
         assert_eq!(ApproveMode::parse("password-click"), ApproveMode::PasswordClick);
         assert_eq!(ApproveMode::parse(""), ApproveMode::PasswordClick);
+    }
+
+    #[test]
+    fn the_screens_user_does_not_manage_a_service() {
+        use crate::web::control::Request::*;
+        let managing = [
+            Pair { fingerprint: String::new(), trust_network: true },
+            Answer { check: String::new(), accept: true },
+            Revoke { id: String::new() },
+            Password { password: String::new() },
+            NewPassword,
+            ClosePairing,
+            Pending,
+        ];
+        for r in managing {
+            assert!(!allowed_at_screen(&r, true), "{r:?}");
+            assert!(allowed_at_screen(&r, false), "{r:?}");
+        }
+        assert!(allowed_at_screen(&Status, true) && allowed_at_screen(&Disconnect, true));
     }
 
     use super::TEST_SERIAL as SERIAL;

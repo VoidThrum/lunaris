@@ -31,6 +31,10 @@ const MAX_CONNECTIONS: usize = 256;
 const MAX_BODY: usize = 4 * 1024;
 const MAX_MESSAGE: usize = 256 * 1024;
 const COOKIE: &str = "__Host-lm";
+/// How long a device that was not let in waits before the person here is
+/// asked about it again, at first and at most.
+const ASK_AGAIN: Duration = Duration::from_secs(30);
+const ASK_AGAIN_MAX: Duration = Duration::from_secs(3600);
 /// Open WebSockets of one device.
 const MAX_PER_DEVICE: usize = 4;
 const SLOW_EVERY: Duration = Duration::from_secs(1);
@@ -54,6 +58,10 @@ struct Control {
     holder: Option<Holder>,
     /// Open connection -> its device.
     open: HashMap<String, String>,
+    /// The connection the person here is being asked about.
+    asking: Option<String>,
+    /// Device -> how often in a row it was not let in, and when last.
+    refused: HashMap<String, (u32, Instant)>,
 }
 
 struct Holder {
@@ -88,8 +96,46 @@ impl Controller {
     }
 
     fn leave(&self, conn: &str) {
+        // Withdrawn counts as refused: leaving and coming back is no way to
+        // ask without end.
+        self.asked(conn, false);
         self.lock().open.remove(conn);
         self.release(conn);
+    }
+
+    /// Whether the person here may be asked about `conn` now: one question
+    /// at a time, and a device that was not let in waits, longer each time.
+    /// The connection now in control, whom the answer is about.
+    fn may_ask(&self, conn: &str, device: &str, now: Instant) -> Option<String> {
+        let mut control = self.lock();
+        let holder = control.holder.as_ref().map(|h| h.conn.clone())?;
+        if control.asking.is_some() {
+            return None;
+        }
+        if let Some((times, last)) = control.refused.get(device) {
+            let wait = ASK_AGAIN.saturating_mul(1 << (*times).min(7).saturating_sub(1)).min(ASK_AGAIN_MAX);
+            if now.duration_since(*last) < wait {
+                return None;
+            }
+        }
+        control.asking = Some(conn.into());
+        Some(holder)
+    }
+
+    /// The question about `conn`, if it is the one asked, is over.
+    fn asked(&self, conn: &str, accepted: bool) {
+        let mut control = self.lock();
+        if control.asking.as_deref() != Some(conn) {
+            return;
+        }
+        control.asking = None;
+        let Some(device) = control.open.get(conn).cloned() else { return };
+        if accepted {
+            control.refused.remove(&device);
+        } else {
+            let times = control.refused.get(&device).map_or(0, |(n, _)| *n);
+            control.refused.insert(device, (times.saturating_add(1), Instant::now()));
+        }
     }
 
     /// Whether the session logic still has to look at `sig`: not at what a
@@ -122,12 +168,12 @@ impl Controller {
 
     /// Takes control for `conn`. The same device takes over from itself
     /// (the connection replaced is returned); another device does not, unless
-    /// the person here `allowed` it.
-    fn claim(&self, device: &str, conn: &str, tx: &mpsc::UnboundedSender<ServerToClientMessage>, allowed: bool) -> Result<Option<String>, ()> {
+    /// the person here `allowed` it: over that connection, no later one.
+    fn claim(&self, device: &str, conn: &str, tx: &mpsc::UnboundedSender<ServerToClientMessage>, allowed: Option<&str>) -> Result<Option<String>, ()> {
         let mut control = self.lock();
         let replaced = match control.holder.as_ref() {
             Some(h) if h.conn == conn => return Ok(None),
-            Some(h) if h.device != device && !allowed => return Err(()),
+            Some(h) if h.device != device && allowed != Some(h.conn.as_str()) => return Err(()),
             Some(h) => {
                 let _ = h.tx.send(ServerToClientMessage::Signaling(SignalingMessage::EndSession { target_id: "this".into() }));
                 Some(h.conn.clone())
@@ -614,7 +660,7 @@ async fn pump(
     let mut slow: HashMap<std::mem::Discriminant<SignalingMessage>, Instant> = HashMap::new();
     // The person here is asked to let this device take over: the request,
     // and their answer. Withdrawn with this connection.
-    let mut asking: Option<(SignalingMessage, std::pin::Pin<Box<dyn std::future::Future<Output = crate::approval::Decision> + Send>>)> = None;
+    let mut asking: Option<(SignalingMessage, String, std::pin::Pin<Box<dyn std::future::Future<Output = crate::approval::Decision> + Send>>)> = None;
     loop {
         tokio::select! {
             _ = ping.tick() => {
@@ -622,10 +668,15 @@ async fn pump(
                     return;
                 }
             }
-            decision = async { asking.as_mut().expect("checked").1.as_mut().await }, if asking.is_some() => {
-                let Some((sig, _)) = asking.take() else { continue };
-                if decision == crate::approval::Decision::Accepted {
-                    take(shared, who, &tx, sig, true);
+            decision = async { asking.as_mut().expect("checked").2.as_mut().await }, if asking.is_some() => {
+                let Some((sig, holder, _)) = asking.take() else { continue };
+                let accepted = decision == crate::approval::Decision::Accepted;
+                shared.web.controller.asked(who.conn, accepted);
+                if accepted {
+                    if matches!(take(shared, who, &tx, sig, Some(&holder)), Taken::Ask(_)) {
+                        // Somebody else has control by now: the yes was not about them.
+                        let _ = tx.send(ServerToClientMessage::Signaling(SignalingMessage::Error { message: "busy".into() }));
+                    }
                 } else {
                     let status = decision.status().to_string();
                     let _ = tx.send(ServerToClientMessage::Signaling(SignalingMessage::AccessRequest { target_id: "this".into(), status }));
@@ -651,33 +702,48 @@ async fn pump(
                 let Message::Text(text) = message else { continue };
                 let Ok(ClientMessage::Signaling(sig)) = serde_json::from_str::<ClientMessage>(&text) else { continue };
                 // What takes the session logic long is not asked in a row.
-                if matches!(sig, SignalingMessage::GetCapabilities { .. } | SignalingMessage::RequestSession { .. }) {
+                let wants_in = matches!(sig, SignalingMessage::RequestSession { .. });
+                if wants_in || matches!(sig, SignalingMessage::GetCapabilities { .. }) {
                     let kind = std::mem::discriminant(&sig);
                     if slow.get(&kind).is_some_and(|at| at.elapsed() < SLOW_EVERY) {
                         let _ = tx.send(ServerToClientMessage::Signaling(SignalingMessage::Error { message: "too fast".into() }));
                         continue;
                     }
                     // (One that was refused did not take long.)
-                    match take(shared, who, &tx, sig, false) {
+                    match take(shared, who, &tx, sig, None) {
                         Taken::Passed => {
                             slow.insert(kind, heard);
+                            // Let in without the answer: it is not waited for.
+                            if wants_in && asking.take().is_some() {
+                                shared.web.controller.asked(who.conn, false);
+                            }
                         }
-                        Taken::Ask(sig) if asking.is_none() && crate::approval::attended() => {
+                        Taken::Ask(_) if asking.is_some() => {
+                            slow.insert(kind, heard);
+                        }
+                        Taken::Ask(sig) => {
+                            slow.insert(kind, heard);
+                            let holder = if crate::approval::attended() { shared.web.controller.may_ask(who.conn, who.device, heard) } else { None };
+                            let Some(holder) = holder else {
+                                info!("Web: {} refused: another device controls this computer", who.conn);
+                                let _ = tx.send(ServerToClientMessage::Signaling(SignalingMessage::Error { message: "busy".into() }));
+                                continue;
+                            };
                             let name = shared.web.access.devices().into_iter().find(|d| d.id == who.device).map(|d| d.name).unwrap_or_default();
                             let requester = format!("{} ({})", name, who.peer.to_canonical());
                             let status = "waiting".to_string();
                             let _ = tx.send(ServerToClientMessage::Signaling(SignalingMessage::AccessRequest { target_id: "this".into(), status }));
-                            asking = Some((sig, Box::pin(async move { crate::approval::ask(&requester, crate::approval::Kind::Control).await })));
+                            asking = Some((sig, holder, Box::pin(async move { crate::approval::ask(&requester, crate::approval::Kind::Control).await })));
                         }
-                        Taken::Ask(_) if asking.is_none() => {
-                            info!("Web: {} refused: another device controls this computer", who.conn);
-                            let _ = tx.send(ServerToClientMessage::Signaling(SignalingMessage::Error { message: "busy".into() }));
-                        }
-                        _ => {}
+                        Taken::Dropped => {}
                     }
                     continue;
                 }
-                take(shared, who, &tx, sig, false);
+                // It does not want in any more.
+                if matches!(sig, SignalingMessage::EndSession { .. }) && asking.take().is_some() {
+                    shared.web.controller.asked(who.conn, false);
+                }
+                take(shared, who, &tx, sig, None);
             }
         }
     }
@@ -700,11 +766,11 @@ enum Taken {
 }
 
 /// Passes a message on to the session logic, when it may be.
-fn take(shared: &Shared, who: &Who<'_>, tx: &mpsc::UnboundedSender<ServerToClientMessage>, sig: SignalingMessage, allowed: bool) -> Taken {
+fn take(shared: &Shared, who: &Who<'_>, tx: &mpsc::UnboundedSender<ServerToClientMessage>, sig: SignalingMessage, allowed: Option<&str>) -> Taken {
     let Who { conn, device, peer } = *who;
     let sig = match sig {
         // (Asked for before: only `take` itself makes one.)
-        sig @ SignalingMessage::IncomingSession { .. } if allowed => sig,
+        sig @ SignalingMessage::IncomingSession { .. } if allowed.is_some() => sig,
         sig => match admitted(sig, conn, peer) {
             Some(sig) => sig,
             None => return Taken::Dropped,
@@ -1003,6 +1069,7 @@ mod tests {
         drop(newer);
         assert!(hears(&mut s.inbound).await.is_some());
         assert!(s.web.controller.device().is_none());
+        tokio::time::sleep(SLOW_EVERY).await;
         say(&mut other, request_session(None)).await;
         assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::IncomingSession { .. })));
     }
@@ -1245,6 +1312,44 @@ mod tests {
     }
 
     #[test]
+    fn a_device_cannot_ask_without_end() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let c = Controller::default();
+        c.enter("a", "one");
+        c.claim("one", "a", &tx, None).unwrap();
+        for conn in ["b1", "b2"] {
+            assert!(c.enter(conn, "two"));
+        }
+        c.enter("c", "three");
+        let now = Instant::now();
+        assert_eq!(c.may_ask("b1", "two", now).as_deref(), Some("a"));
+        // One question at a time, whoever asks.
+        assert!(c.may_ask("b2", "two", now).is_none() && c.may_ask("c", "three", now).is_none());
+        // Leaving takes the question down, and is no way to the next one.
+        c.leave("b1");
+        assert!(c.may_ask("b2", "two", Instant::now()).is_none());
+        assert!(c.may_ask("c", "three", now).is_some());
+        c.asked("c", true);
+        let later = Instant::now() + ASK_AGAIN;
+        assert!(c.may_ask("b2", "two", later).is_some());
+        c.asked("b2", false);
+        assert!(c.may_ask("b2", "two", later).is_none(), "longer each time");
+        assert!(c.may_ask("b2", "two", later + ASK_AGAIN + Duration::from_secs(1)).is_some());
+    }
+
+    /// A yes is about the one in control when it was asked.
+    #[test]
+    fn a_yes_does_not_carry_over_to_another_holder() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let c = Controller::default();
+        c.claim("one", "a", &tx, None).unwrap();
+        c.release("a");
+        c.claim("three", "c", &tx, None).unwrap();
+        assert!(c.claim("two", "b", &tx, Some("a")).is_err());
+        assert!(c.claim("two", "b", &tx, Some("c")).is_ok());
+    }
+
+    #[test]
     fn a_stream_belongs_to_the_connection_that_asked_for_it() {
         use std::sync::atomic::{AtomicU32, Ordering};
         let (tx, _rx) = mpsc::unbounded_channel();
@@ -1256,8 +1361,8 @@ mod tests {
                 closed.fetch_add(1, Ordering::SeqCst);
             })
         };
-        c.claim("d", "old", &tx, false).unwrap();
-        c.claim("d", "new", &tx, false).unwrap();
+        c.claim("d", "old", &tx, None).unwrap();
+        c.claim("d", "new", &tx, None).unwrap();
         // The older window's, finished after the newer one took over.
         assert!(!c.attach("old", close()));
         assert_eq!(closed.load(Ordering::SeqCst), 1);

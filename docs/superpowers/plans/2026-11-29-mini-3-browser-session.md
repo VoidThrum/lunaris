@@ -1,6 +1,6 @@
 # Mini 3: picture, sound and input in the browser - Implementation Plan
 
-> **For agentic workers:** execute inline with superpowers:executing-plans. Steps use checkbox (`- [ ]`) syntax.
+> **For agentic workers:** execute inline with superpowers:executing-plans. Steps use checkbox (`- [x]`) syntax.
 
 **Goal:** a signed-in browser sees, hears and controls the computer, no slower than upstream's page (5%).
 
@@ -24,4 +24,17 @@
 
 ### Tasks
 
-- [ ] 1 agent: known issues 1, 3, 4, 7; UDP range; no STUN. [ ] 2 `input.js` with node tests. [ ] 3 `viewer.js`, page. [ ] 4 real session on Xvfb: picture, mouse, keys, sound track, revoke while streaming. [ ] 5 measure against upstream.
+- [x] 1 agent: known issues 1, 3, 4, 7; UDP range; no STUN. [x] 2 `input.js` with node tests. [x] 3 `viewer.js`, page. [x] 4 real session on Xvfb: picture, mouse, keys, sound track, revoke while streaming. [x] 5 measure against upstream.
+
+## Measured (2026-11-29, RTX 3060, NVENC H.264, 1280x720 at 60, noisy picture, loopback, Chrome on Xvfb, software decoding)
+
+Upstream's agent (99de6c9) and this one with the same viewer code; 8 starts, 20 s of stream, 60 presses. `first`: ms to the first picture; `input`: ms from a press to the picture that shows it.
+
+| | fps | dropped | Mbps | jitter buffer | interval deviation | input p50 / p90 | first |
+|---|---|---|---|---|---|---|---|
+| upstream, run 1 | 59.99 | 0 | 15.9 | 3.36 | 1.58 | 18.8 / 28.5 | 1199-3832 |
+| upstream, run 2 | 60.03 | 0 | 15.9 | 3.32 | 1.69 | 24.3 / 38.3 | 272-2809 |
+| mini, run 1 | 59.98 | 0 | 16.0 | 3.35 | 1.64 | 19.1 / 27.8 | 272-716 |
+| mini, run 2 | 59.98 | 0 | 15.9 | 3.39 | 1.77 | 19.0 / 36.1 | 259-525 |
+
+Not measured: another computer over Wi-Fi or a VPN, Windows, Wayland, hardware decoding, sound (the isolated agent had no sound server).
