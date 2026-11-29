@@ -16,6 +16,7 @@ Remove an entry when it is fixed or disproved. "Suspected": found by reading, wr
 | lunaris-media `windows_qsv.rs` | Suspected: bitrate halved, i16 overflow, may never initialise |
 | lunaris-media `WindowsAutoEncoder` | Suspected: no software fallback (the page is told: `Failed`) |
 | lunaris-media `FfmpegEncoder` | AMF ignores bitrate changes; VAAPI reopens the encoder at each |
+| new stream | Suspected: on a slow machine (GitHub's, x264) it often takes a second more, as if the first DTLS packet came too early and was sent again after 1 s. Not seen with NVENC here (30 of 30) |
 | `media_addresses` | More than about ten sessions at once: ports outside 6869-6888 |
 | `net.rs` `peer_allowed` | Public IPv6 of the own subnet is refused |
 | workflow | vcpkg (opus, OpenSSL) and choco packages are not pinned; FFmpeg and what is in it are, by commit |
