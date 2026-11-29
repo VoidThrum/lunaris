@@ -144,6 +144,8 @@ jobs:
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          cache-on-failure: true
 
       - name: Configure environment
         run: |
@@ -173,7 +175,6 @@ jobs:
         run: |
           cargo build --release --locked -p agent -p approval-helper
           if ($LASTEXITCODE -ne 0) { throw "build failed" }
-          cargo test --release --locked -p agent -p approval-channel -p common --lib
         shell: pwsh
 
       - name: Package Agent
@@ -230,3 +231,11 @@ jobs:
         with:
           name: lunaris-mini-windows-installer
           path: lunaris-mini-installer.exe
+
+      # After packaging, so that one run shows both; a failure still fails it.
+      - name: Test
+        if: always()
+        env:
+          LUNARIS_TEST_NO_LOCAL_INPUT: '1'
+        run: cargo test --release --locked -p agent -p approval-channel -p common --lib
+        shell: pwsh

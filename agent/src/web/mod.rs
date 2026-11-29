@@ -11,6 +11,7 @@ pub mod control;
 pub mod listener;
 pub mod net;
 
+#[cfg(unix)]
 use std::net::{Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::sync::Arc;
@@ -47,38 +48,37 @@ pub fn open(dir: Option<&Path>) -> Result<Site, String> {
 
 /// IPv6 and IPv4; IPv4 alone where IPv6 is off.
 pub async fn bind(port: u16) -> std::io::Result<tokio::net::TcpListener> {
-    let both = || -> std::io::Result<tokio::net::TcpListener> {
-        let socket = tokio::net::TcpSocket::new_v6()?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::io::AsRawFd;
-            socket.set_reuseaddr(true)?;
-            let off: libc::c_int = 0;
-            let set = unsafe {
-                libc::setsockopt(
-                    socket.as_raw_fd(),
-                    libc::IPPROTO_IPV6,
-                    libc::IPV6_V6ONLY,
-                    (&off as *const libc::c_int).cast(),
-                    std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-                )
-            };
-            if set != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-        }
-        // (Windows: an IPv6 socket is IPv6 only there.)
-        #[cfg(not(unix))]
-        return Err(std::io::ErrorKind::Unsupported.into());
-        #[allow(unreachable_code)]
-        {
-            socket.bind(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)))?;
-            socket.listen(128)
-        }
-    };
-    match both() {
+    match bind_both(port) {
         Ok(listener) => Ok(listener),
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => Err(e),
         Err(_) => tokio::net::TcpListener::bind(("0.0.0.0", port)).await,
     }
+}
+
+#[cfg(unix)]
+fn bind_both(port: u16) -> std::io::Result<tokio::net::TcpListener> {
+    use std::os::unix::io::AsRawFd;
+    let socket = tokio::net::TcpSocket::new_v6()?;
+    socket.set_reuseaddr(true)?;
+    let off: libc::c_int = 0;
+    let set = unsafe {
+        libc::setsockopt(
+            socket.as_raw_fd(),
+            libc::IPPROTO_IPV6,
+            libc::IPV6_V6ONLY,
+            (&off as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    if set != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    socket.bind(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)))?;
+    socket.listen(128)
+}
+
+/// (Windows: an IPv6 socket is IPv6 only there.)
+#[cfg(not(unix))]
+fn bind_both(_port: u16) -> std::io::Result<tokio::net::TcpListener> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }

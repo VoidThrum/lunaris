@@ -263,8 +263,10 @@ mod identity_tests {
         let path = super::default_config_path();
         assert!(path.contains("lunaris-mini") && !path.contains(concat!("lunaris", "-agent")), "{path}");
         assert_eq!(super::default_port(), 6868);
+        #[cfg(target_os = "linux")]
         assert_eq!(crate::SYSTEM_DATA_DIR, "/var/lib/lunaris-mini");
         assert!(approval_channel::PIPE_NAME.contains("lunaris-mini"));
+        #[cfg(target_os = "linux")]
         assert_eq!(crate::capture_service::SOCKET_PATH, "/run/lunaris-mini/capture.sock");
     }
 }
