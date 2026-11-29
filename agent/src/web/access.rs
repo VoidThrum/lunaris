@@ -451,12 +451,14 @@ impl Access {
 
     // ---- The network ----
 
+    /// Of this very address: a LAN is one /64 (and every fe80:: is), and one
+    /// neighbour's tries must not keep the others out. Guessing from many
+    /// addresses is bounded by the pairing (PAIRING_TRIES, PAIRING_PASSWORDS).
     fn address_locked(state: &State, ip: IpAddr, now: Instant) -> bool {
-        state.addresses.get(&super::listener::share(ip)).is_some_and(|(n, at)| *n >= ADDRESS_TRIES && now.duration_since(*at) < ADDRESS_LOCK)
+        state.addresses.get(&ip).is_some_and(|(n, at)| *n >= ADDRESS_TRIES && now.duration_since(*at) < ADDRESS_LOCK)
     }
 
     fn address_failed(state: &mut State, ip: IpAddr, now: Instant) {
-        let ip = super::listener::share(ip);
         if state.addresses.len() >= MAX_ADDRESSES && !state.addresses.contains_key(&ip) {
             state.addresses.retain(|_, (_, at)| now.duration_since(*at) < ADDRESS_LOCK);
             if state.addresses.len() >= MAX_ADDRESSES {
@@ -1000,16 +1002,31 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_ipv6_host_is_one_address() {
+    fn a_neighbour_does_not_lock_the_network_out() {
         let a = access();
         let now = Instant::now();
-        a.open_direct(now).unwrap();
-        for n in 1..=ADDRESS_TRIES {
-            let ip = format!("fd00:1:2:3::{n}").parse().unwrap();
-            assert!(a.pair_direct(&"00".repeat(16), "x", &Browser::new().public(), ip, now).is_err());
+        for (bad, good) in [("fd00:1:2:3::1", "fd00:1:2:3::2"), ("fe80::1", "fe80::2"), ("192.168.1.66", "192.168.1.5")] {
+            let secret = a.open_direct(now).unwrap();
+            let (bad, good): (IpAddr, IpAddr) = (bad.parse().unwrap(), good.parse().unwrap());
+            for _ in 0..20 {
+                assert!(a.pair_direct(&"00".repeat(16), "x", &Browser::new().public(), bad, now).is_err());
+            }
+            assert!(Access::address_locked(&a.lock(), bad, now));
+            assert!(a.pair_direct(&secret, "x", &Browser::new().public(), good, now).is_ok(), "{good}");
         }
-        let locked = |ip: &str| Access::address_locked(&a.lock(), ip.parse().unwrap(), now);
-        assert!(locked("fd00:1:2:3::ffff") && !locked("fd00:1:2:4::1") && !locked("192.168.1.2"));
+    }
+
+    /// However many addresses somebody has.
+    #[tokio::test]
+    async fn codes_tried_from_many_addresses_run_out() {
+        let a = access();
+        let now = Instant::now();
+        a.open_pairing(now).unwrap();
+        for n in 0..PAIRING_TRIES {
+            let ip = format!("fd00::{n:x}").parse().unwrap();
+            assert!(a.pair("AAAA-AAAA", PW, "x", &Browser::new().public(), ip, now).await.is_err());
+        }
+        assert!(!a.pairing_open(now));
     }
 
     #[tokio::test]

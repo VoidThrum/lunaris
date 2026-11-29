@@ -274,7 +274,7 @@ impl Shared {
 
 /// Whose share a connection takes: an IPv6 host has a /64 to choose its
 /// address from.
-pub(super) fn share(ip: IpAddr) -> IpAddr {
+fn share(ip: IpAddr) -> IpAddr {
     match ip.to_canonical() {
         IpAddr::V6(v6) => {
             let mut s = v6.segments();
