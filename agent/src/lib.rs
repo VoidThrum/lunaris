@@ -117,6 +117,9 @@ enum Command {
         /// the browser and this computer (the same machine, a VPN)
         #[arg(long)]
         trust_network: bool,
+        /// Make a link to open in the other browser instead of a code to type
+        #[arg(long, conflicts_with = "trust_network")]
+        link: bool,
     },
     /// The devices that may connect
     Devices,
@@ -266,7 +269,7 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
 
     match &args.command {
         Some(Command::Status) => return cli::status(&config_path).await,
-        Some(Command::Pair { trust_network }) => return cli::pair(&config_path, *trust_network),
+        Some(Command::Pair { trust_network, link }) => return cli::pair(&config_path, *trust_network, *link),
         Some(Command::Devices) => return cli::devices(&config_path),
         Some(Command::Revoke { id }) => return cli::revoke(&config_path, id),
         Some(Command::Password { random }) => return cli::password(&config_path, *random),

@@ -133,7 +133,7 @@ pub fn revoke(config_path: &str, id: &str) -> Res<()> {
 }
 
 /// `lunaris-mini pair`: only with a person at the terminal.
-pub fn pair(config_path: &str, trust_network: bool) -> Res<()> {
+pub fn pair(config_path: &str, trust_network: bool, link: bool) -> Res<()> {
     if !std::io::stdin().is_terminal() {
         return Err("a person has to accept the device: run this in a terminal".into());
     }
@@ -143,15 +143,23 @@ pub fn pair(config_path: &str, trust_network: bool) -> Res<()> {
         println!("Write it down: it is not shown again.\n");
     }
     let mut fingerprint = String::new();
-    if !trust_network {
+    if !trust_network && !link {
         println!("Open https://<address of this computer>:<port> in the browser. At its warning, show the");
         println!("certificate and type here the first 16 characters of its SHA-256 fingerprint");
         println!("(not the public key's):");
         std::io::stdin().lock().read_line(&mut fingerprint)?;
     }
-    let opened = ask(config_path, Request::Pair { fingerprint, trust_network })?;
-    println!("Code (two minutes): {}", plain(&opened["code"]));
-    println!("Type it in the browser, with the password.");
+    if link {
+        let made = ask(config_path, Request::Link)?;
+        println!("Open one of these in the other browser (ten minutes, once; send it to nobody else):");
+        for l in made["links"].as_array().into_iter().flatten() {
+            println!("    {}", plain(&l["link"]));
+        }
+    } else {
+        let opened = ask(config_path, Request::Pair { fingerprint, trust_network })?;
+        println!("Code (two minutes): {}", plain(&opened["code"]));
+        println!("Type it in the browser, with the password.");
+    }
     let waiting = loop {
         std::thread::sleep(std::time::Duration::from_millis(500));
         let now = ask(config_path, Request::Pending)?;
@@ -164,11 +172,17 @@ pub fn pair(config_path: &str, trust_network: bool) -> Res<()> {
     };
     println!("\n{} from {} wants in.", plain(&waiting["name"]), plain(&waiting["address"]));
     println!("The browser must show the same number:  {}", plain(&waiting["check"]));
+    let mut fingerprint = String::new();
+    if waiting["needs_fingerprint"] == true {
+        println!("In that browser, show the certificate (the warning beside the address, not the page) and");
+        println!("paste its SHA-256 fingerprint here, or the first 16 characters (Enter alone refuses):");
+        std::io::stdin().lock().read_line(&mut fingerprint)?;
+    }
     println!("Let it in? Type yes:");
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line)?;
     let accept = line.trim().eq_ignore_ascii_case("yes");
-    ask(config_path, Request::Answer { check: plain(&waiting["check"]), accept })?;
+    ask(config_path, Request::Answer { check: plain(&waiting["check"]), accept, fingerprint })?;
     println!("{}", if accept { "Added." } else { "Refused." });
     Ok(())
 }

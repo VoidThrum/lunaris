@@ -7,14 +7,14 @@ Control a computer from a browser on the same LAN or VPN. One thing to install, 
 ## Dùng
 
 1. Cài: `sudo apt install ./lunaris-mini_<bản>_amd64.deb` (Ubuntu 24.04+, Mint 22+, Debian 13+), hoặc bộ cài Windows. Đăng nhập lại, hoặc mở **Lunaris Mini** trong menu.
-2. Bấm **Thêm thiết bị** (Windows: terminal Administrator, `lunaris-mini --system pair`). Làm theo hướng dẫn: so vân tay chứng chỉ, gõ mã và mật khẩu vào trình duyệt, so 6 số.
+2. Bấm **Thêm thiết bị**, **Copy link**, gửi cho chính mình, mở bằng trình duyệt máy kia (bấm qua cảnh báo). So 6 số, bấm **Cho phép**. Qua LAN phải dán thêm vân tay chứng chỉ, qua Tailscale thì không. (Windows: terminal Administrator, `lunaris-mini --system pair --link`.)
 3. Từ đó: mở trang, gõ mật khẩu, điều khiển.
 
 Tường lửa: TCP 6868 và UDP 6869-6888 (`sudo ufw allow lunaris-mini`).
 
 | Lệnh | Việc |
 |---|---|
-| `lunaris-mini pair` | thêm thiết bị |
+| `lunaris-mini pair [--link]` | thêm thiết bị bằng mã, hoặc bằng link |
 | `lunaris-mini devices`, `revoke <id>` | xem, xóa thiết bị |
 | `lunaris-mini password [--random]` | đổi mật khẩu, đăng xuất mọi thiết bị |
 | `lunaris-mini status` | địa chỉ, trạng thái |

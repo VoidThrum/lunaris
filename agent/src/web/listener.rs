@@ -28,7 +28,7 @@ use crate::hub::Hub;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PER_ADDRESS: usize = 32;
 // (Fewer in tests: opening them takes time.)
-const MAX_CONNECTIONS: usize = if cfg!(test) { 64 } else { 256 };
+const MAX_CONNECTIONS: usize = if cfg!(test) { 40 } else { 256 };
 const MAX_BODY: usize = 4 * 1024;
 const MAX_MESSAGE: usize = 64 * 1024;
 /// Candidates a browser may name for one session.
@@ -400,6 +400,7 @@ fn router(shared: Shared) -> Router {
         .route("/style.css", file(include_str!("page/style.css"), "text/css; charset=utf-8"))
         .route("/api/state", get(state))
         .route("/api/pair", post(pair))
+        .route("/api/pair-link", post(pair_link))
         .route("/api/pair/{request}", get(pair_status))
         .route("/api/nonce", get(nonce))
         .route("/api/login", post(login))
@@ -499,6 +500,27 @@ async fn pair(State(s): State<Shared>, Extension(peer): Extension<Peer>, form: R
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LinkForm {
+    secret: String,
+    name: String,
+    public_key: String,
+}
+
+async fn pair_link(State(s): State<Shared>, Extension(peer): Extension<Peer>, form: Result<Json<LinkForm>, axum::extract::rejection::JsonRejection>) -> Response {
+    let Ok(Json(f)) = form else { return denied() };
+    // Strangers cannot make it list interfaces without end.
+    if !s.web.access.link_open(Instant::now()) {
+        return denied();
+    }
+    let vpn = net::over_vpn(peer.ip, peer.local.ip()).await;
+    match s.web.access.pair_link(&f.secret, &f.name, &f.public_key, peer.ip, peer.local.ip(), vpn, Instant::now()) {
+        Ok((request, _)) => Json(json!({ "request": request, "vpn": vpn })).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
 async fn pair_status(State(s): State<Shared>, Path(request): Path<String>) -> Response {
     Json(s.web.access.pair_status(&request, Instant::now())).into_response()
 }
@@ -513,7 +535,10 @@ struct LoginForm {
     device: String,
     nonce: String,
     signature: String,
+    #[serde(default)]
     password: String,
+    #[serde(default)]
+    ticket: Option<String>,
 }
 
 async fn login(
@@ -525,7 +550,7 @@ async fn login(
     let Ok(Json(f)) = form else { return denied() };
     // (Checked by `guard`: it is this page's.)
     let origin = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()).unwrap_or("");
-    let login = Login { device: &f.device, nonce: &f.nonce, signature: &f.signature, password: &f.password };
+    let login = Login { device: &f.device, nonce: &f.nonce, signature: &f.signature, password: &f.password, ticket: f.ticket.as_deref() };
     match s.web.access.login(login, origin, peer.ip, unix_now(), Instant::now()).await {
         Ok(token) => {
             let cookie = format!("{COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict");
@@ -1209,6 +1234,33 @@ mod tests {
         assert!(hears(&mut s.inbound).await.is_none());
     }
 
+    #[tokio::test]
+    async fn a_link_pairs_over_the_wire_and_signs_in_once() {
+        let s = site().await;
+        let form = |secret: &str, b: &Browser| json!({ "secret": secret, "name": "x", "public_key": b.public() }).to_string();
+        let body = |t: &str| serde_json::from_str::<serde_json::Value>(t.split("\r\n\r\n").nth(1).unwrap_or("")).unwrap_or_default();
+        let mut b = Browser::new();
+        assert_eq!(s.post("/api/pair-link", &form(&"00".repeat(16), &b), "").await.0, 401, "none was made");
+        let links = s.web.access.open_link(&[s.addr.ip(), "100.96.0.5".parse().unwrap()], Instant::now()).unwrap();
+        assert_eq!(s.get("/api/state", "").await.1.split("\r\n\r\n").nth(1), Some(r#"{"pairing":false}"#), "nobody is told");
+        assert_eq!(s.post("/api/pair-link", &form(&links[1].1, &b), "").await.0, 401, "another address's");
+        assert_eq!(s.post("/api/pair-link", &form(&links[0].1, &b), "Origin: https://evil.example\r\n").await.0, 403);
+        let (status, text) = s.post("/api/pair-link", &form(&links[0].1, &b), "").await;
+        let answer = body(&text);
+        assert_eq!((status, &answer["vpn"]), (200, &json!(false)));
+        let request = answer["request"].as_str().unwrap().to_string();
+        let pending = s.web.access.pending(Instant::now()).unwrap();
+        assert!(pending.needs_fingerprint && !text.contains(&pending.check));
+        assert!(!text.contains(&s.web.access.cert[..16]), "nothing to copy the fingerprint from");
+        s.web.access.answer(&pending.check, true, &s.web.access.cert, Instant::now()).unwrap();
+        b.id = body(&s.get(&format!("/api/pair/{request}"), "").await.1)["device"].as_str().unwrap().into();
+        let nonce = s.web.access.nonce(unix_now());
+        let signature = b.sign(&s.origin(), &s.web.access.cert, &nonce);
+        let login = json!({ "device": b.id, "nonce": nonce, "signature": signature, "ticket": request }).to_string();
+        assert_eq!(s.post("/api/login", &login, "").await.0, 200);
+        assert_eq!(s.post("/api/login", &login, "").await.0, 401);
+    }
+
     /// The computer's number is not told to the browser.
     #[tokio::test]
     async fn the_number_to_compare_is_not_sent() {
@@ -1340,7 +1392,7 @@ mod tests {
         assert!(!p.slot.known.signed_in.load(std::sync::atomic::Ordering::SeqCst));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_connection_told_to_make_room_closes() {
         let s = site().await;
         let mut held = Vec::new();

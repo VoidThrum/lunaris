@@ -24,6 +24,8 @@ ApplicationWindow {
     property var state: ({})
     property string wasControlledBy: ""
     property string step: ""           // "", "fingerprint", "code", "password"
+    property var links: []
+    property string copied: ""
     property string shown: ""          // the code or the new password
     property string problem: ""
     property var waitingFor: ""        // the request an answer is awaited for
@@ -57,15 +59,18 @@ ApplicationWindow {
                 // The first time there is something to do: add a device.
                 if (window.firstLook && s.devices && s.devices.length === 0) window.bringUp();
                 if (s.devices) window.firstLook = false;
-                if (window.step === "code" && !s.open && !s.pending) { window.step = ""; window.shown = "" }
+                if ((window.step === "code" || window.step === "link") && !s.open && !s.pending) { window.step = ""; window.shown = ""; window.links = [] }
                 if (s.pending && !window.visible) window.bringUp();
             }
             var r = window.parse(bridge.takeReply());
             if (r) {
                 var asked = window.waitingFor;
                 window.waitingFor = "";
-                if (r.error) window.problem = r.error;
+                if (r.error) window.problem = r.error.indexOf("that is not this computer's certificate") === 0 && window.vi
+                    ? "Vân tay không khớp. Nếu không gõ nhầm thì có thể có người chen giữa: bấm Từ chối." : r.error;
+                else if (asked === "answer") { window.step = ""; window.shown = ""; window.links = []; proof.text = "" }
                 else if (asked === "pair") { window.step = "code"; window.shown = r.code; typed.text = "" }
+                else if (asked === "link") { window.step = "link"; window.links = r.links; window.copied = "" }
                 else if (asked === "new_password") { window.step = "password"; window.shown = r.password }
             }
         }
@@ -73,7 +78,7 @@ ApplicationWindow {
 
     onClosing: (close) => {
         close.accepted = false;
-        step = ""; shown = ""; problem = "";
+        step = ""; shown = ""; problem = ""; links = [];
         window.hide();
     }
 
@@ -154,7 +159,7 @@ ApplicationWindow {
                 Press {
                     main: true
                     text: window.t("Add a device", "Thêm thiết bị")
-                    onClicked: { window.problem = ""; if (!window.state.password) window.ask({ cmd: "new_password" }); else window.step = "fingerprint" }
+                    onClicked: { window.problem = ""; if (!window.state.password) window.ask({ cmd: "new_password" }); else window.ask({ cmd: "link" }) }
                 }
                 Press { text: window.t("New password", "Đổi mật khẩu"); onClicked: window.step = "confirm" }
             }
@@ -174,7 +179,35 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 Label { text: window.t("The password. Write it down: it is not shown again.", "Mật khẩu. Ghi lại, sẽ không hiện lần nữa.") }
                 TextEdit { text: window.step === "password" ? window.shown : ""; readOnly: true; selectByMouse: true; color: Theme.textStrong; font.pixelSize: 22; font.family: "monospace" }
-                Press { main: true; text: window.t("I wrote it down", "Đã ghi"); onClicked: { window.shown = ""; window.step = (window.state.devices || []).length === 0 ? "fingerprint" : "" } }
+                Press { main: true; text: window.t("I wrote it down", "Đã ghi"); onClicked: { window.shown = ""; window.step = ""; if ((window.state.devices || []).length === 0) window.ask({ cmd: "link" }) } }
+            }
+
+            ColumnLayout {
+                visible: window.step === "link" && !window.state.pending
+                Layout.fillWidth: true
+                Label { text: window.t("Copy a link, send it to yourself, open it in the other computer's browser and go on past its warning. Ten minutes, for one use; send it to nobody else.",
+                                       "Copy link, gửi cho chính mình, mở bằng trình duyệt máy kia rồi bấm qua cảnh báo. Link sống 10 phút, dùng một lần, đừng gửi cho người khác.") }
+                Repeater {
+                    model: window.links
+                    RowLayout {
+                        id: one
+                        required property var modelData
+                        Layout.fillWidth: true
+                        Label { text: one.modelData.address; font.pixelSize: 15 }
+                        Press {
+                            main: true
+                            text: window.copied === one.modelData.address ? window.t("Copied", "Đã copy") : window.t("Copy link", "Copy link")
+                            onClicked: { clipText.text = one.modelData.link; clipText.selectAll(); clipText.copy(); clipText.text = ""; window.copied = one.modelData.address }
+                        }
+                    }
+                }
+                TextEdit { id: clipText; visible: false }
+                Label { color: Theme.textMuted; text: window.t("With Tailscale on both: the 100.x address, then only a number to compare. Otherwise also the certificate's fingerprint.",
+                                                               "Cả hai máy có Tailscale: dùng địa chỉ 100.x, chỉ cần so số. Còn lại phải dán thêm vân tay chứng chỉ.") }
+                RowLayout {
+                    Press { text: window.t("Type a code instead", "Gõ mã thay vì link"); onClicked: { window.links = []; window.ask({ cmd: "close_pairing" }); window.step = "fingerprint" } }
+                    Press { text: window.t("Cancel", "Thôi"); onClicked: { window.step = ""; window.links = []; window.ask({ cmd: "close_pairing" }) } }
+                }
             }
 
             ColumnLayout {
@@ -203,9 +236,20 @@ ApplicationWindow {
                 readonly property var p: window.state.pending || ({})
                 Label { text: (parent.p.name || "") + "  (" + (parent.p.address || "") + ") " + window.t("wants to be added. The browser must show the same number:", "muốn được thêm. Trình duyệt phải hiện đúng số này:") }
                 Text { text: parent.p.check || ""; color: Theme.textStrong; font.pixelSize: 30; font.family: "monospace"; font.weight: Font.Bold }
+                Label {
+                    visible: !!window.state.pending && window.state.pending.needs_fingerprint
+                    text: window.t("And one thing more: in that browser, click the warning beside the address, show the certificate, copy its SHA-256 fingerprint and paste it here (16 characters are enough). Only from the browser's own window, never from what a page says.",
+                                   "Thêm một bước: ở trình duyệt đó bấm cảnh báo cạnh thanh địa chỉ, mở chứng chỉ, copy vân tay SHA-256 rồi dán vào đây (16 ký tự đầu là đủ). Chỉ lấy từ cửa sổ của trình duyệt, không lấy từ nội dung trang nào.")
+                }
+                TextField { id: proof; visible: !!window.state.pending && window.state.pending.needs_fingerprint; Layout.fillWidth: true; font.family: "monospace"; placeholderText: "AB:12:CD:…" }
                 RowLayout {
-                    Press { main: true; text: window.t("The same: allow", "Đúng số: Cho phép"); onClicked: { window.step = ""; window.shown = ""; window.ask({ cmd: "answer", check: window.state.pending.check, accept: true }) } }
-                    Press { text: window.t("Refuse", "Từ chối"); onClicked: { window.step = ""; window.shown = ""; window.ask({ cmd: "answer", check: window.state.pending.check, accept: false }) } }
+                    Press {
+                        main: true
+                        enabled: !!window.state.pending && (!window.state.pending.needs_fingerprint || proof.text.replace(/[\s:]/g, "").length >= 16)
+                        text: window.t("The same: allow", "Đúng số: Cho phép")
+                        onClicked: window.ask({ cmd: "answer", check: window.state.pending.check, accept: true, fingerprint: proof.text })
+                    }
+                    Press { text: window.t("Refuse", "Từ chối"); onClicked: window.ask({ cmd: "answer", check: window.state.pending.check, accept: false }) }
                 }
             }
 

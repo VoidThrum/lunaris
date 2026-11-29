@@ -26,9 +26,17 @@ pub enum Request {
         #[serde(default)]
         trust_network: bool,
     },
+    /// The links to copy, one for each address.
+    Link,
     ClosePairing,
     Pending,
-    Answer { check: String, accept: bool },
+    /// `fingerprint`: as for `Pair`, when the pending device needs it.
+    Answer {
+        check: String,
+        accept: bool,
+        #[serde(default)]
+        fingerprint: String,
+    },
     Devices,
     Revoke { id: String },
     Password { password: String },
@@ -38,6 +46,8 @@ pub enum Request {
     Disconnect,
     Status,
 }
+
+pub const NOT_OUR_CERTIFICATE: &str = "that is not this computer's certificate: do not type a code or password into that page, and do not let that device in. Somebody may be between the browser and this computer, or it was mistyped";
 
 /// Whether `typed` begins this computer's fingerprint: 16 hex digits at
 /// least (fewer could be matched by a certificate made for it).
@@ -54,18 +64,33 @@ pub fn answer(web: &Web, request: Request) -> Value {
     let now = Instant::now();
     match request {
         Request::Pair { fingerprint, trust_network } if !trust_network && !fingerprint_matches(&fingerprint, &web.access.cert) => {
-            json!({ "error": "that is not this computer's certificate: do not type a code or password into that page. Somebody may be between the browser and this computer, or it was mistyped" })
+            json!({ "error": NOT_OUR_CERTIFICATE })
         }
         Request::Pair { .. } => match web.access.open_pairing(now) {
             Ok(code) => json!({ "code": code }),
             Err(e) => json!({ "error": e }),
         },
+        Request::Link => {
+            let pages = web.addresses.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            // (`https://<ip>:<port>`, as the listener put them there.)
+            let ips: Vec<std::net::IpAddr> = pages.iter().filter_map(|p| p.parse::<axum::http::Uri>().ok()?.host()?.parse().ok()).collect();
+            if ips.len() != pages.len() || ips.is_empty() {
+                return json!({ "error": "this computer has no address on a LAN or VPN" });
+            }
+            match web.access.open_link(&ips, now) {
+                Ok(secrets) => {
+                    let links: Vec<Value> = pages.iter().zip(secrets).map(|(page, (ip, secret))| json!({ "address": ip.to_string(), "link": format!("{page}/#lm={secret}") })).collect();
+                    json!({ "links": links })
+                }
+                Err(e) => json!({ "error": e }),
+            }
+        }
         Request::ClosePairing => {
             web.access.close_pairing();
             json!({ "ok": true })
         }
-        Request::Pending => json!({ "pending": web.access.pending(now), "open": web.access.pairing_open(now) }),
-        Request::Answer { check, accept } => done(web.access.answer(&check, accept, now)),
+        Request::Pending => json!({ "pending": web.access.pending(now), "open": web.access.pairing_open(now) || web.access.link_open(now) }),
+        Request::Answer { check, accept, fingerprint } => done(web.access.answer(&check, accept, &fingerprint, now)),
         Request::Devices => {
             let devices: Vec<Value> = web.access.devices().into_iter().map(|d| json!({ "id": d.id, "name": d.name, "added": d.added, "last_used": d.last_used })).collect();
             json!({ "devices": devices })
@@ -90,7 +115,7 @@ pub fn answer(web: &Web, request: Request) -> Value {
             let controlled_by = web.controller.device().map(|id| known.iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or(id));
             let devices: Vec<Value> = known.iter().map(|d| json!({ "id": d.id, "name": d.name, "last_used": d.last_used })).collect();
             let addresses = web.addresses.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            json!({ "password": web.access.has_password(), "controlled_by": controlled_by, "addresses": addresses, "devices": devices, "pending": web.access.pending(now), "open": web.access.pairing_open(now) })
+            json!({ "password": web.access.has_password(), "controlled_by": controlled_by, "addresses": addresses, "devices": devices, "pending": web.access.pending(now), "open": web.access.pairing_open(now) || web.access.link_open(now) })
         },
     }
 }
@@ -229,8 +254,16 @@ mod tests {
         assert_eq!(ask(Request::Pending).await.unwrap()["open"], true);
         ask(Request::ClosePairing).await.unwrap();
         assert_eq!(ask(Request::Pending).await.unwrap()["open"], false);
-        assert!(ask(Request::Answer { check: "1".into(), accept: true }).await.is_err());
+        assert!(ask(Request::Answer { check: "1".into(), accept: true, fingerprint: String::new() }).await.is_err());
         assert!(ask(Request::Revoke { id: "x".into() }).await.is_err());
+        assert!(ask(Request::Link).await.is_err(), "no address");
+        *web.addresses.lock().unwrap() = vec!["https://192.168.1.5:6868".into(), "https://100.96.0.5:6868".into()];
+        let links = ask(Request::Link).await.unwrap()["links"].clone();
+        assert!(links[0]["link"].as_str().unwrap().starts_with("https://192.168.1.5:6868/#lm="), "{links}");
+        assert_eq!(links[1]["address"], "100.96.0.5");
+        assert_eq!(ask(Request::Pending).await.unwrap()["open"], true);
+        let shown = ask(Request::Status).await.unwrap().to_string();
+        assert!(!shown.contains("#lm=") && !shown.contains(links[0]["link"].as_str().unwrap().split('=').nth(1).unwrap()));
         let status = ask(Request::Status).await.unwrap();
         assert!(status["password"] == true && !status.to_string().contains("a-long"));
         task.abort();

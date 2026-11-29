@@ -1,6 +1,6 @@
 // Pairs, signs in and controls a virtual screen through a real browser; see run.sh.
 import {spawn,execSync} from 'node:child_process'; import {readFileSync} from 'node:fs';
-const [,,H,cdp,evlog]=process.argv; const port=16868,U=`https://127.0.0.1:${port}/`;
+const [,,H,cdp,evlog]=process.argv; const port=16868;const U=`https://127.0.0.1:${port}/`;
 const env={PATH:process.env.PATH,HOME:H,XDG_RUNTIME_DIR:H+'/run'}; const cfg=H+'/cfg/agent_config.json', sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const cli=a=>execSync(`${H}/lm ${a} --config ${cfg}`,{env}).toString();
 const v=await (await fetch(`http://127.0.0.1:${cdp}/json/version`)).json();
@@ -16,14 +16,17 @@ const ev=async e=>{const r=await c('Runtime.evaluate',{expression:e,awaitPromise
 const until=async(e,t=20)=>{for(let i=0;i<t*5;i++){if(await ev(e)===true)return true;await sleep(200)}return false};
 const on=i=>`!document.getElementById('${i}').hidden`;
 const stats=async()=>JSON.parse(await ev('lunaris.stats().then(JSON.stringify)')||'{}');
-await c('Page.navigate',{url:U},s);await sleep(1000);
-const pair=spawn('script',['-qfec',`${H}/lm pair --trust-network --config ${cfg}`,'/dev/null'],{env});let out='';pair.stdout.on('data',d=>out+=d);
-for(let i=0;i<50&&!/Code .*: (\S+)/.test(out);i++)await sleep(100);
-const pw=out.match(/Password: (\S+)/)[1],code=out.match(/Code .*: (\S+)/)[1];
-await until(on('pair'));await ev(`document.getElementById('code').value=${JSON.stringify(code)};document.getElementById('pairPassword').value=${JSON.stringify(pw)};document.getElementById('pair').requestSubmit()`);
-for(let i=0;i<60&&!/number: /.test(out);i++)await sleep(100);await sleep(200);pair.stdin.write('yes\r');await until(on('login'));
+const pass=spawn(H+'/lm',['password','--random','--config',cfg],{env});let pout='';pass.stdout.on('data',d=>pout+=d);await new Promise(r=>pass.on('close',r));const pw=pout.match(/Password: (\S+)/)[1];
+const tls=await import('node:tls');const fp=await new Promise(r=>{const k=tls.connect({port,host:'127.0.0.1',rejectUnauthorized:false},()=>{r(k.getPeerCertificate().fingerprint256);k.end()})});
+const {createConnection}=await import('node:net');const ctl=o=>new Promise(r=>{const k=createConnection(H+'/cfg/control.sock');let b='';k.on('data',d=>{b+=d;if(b.includes('\n')){k.end();r(JSON.parse(b))}});k.write(JSON.stringify(o)+'\n')});
+const links=(await ctl({cmd:'link'})).links;console.log('links',links.length);const link=links.find(l=>l.address.startsWith('192.168.'))??links[0];
+await c('Page.navigate',{url:link.link},s);await until(on('check'));await sleep(400);
+console.log('link gone from the address bar:',await ev('location.hash===""&&!location.href.includes("lm=")'),'fingerprint asked:',await ev(on('prove')));
+const p=(await ctl({cmd:'pending'})).pending;console.log('same number:',await ev(`document.getElementById('number').textContent`)===p.check,'needs fingerprint:',p.needs_fingerprint,'from',p.address===link.address);
+console.log('allow without it:',JSON.stringify(await ctl({cmd:'answer',check:p.check,accept:true})).slice(0,40));
+console.log('allow with it:',JSON.stringify(await ctl({cmd:'answer',check:p.check,accept:true,fingerprint:fp})));
+console.log('in without typing a password:',await until(`document.getElementById('session')&&!document.getElementById('session').hidden`));
 const login=()=>ev(`document.getElementById('password').value=${JSON.stringify(pw)};document.getElementById('login').requestSubmit()`);
-await login();
 console.log('picture:',await until(`(document.getElementById('video')?.videoWidth||0)>0 && document.getElementById('video').currentTime>0.2`,25),'state:',await ev(`document.getElementById('state').textContent`));
 await sleep(1500);console.log(JSON.stringify(await stats()));
 const px=await ev(`(()=>{const v=document.getElementById('video'),k=document.createElement('canvas');k.width=v.videoWidth;k.height=v.videoHeight;const g=k.getContext('2d');g.drawImage(v,0,0);return [...g.getImageData(20,20,1,1).data].join()})()`);console.log('pixel (expect ~32,64,96):',px);
@@ -47,6 +50,9 @@ for(let i=0,ok=0,N=30;i<N;i++){const x=50+((i*397)%1180),y=40+((i*211)%640);awai
 // held key, then revoke while streaming
 await ev(`document.getElementById('video').focus()`);await c('Input.dispatchKeyEvent',{type:'keyDown',code:'KeyC',key:'c',windowsVirtualKeyCode:67},s);await sleep(300);
 if(process.env.LATENCY){}
+await ev(`document.getElementById('leave').click()`);await sleep(500);await ev(`document.getElementById('out').click()`);await sleep(1500);console.log('signed out, password asked:',await until(on('login')));await login();console.log('in by the password:',await until(`!document.getElementById('session').hidden`));await sleep(2500);
+console.log('link again:',await ev(`fetch('/api/pair-link',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({secret:${JSON.stringify(link.link.split('=')[1])},name:'x',public_key:'04'+'11'.repeat(64)})}).then(r=>r.status)`));
+await ev(`document.getElementById('video').focus()`);await c('Input.dispatchKeyEvent',{type:'keyDown',code:'KeyC',key:'c',windowsVirtualKeyCode:67},s);await sleep(300);
 const id=cli('devices').split(' ')[0];console.log(cli('revoke '+id).trim());await sleep(1500);
 console.log('revoked: picture gone',await ev(`document.getElementById('session').hidden`),'msg',await ev(`document.getElementById('message').textContent`),'last:',ev0().slice(-1)[0]?.split(' ').slice(1).join(' '));
 const f1=ev0().length;await mouse('mouseMoved',50,50);await sleep(500);console.log('input after revoke:',ev0().length-f1);

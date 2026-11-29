@@ -48,6 +48,8 @@ Nguyên tắc: **biết địa chỉ không đủ, biết mật khẩu cũng kh�
 3. Máy hiện tên trình duyệt, IP và 6 số rút từ khóa; trình duyệt hiện cùng 6 số. Người tại máy so và bấm Cho phép. Máy không màn hình: duyệt bằng lệnh tại máy.
 4. Một địa chỉ sai 5 lần thì bị khóa 1 phút; sai tổng cộng 100 lần thì hủy mã. (Hủy sau 5 lần bất kể ai: người lạ trong LAN sẽ phá được mọi lần ghép.)
 
+**Bằng link** (2026-11-29): thay mã và mật khẩu bằng 128 bit nằm sau `#` của link, dùng một lần, 10 phút, riêng cho từng địa chỉ. Lúc Cho phép phải dán vân tay chứng chỉ lấy từ cửa sổ của trình duyệt kia, trừ khi kết nối đi qua Tailscale. Được cho phép thì vào luôn lần đầu không cần mật khẩu. Chi tiết: `plans/2026-11-29-mini-7-link.md`.
+
 ### Đăng nhập
 
 Máy gửi nonce; trình duyệt ký nonce, origin và vân tay chứng chỉ do trang biết, kèm mật khẩu. Đúng cả hai mới cấp phiên. Trả lời khi sai luôn giống nhau, không lộ thiết bị hay mật khẩu sai.

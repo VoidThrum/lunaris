@@ -47,26 +47,41 @@ pub fn origin_allowed(origin: Option<&str>, host: &str) -> bool {
     origin.is_some_and(|o| o.strip_prefix("https://").is_some_and(|o| o.eq_ignore_ascii_case(host)))
 }
 
+/// A Tailscale address, of the computer itself or of one of its peers.
+fn tailscale_range(ip: IpAddr) -> bool {
+    matches!(ip.to_canonical(), IpAddr::V4(v4) if v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1]))
+}
+
+/// Whether a connection came over Tailscale, where nobody sits in between.
+/// Both ends, and the interface: a neighbour on the LAN can send to this
+/// computer's Tailscale address, and a browser without Tailscale sends what
+/// is for it to the LAN.
+pub async fn over_vpn(peer: IpAddr, local: IpAddr) -> bool {
+    tailscale_range(peer) && tailscale_range(local) && interfaces().await.iter().any(|(name, ip)| *ip == local.to_canonical() && vpn_interface(name))
+}
+
+fn vpn_interface(name: &str) -> bool {
+    name.to_ascii_lowercase().starts_with("tailscale")
+}
+
+async fn interfaces() -> Vec<(String, IpAddr)> {
+    let net = webrtc_util::vnet::net::Net::new(None);
+    let interfaces = net.get_interfaces().await;
+    interfaces.iter().flat_map(|i| i.addrs().iter().map(|a| (i.name().to_string(), a.addr().to_canonical())).collect::<Vec<_>>()).collect()
+}
+
 /// This computer's IPv4 addresses the page is reached at (LAN, VPN),
 /// without loopback and link-local ones, sorted.
 pub async fn local_addresses() -> Vec<String> {
-    let net = webrtc_util::vnet::net::Net::new(None);
-    let mut addrs: Vec<String> = net
-        .get_interfaces()
+    let mut addrs: Vec<String> = interfaces()
         .await
-        .iter()
+        .into_iter()
         // Container/VM bridges and tunnels to them are no use to a client.
-        .filter(|iface| {
-            let name = iface.name();
-            !["docker", "br-", "veth", "virbr", "lxcbr", "lxdbr", "podman", "cni", "vmnet", "vboxnet"]
-                .iter()
-                .any(|prefix| name.starts_with(prefix))
+        .filter(|(name, _)| {
+            !["docker", "br-", "veth", "virbr", "lxcbr", "lxdbr", "podman", "cni", "vmnet", "vboxnet"].iter().any(|prefix| name.starts_with(prefix))
         })
-        .flat_map(|iface| iface.addrs().iter().map(|net| net.addr()).collect::<Vec<_>>())
-        .filter_map(|addr| match addr {
-            IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_link_local() && !v4.is_unspecified() => {
-                Some(v4.to_string())
-            }
+        .filter_map(|(_, addr)| match addr {
+            IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_link_local() && !v4.is_unspecified() => Some(v4.to_string()),
             _ => None,
         })
         .collect();
@@ -87,6 +102,16 @@ mod tests {
         for no in ["8.8.8.8", "172.32.0.1", "172.15.0.1", "100.63.0.1", "100.128.0.1", "192.169.0.1", "0.0.0.0", "255.255.255.255", "2001:4860::1", "2a00::1", "::", "::ffff:8.8.8.8", "fec0::1"] {
             assert!(!peer_allowed(no.parse().unwrap()), "{no}");
         }
+    }
+
+    #[tokio::test]
+    async fn only_both_ends_on_the_vpn_are_over_it() {
+        for (peer, local) in [("192.168.1.20", "192.168.1.5"), ("192.168.1.20", "100.96.0.5"), ("100.96.0.9", "192.168.1.5"), ("127.0.0.1", "127.0.0.1"), ("100.128.0.1", "100.63.0.1")] {
+            assert!(!over_vpn(peer.parse().unwrap(), local.parse().unwrap()).await, "{peer} {local}");
+        }
+        // In the range, on no Tailscale interface of this computer.
+        assert!(!over_vpn("100.64.0.9".parse().unwrap(), "100.127.255.254".parse().unwrap()).await);
+        assert!(vpn_interface("tailscale0") && vpn_interface("Tailscale") && !vpn_interface("eth0") && !vpn_interface("wlan-tailscale"));
     }
 
     #[test]
