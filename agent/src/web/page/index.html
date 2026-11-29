@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lunaris Mini</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -20,9 +21,22 @@
     <label>Mật khẩu <input id="password" type="password" autocomplete="current-password" maxlength="256" required></label>
     <button>Kết nối</button>
   </form>
-  <section id="in" hidden><p>Đã vào <strong id="computer"></strong>.</p><p id="displays"></p><button id="out" type="button">Thoát</button></section>
+  <section id="in" hidden><p>Đã vào <strong id="computer"></strong>.</p><button id="go" type="button">Điều khiển</button><button id="out" type="button">Đăng xuất</button></section>
   <p id="message" role="alert"></p>
 </main>
+<div id="session" hidden>
+  <video id="video" tabindex="0" autoplay playsinline disablepictureinpicture></video>
+  <p id="state" role="status"></p>
+  <div id="bar">
+    <select id="display" aria-label="Màn hình" hidden></select>
+    <select id="quality" aria-label="Chất lượng"><option value="auto">Tự động</option><option value="sharp">Nét</option><option value="smooth">Mượt</option></select>
+    <button id="sound" type="button" aria-pressed="false">Tiếng</button>
+    <button id="lock" type="button">Khóa chuột</button>
+    <button id="cad" type="button">Ctrl+Alt+Del</button>
+    <button id="full" type="button">Toàn màn hình</button>
+    <button id="leave" type="button">Ngắt</button>
+  </div>
+</div>
 <script src="/app.js" type="module"></script>
 </body>
 </html>

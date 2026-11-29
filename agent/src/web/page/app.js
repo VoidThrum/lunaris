@@ -1,5 +1,7 @@
 // Pairing and sign-in. The device's key is made here and cannot be taken
 // out of this browser (not extractable, kept in IndexedDB).
+import { Viewer } from '/viewer.js';
+
 const $ = (id) => document.getElementById(id);
 const hex = (buffer) => [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, '0')).join('');
 const show = (id) => { for (const s of ['none', 'pair', 'check', 'login', 'in']) $(s).hidden = s !== id; };
@@ -96,6 +98,21 @@ $('login').addEventListener('submit', async (e) => {
   await entered();
 });
 
+let viewer = null;
+const control = () => {
+  say('');
+  document.querySelector('main').hidden = true;
+  $('session').hidden = false;
+  viewer = new Viewer(async (reason) => {
+    viewer = null;
+    $('session').hidden = true;
+    document.querySelector('main').hidden = false;
+    say(reason);
+    if (!await call('/api/session').catch(() => null)) show('login');
+  });
+  window.lunaris = { stats: () => viewer?.stats() };
+};
+$('go').addEventListener('click', control);
 $('out').addEventListener('click', async () => { await call('/api/logout', {}); location.reload(); });
 
 const entered = async () => {
@@ -103,13 +120,7 @@ const entered = async () => {
   if (!session) { show('login'); return; }
   $('computer').textContent = session.computer;
   show('in');
-  const ws = new WebSocket(`wss://${location.host}/ws`);
-  ws.onopen = () => ws.send(JSON.stringify({ event: 'Signaling', data: { type: 'GetCapabilities', payload: { target_id: 'this' } } }));
-  ws.onmessage = (m) => {
-    const data = JSON.parse(m.data).data;
-    if (data?.type === 'CapabilitiesResponse') $('displays').textContent = data.payload.displays.map((d) => `${d.name} ${d.width}×${d.height}`).join(', ');
-  };
-  ws.onclose = () => location.reload();
+  control();
 };
 
 start().catch(() => say('Không kết nối được.'));

@@ -292,6 +292,8 @@ fn router(shared: Shared) -> Router {
     Router::new()
         .route("/", file(include_str!("page/index.html"), "text/html; charset=utf-8"))
         .route("/app.js", file(include_str!("page/app.js"), "text/javascript; charset=utf-8"))
+        .route("/input.js", file(include_str!("page/input.js"), "text/javascript; charset=utf-8"))
+        .route("/viewer.js", file(include_str!("page/viewer.js"), "text/javascript; charset=utf-8"))
         .route("/style.css", file(include_str!("page/style.css"), "text/css; charset=utf-8"))
         .route("/api/state", get(state))
         .route("/api/pair", post(pair))
@@ -456,16 +458,54 @@ async fn ws(State(s): State<Shared>, Extension(peer): Extension<Peer>, headers: 
             .max_frame_size(MAX_MESSAGE)
             .on_upgrade(move |socket| async move {
                 let _slot = peer.slot;
-                run_socket(socket, s, token, device.id).await
+                run_socket(socket, s, token, device.id, peer.ip).await
             }),
         Err(_) => StatusCode::BAD_REQUEST.into_response(),
     }
 }
 
+/// A browser's ICE candidate as it is used: browsers hide their address
+/// behind an mDNS name, which takes seconds to resolve and does not pass a
+/// VPN; `peer` is where this very browser's connection comes from. None for
+/// an address outside the LAN and VPN, or no address at all: media is sent
+/// there unasked.
+fn candidate_of(line: &str, peer: IpAddr) -> Option<String> {
+    let mut parts: Vec<&str> = line.split_whitespace().collect();
+    // candidate:<foundation> <component> <protocol> <priority> <address> <port> typ ...
+    let address = *parts.get(4)?;
+    let text;
+    if address.to_ascii_lowercase().ends_with(".local") {
+        text = peer.to_canonical().to_string();
+        parts[4] = &text;
+    } else if !address.parse::<IpAddr>().is_ok_and(net::peer_allowed) {
+        return None;
+    }
+    Some(parts.join(" "))
+}
+
+/// The candidates inside an SDP, the same way.
+fn sdp_of(sdp: &str, peer: IpAddr) -> String {
+    let mut out = String::with_capacity(sdp.len());
+    for line in sdp.lines() {
+        match line.strip_prefix("a=candidate:") {
+            None => out.push_str(line),
+            Some(_) => match candidate_of(&line[2..], peer) {
+                Some(c) => {
+                    out.push_str("a=");
+                    out.push_str(&c);
+                }
+                None => continue,
+            },
+        }
+        out.push_str("\r\n");
+    }
+    out
+}
+
 /// What a browser may send, as the session logic takes it. Another
 /// computer's picture, files, chat and everything else there is in the
 /// protocol is not for a browser.
-fn admitted(sig: SignalingMessage, conn: &str) -> Option<SignalingMessage> {
+fn admitted(sig: SignalingMessage, conn: &str, peer: IpAddr) -> Option<SignalingMessage> {
     use SignalingMessage::*;
     match &sig {
         RequestSession { source_id, .. } if source_id.as_deref().unwrap_or("").is_empty() => {}
@@ -473,9 +513,15 @@ fn admitted(sig: SignalingMessage, conn: &str) -> Option<SignalingMessage> {
         _ => return None,
     }
     let mut sig = from_direct_client(sig, conn)?;
-    if let IncomingSession { ice_servers, .. } = &mut sig {
+    match &mut sig {
         // No STUN or TURN: nothing outside the LAN or VPN is asked.
-        *ice_servers = Some(Vec::new());
+        IncomingSession { ice_servers, .. } => *ice_servers = Some(Vec::new()),
+        // (An empty one says there are no more.)
+        IceCandidate { candidate, .. } if !candidate.candidate.is_empty() => {
+            candidate.candidate = candidate_of(&candidate.candidate, peer)?;
+        }
+        Sdp { sdp, .. } => sdp.sdp = sdp_of(&sdp.sdp, peer),
+        _ => {}
     }
     Some(sig)
 }
@@ -495,7 +541,7 @@ impl Drop for Gone {
     }
 }
 
-async fn run_socket(socket: WebSocket, shared: Shared, token: String, device: String) {
+async fn run_socket(socket: WebSocket, shared: Shared, token: String, device: String, peer: IpAddr) {
     let conn = format!("{}{}", super::CONN_PREFIX, uuid::Uuid::new_v4());
     if !shared.web.controller.enter(&conn, &device) {
         info!("Web: device {device} has too many connections open");
@@ -507,10 +553,11 @@ async fn run_socket(socket: WebSocket, shared: Shared, token: String, device: St
     info!("Web: device {device} connected ({conn})");
     // Beside each other: a browser that takes nothing holds up its own
     // messages, never its end.
+    let who = Who { conn: &conn, device: &device, peer };
     tokio::select! {
         biased;
         _ = session_ends(&shared, &conn, &token) => {}
-        _ = pump(socket, &shared, &conn, &device, tx, rx) => {}
+        _ = pump(socket, &shared, &who, tx, rx) => {}
     }
 }
 
@@ -533,11 +580,17 @@ async fn session_ends(shared: &Shared, conn: &str, token: &str) {
     }
 }
 
+/// Whose connection it is.
+struct Who<'a> {
+    conn: &'a str,
+    device: &'a str,
+    peer: IpAddr,
+}
+
 async fn pump(
     socket: WebSocket,
     shared: &Shared,
-    conn: &str,
-    device: &str,
+    who: &Who<'_>,
     tx: mpsc::UnboundedSender<ServerToClientMessage>,
     mut rx: mpsc::UnboundedReceiver<ServerToClientMessage>,
 ) {
@@ -565,7 +618,7 @@ async fn pump(
                 tokens = (tokens + last.elapsed().as_secs_f64() * MESSAGES_PER_SEC).min(MESSAGE_BURST);
                 last = heard;
                 if tokens < 1.0 {
-                    warn!("Web: {conn} sends too much; closed");
+                    warn!("Web: {} sends too much; closed", who.conn);
                     return;
                 }
                 tokens -= 1.0;
@@ -579,12 +632,12 @@ async fn pump(
                         continue;
                     }
                     // (One that was refused did not take long.)
-                    if take(shared, conn, device, &tx, sig) {
+                    if take(shared, who, &tx, sig) {
                         slow.insert(kind, heard);
                     }
                     continue;
                 }
-                take(shared, conn, device, &tx, sig);
+                take(shared, who, &tx, sig);
             }
         }
     }
@@ -599,8 +652,9 @@ async fn send(out: &mut futures_util::stream::SplitSink<WebSocket, Message>, mes
 }
 
 /// Passes a message on to the session logic, when it may be.
-fn take(shared: &Shared, conn: &str, device: &str, tx: &mpsc::UnboundedSender<ServerToClientMessage>, sig: SignalingMessage) -> bool {
-    let Some(sig) = admitted(sig, conn) else { return false };
+fn take(shared: &Shared, who: &Who<'_>, tx: &mpsc::UnboundedSender<ServerToClientMessage>, sig: SignalingMessage) -> bool {
+    let Who { conn, device, peer } = *who;
+    let Some(sig) = admitted(sig, conn, peer) else { return false };
     let controller = &shared.web.controller;
     match &sig {
         SignalingMessage::GetCapabilities { .. } => {}
@@ -743,7 +797,7 @@ mod tests {
     #[tokio::test]
     async fn without_a_session_there_is_only_the_page_pairing_and_sign_in() {
         let s = site().await;
-        for path in ["/", "/app.js", "/style.css", "/api/state", "/api/nonce"] {
+        for path in ["/", "/app.js", "/input.js", "/viewer.js", "/style.css", "/api/state", "/api/nonce"] {
             let (status, text) = s.get(path, "").await;
             assert_eq!(status, 200, "{path}");
             // Nothing about this computer.
@@ -1029,6 +1083,20 @@ mod tests {
         let mut over = TcpStream::connect(s.addr).await.unwrap();
         let mut b = [0u8; 1];
         assert!(matches!(tokio::time::timeout(Duration::from_secs(2), over.read(&mut b)).await, Ok(Ok(0)) | Ok(Err(_))));
+    }
+
+    #[test]
+    fn candidates_stay_on_the_lan() {
+        let peer = "192.168.1.20".parse().unwrap();
+        let c = |a: &str| candidate_of(&format!("candidate:1 1 udp 2113937151 {a} 52004 typ host generation 0"), peer);
+        assert_eq!(c("53ada031-5994.local").unwrap(), "candidate:1 1 udp 2113937151 192.168.1.20 52004 typ host generation 0");
+        assert!(c("10.0.0.7").unwrap().contains(" 10.0.0.7 "));
+        for no in ["8.8.8.8", "evil.example", "2001:4860::1", "0.0.0.0", "255.255.255.255", "224.0.0.1", "x.local.evil.example"] {
+            assert!(c(no).is_none(), "{no}");
+        }
+        assert!(candidate_of("candidate:1 1 udp", peer).is_none());
+        let sdp = "v=0\r\na=candidate:1 1 udp 1 8.8.8.8 1 typ host\r\na=candidate:1 1 udp 1 x.local 1 typ host\r\na=mid:0\r\n";
+        assert_eq!(sdp_of(sdp, peer), "v=0\r\na=candidate:1 1 udp 1 192.168.1.20 1 typ host\r\na=mid:0\r\n");
     }
 
     #[test]

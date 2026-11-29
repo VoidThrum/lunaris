@@ -140,6 +140,26 @@ pub(crate) fn flexfec_in_answer(sdp: &str) -> Option<u8> {
     fec_pt.filter(|pt| formats.contains(pt))
 }
 
+/// UDP ports of the media (the firewall opens these and no others).
+pub const MEDIA_PORTS: std::ops::RangeInclusive<u16> = 6869..=6888;
+
+/// The addresses a session's connection listens on: a free port of the range
+/// on every interface, another on loopback. With none free, any port (a
+/// firewall then keeps other computers out).
+fn media_addresses() -> Vec<String> {
+    let mut left = MEDIA_PORTS;
+    ["0.0.0.0", "127.0.0.1"]
+        .iter()
+        .map(|ip| {
+            let free = left.by_ref().find(|port| std::net::UdpSocket::bind((*ip, *port)).is_ok());
+            if free.is_none() {
+                warn!("No UDP port of {:?} is free on {}: using any", MEDIA_PORTS, ip);
+            }
+            format!("{}:{}", ip, free.unwrap_or(0))
+        })
+        .collect()
+}
+
 /// Events of a session's connection (webrtc 0.21 delivers them to a handler
 /// object, 0.17 to callbacks).
 struct SessionEventHandler {
@@ -186,10 +206,12 @@ impl PeerConnectionEventHandler for SessionEventHandler {
                 info!("WebRTC connected! Requesting immediate IDR keyframe from media pipeline.");
                 let _ = cmd_tx.try_send(lunaris_media::pipeline::PipelineCommand::RequestKeyframe);
             }
-        } else if state == RTCPeerConnectionState::Closed
-            || state == RTCPeerConnectionState::Failed
-            || state == RTCPeerConnectionState::Disconnected
-        {
+        } else if state == RTCPeerConnectionState::Disconnected {
+            // It may come back (a short loss of the network): the viewer
+            // keeps its place, or the picture would stay frozen then. The
+            // connection says Failed when it does not.
+            self.webrtc_connected.store(false, Ordering::SeqCst);
+        } else if state == RTCPeerConnectionState::Closed || state == RTCPeerConnectionState::Failed {
             self.webrtc_connected.store(false, Ordering::SeqCst);
 
             // Stop MediaPipeline if it is active
@@ -707,16 +729,8 @@ pub async fn setup_bridge_session(
             })
             .collect()
     } else {
-        vec![
-            RTCIceServer {
-                urls: vec!["stun:stun.l.google.com:19302".to_string()],
-                ..Default::default()
-            },
-            RTCIceServer {
-                urls: vec!["stun:stun1.l.google.com:19302".to_string()],
-                ..Default::default()
-            },
-        ]
+        // Nothing outside the LAN or VPN is asked.
+        Vec::new()
     };
 
     let rtc_config = RTCConfigurationBuilder::default()
@@ -737,7 +751,7 @@ pub async fn setup_bridge_session(
             .with_handler(handler)
             // The wildcard covers every interface but not loopback (allowed
             // by the setting above): list it, as 0.17 gathered it.
-            .with_udp_addrs(vec!["0.0.0.0:0", "127.0.0.1:0"])
+            .with_udp_addrs(media_addresses())
             .build()
             .await?,
     );
@@ -973,8 +987,9 @@ pub async fn setup_bridge_session(
         }
     }));
 
+    // In order: a button comes after the position it was pressed at.
     let mouse_reliable_init = RTCDataChannelInit {
-        ordered: false,
+        ordered: true,
         ..Default::default()
     };
     let mouse_reliable_channel = peer_connection
@@ -1012,11 +1027,16 @@ pub async fn setup_bridge_session(
         warn!("Controller channel unavailable: {}", e);
     }
 
+    // One count for the mouse's channels, which deliver beside each other:
+    // a position that comes late on one does not undo a newer one of another.
+    let pointer_sequence = Arc::new(std::sync::atomic::AtomicU32::new(0));
+
     // Handle messages on Data Channels
     spawned_tasks.push(
         setup_data_channel_handler(
             general_channel,
             TransportChannel(TransportChannelId::GENERAL),
+            Default::default(),
             Some(input_tx.clone()),
             Some(pipeline_cmd_tx_shared.clone()),
             Some(latest_host_cursor_payload.clone()),
@@ -1027,6 +1047,7 @@ pub async fn setup_bridge_session(
         setup_data_channel_handler(
             mouse_reliable_channel,
             TransportChannel(TransportChannelId::MOUSE_RELIABLE),
+            pointer_sequence.clone(),
             Some(input_tx.clone()),
             None,
             None,
@@ -1037,6 +1058,7 @@ pub async fn setup_bridge_session(
         setup_data_channel_handler(
             mouse_absolute_channel,
             TransportChannel(TransportChannelId::MOUSE_ABSOLUTE),
+            pointer_sequence.clone(),
             Some(input_tx.clone()),
             None,
             None,
@@ -1047,6 +1069,7 @@ pub async fn setup_bridge_session(
         setup_data_channel_handler(
             mouse_relative_channel,
             TransportChannel(TransportChannelId::MOUSE_RELATIVE),
+            pointer_sequence.clone(),
             Some(input_tx.clone()),
             None,
             None,
@@ -1057,6 +1080,7 @@ pub async fn setup_bridge_session(
         setup_data_channel_handler(
             keyboard_channel,
             TransportChannel(TransportChannelId::KEYBOARD),
+            Default::default(),
             Some(key_input_tx.clone()),
             None,
             None,
@@ -1121,6 +1145,9 @@ pub async fn setup_bridge_session(
                 while let Some(first_packet) = input_rx.blocking_recv() {
                     process_mouse_input_batch(first_packet, &mut input_rx, &injector, &held_keys);
                     injector.flush();
+                }
+                for button in held_keys.take_buttons() {
+                    injector.mouse_button(button, false);
                 }
                 // Keys may come this way too (WebTransport input).
                 release_held_keys(&injector, &held_keys);
@@ -1328,6 +1355,13 @@ pub async fn setup_bridge_session(
                 }
             }
         }
+        // (The task is aborted when the session ends: here the pipeline did,
+        // and the viewer is told why its picture stays as it is.)
+        let _ = ws_tx_for_media.send(common::AgentMessage::Signaling(common::SignalingMessage::SourceStatus {
+            target_id: client_id_for_media.clone(),
+            status: "failed".into(),
+            reason: Some("The picture could not be captured or encoded".into()),
+        }));
     });
     spawned_tasks.push(media_event_task);
     let video_track_clone = video_track.clone();
@@ -1962,6 +1996,7 @@ pub(crate) async fn serve_webtransport_input(
 async fn setup_data_channel_handler(
     data_channel: Arc<dyn DataChannel>,
     channel: TransportChannel,
+    last_timestamp: Arc<std::sync::atomic::AtomicU32>,
     input_tx: Option<
         tokio::sync::mpsc::UnboundedSender<(InboundPacket, Arc<std::sync::atomic::AtomicU32>)>,
     >,
@@ -1975,7 +2010,6 @@ async fn setup_data_channel_handler(
     // The latest host cursor payload, replayed when the channel opens.
     replay_on_open: Option<Arc<tokio::sync::Mutex<Option<String>>>>,
 ) -> tokio::task::JoinHandle<()> {
-    let last_timestamp = Arc::new(std::sync::atomic::AtomicU32::new(0));
     let label = data_channel.label().await.unwrap_or_default();
     info!(
         "setup_data_channel_handler: label={}, channel_id={}, has_input_tx={}",
@@ -2040,6 +2074,7 @@ async fn setup_data_channel_handler(
                 if let Some(ref pipeline_cmd) = pipeline_cmd_tx {
                     match &packet {
                         InboundPacket::SetBitrate { kbps } => {
+                            let kbps = &crate::clamp_bitrate(*kbps);
                             info!("Dynamic bitrate change via data channel: {} kbps", kbps);
                             if let Some(ref cmd_tx) = *pipeline_cmd.lock().unwrap() {
                                 let _ = cmd_tx.try_send(
@@ -2060,6 +2095,7 @@ async fn setup_data_channel_handler(
                             return;
                         }
                         InboundPacket::SetFps { fps } => {
+                            let fps = &crate::clamp_fps(*fps);
                             info!("Dynamic FPS change via data channel: {} fps", fps);
                             if let Some(ref cmd_tx) = *pipeline_cmd.lock().unwrap() {
                                 let _ = cmd_tx
@@ -2118,7 +2154,7 @@ fn coalesce_mouse_input(
 
     match (current_packet, next_packet) {
         (
-            InboundPacket::MousePosition { .. },
+            InboundPacket::MousePosition { timestamp: current, .. },
             InboundPacket::MousePosition {
                 x,
                 y,
@@ -2126,7 +2162,7 @@ fn coalesce_mouse_input(
                 reference_height,
                 timestamp,
             },
-        ) if same_channel => Ok((
+        ) if same_channel && (timestamp.wrapping_sub(current) as i32) >= 0 => Ok((
             InboundPacket::MousePosition {
                 x,
                 y,
@@ -2175,9 +2211,22 @@ fn coalesce_mouse_input(
 /// (moonlight-qt raises its keys the same way from the viewer's side,
 /// keyboard.cpp raiseAllKeys 521-537; the host cannot count on that).
 #[derive(Default)]
-struct HeldKeys(std::sync::Mutex<Vec<u16>>);
+struct HeldKeys(std::sync::Mutex<Vec<u16>>, std::sync::Mutex<Vec<u32>>);
 
 impl HeldKeys {
+    fn note_button(&self, button: u32, is_press: bool) {
+        let mut held = self.1.lock().unwrap();
+        held.retain(|b| *b != button);
+        if is_press {
+            held.push(button);
+        }
+    }
+
+    /// The mouse buttons still held; none are held afterwards.
+    fn take_buttons(&self) -> Vec<u32> {
+        std::mem::take(&mut *self.1.lock().unwrap())
+    }
+
     fn note(&self, key: u16, is_press: bool) {
         let mut held = self.0.lock().unwrap();
         held.retain(|k| *k != key);
@@ -2282,6 +2331,7 @@ fn handle_inbound_packet(
                 MouseButton::X2 => (9, 4),
             };
             if !crate::game_mouse::button(hid_bit, is_press) {
+                held_keys.note_button(x11_btn, is_press);
                 injector.mouse_button(x11_btn, is_press);
             }
         }
@@ -2421,6 +2471,27 @@ fn host_cursor_message(
 #[cfg(test)]
 mod held_keys_tests {
     use super::{linux_position_of_unmapped_vk, HeldKeys};
+
+    #[test]
+    fn buttons_still_down_are_let_go_too() {
+        let held = HeldKeys::default();
+        held.note_button(1, true);
+        held.note_button(3, true);
+        held.note_button(1, false);
+        assert_eq!(held.take_buttons(), vec![3]);
+        assert!(held.take_buttons().is_empty());
+    }
+
+    #[test]
+    fn media_stays_on_its_ports() {
+        let taken = std::net::UdpSocket::bind(("0.0.0.0", *super::MEDIA_PORTS.start()));
+        let ports: Vec<u16> = super::media_addresses().iter().map(|a| a.rsplit(':').next().unwrap().parse().unwrap()).collect();
+        assert!(ports.iter().all(|p| super::MEDIA_PORTS.contains(p)), "{ports:?}");
+        assert_ne!(ports[0], ports[1]);
+        if taken.is_ok() {
+            assert!(!ports.contains(super::MEDIA_PORTS.start()));
+        }
+    }
 
     #[test]
     fn keys_still_down_are_the_ones_to_let_go() {

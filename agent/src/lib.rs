@@ -1805,9 +1805,9 @@ fn clamp_stream_request(
         width.map(size),
         height.map(size),
         // lunaris-media keeps the frame rate within 1..=240 when it changes it.
-        fps.map(|v| v.clamp(1, 240)),
+        fps.map(clamp_fps),
         // kbps; the clients offer up to 150 Mbps.
-        bitrate.map(|v| v.clamp(500, 500_000)),
+        bitrate.map(clamp_bitrate),
     )
 }
 
@@ -1815,6 +1815,25 @@ fn clamp_stream_request(
 /// "source" of the original Lunaris, which Mini does not have).
 fn names_source(source_id: Option<&str>) -> bool {
     source_id.is_some_and(|id| !id.is_empty())
+}
+
+/// kbps, from a viewer.
+pub(crate) fn clamp_bitrate(kbps: u32) -> u32 {
+    kbps.clamp(500, 500_000)
+}
+
+pub(crate) fn clamp_fps(fps: u32) -> u32 {
+    fps.clamp(1, 240)
+}
+
+/// Tells the viewer (and no other) that its session will not come. What went
+/// wrong is in this computer's log.
+fn session_failed(agent_tx: &mpsc::UnboundedSender<AgentMessage>, client: &str) {
+    let _ = agent_tx.send(AgentMessage::Signaling(SignalingMessage::SourceStatus {
+        target_id: client.to_string(),
+        status: "failed".into(),
+        reason: Some("The session could not be started on this computer".into()),
+    }));
 }
 
 /// Ends client `client`'s stream session, if it has one.
@@ -2010,14 +2029,7 @@ async fn run_session_logic(
                     Ok(s) => s,
                     Err(e) => {
                         error!("Failed to setup WebRTC bridge session: {:?}", e);
-                        let _ = agent_tx.send(AgentMessage::Signaling(
-                            SignalingMessage::Error {
-                                message: format!(
-                                    "Failed to bridge connection: {:?}",
-                                    e
-                                ),
-                            },
-                        ));
+                        session_failed(&agent_tx, &client_id);
                         continue;
                     }
                 };
@@ -2042,6 +2054,7 @@ async fn run_session_logic(
                     Ok(o) => o,
                     Err(e) => {
                         error!("Failed to create SDP Offer: {:?}", e);
+                        session_failed(&agent_tx, &client_id);
                         continue;
                     }
                 };
@@ -2052,6 +2065,7 @@ async fn run_session_logic(
                     .await
                 {
                     error!("Failed to set local description: {:?}", e);
+                    session_failed(&agent_tx, &client_id);
                     continue;
                 }
 
