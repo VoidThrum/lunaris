@@ -72,6 +72,7 @@ dependencies = [
  "windows-service",
  "wtransport",
  "wtransport-proto",
+ "x11",
 ]
 
 [[package]]
@@ -196,6 +197,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "windows",
 ]
 
 [[package]]

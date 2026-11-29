@@ -1,0 +1,209 @@
+// The ways to a computer: the page it serves itself (requests and a
+// WebSocket, to where this page came from), and PhoLink's page on GitHub
+// (WebTransport, to a computer whose certificate the link named).
+
+export const DIRECT = location.origin === 'https://voidthrum.github.io';
+
+/** Nobody answers; `null` results mean the computer said no. */
+export class Unreachable extends Error {}
+
+export class Served {
+  constructor() { this.origin = location.origin; }
+
+  async call(path, body) {
+    let r;
+    try {
+      r = await fetch(path, {
+        signal: AbortSignal.timeout(20000),
+        ...(body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+      });
+    } catch { throw new Unreachable(); }
+    return r.ok ? r.json() : null;
+  }
+
+  pairingOpen() { return this.call('/api/state').then((s) => !!s?.pairing); }
+  pair(code, password, name, key) { return this.call('/api/pair', { code, password, name, public_key: key }); }
+  pairLink(secret, name, key) { return this.call('/api/pair-link', { secret, name, public_key: key }); }
+  status(request) { return this.call(`/api/pair/${request}`); }
+  known(device) { return this.call('/api/known', { device }).then((r) => r?.known !== false); }
+  nonce() { return this.call('/api/nonce').then((r) => r?.nonce); }
+  async login(login) { return (await this.call('/api/login', login)) ? this.resume() : null; }
+  resume() { return this.call('/api/session'); }
+  logout() { return this.call('/api/logout', {}); }
+
+  /** The signaling of a signed-in page: {send, close}. */
+  connect(message, closed) {
+    const ws = new WebSocket(`wss://${location.host}/ws`);
+    return new Promise((done, fail) => {
+      ws.onopen = () => done({ send: (text) => { if (ws.readyState === WebSocket.OPEN) ws.send(text); }, close: () => { ws.onclose = null; ws.close(); } });
+      ws.onmessage = (m) => message(m.data);
+      ws.onclose = () => { fail(new Unreachable()); closed(); };
+    });
+  }
+}
+
+const bytes = (hex) => new Uint8Array(hex.match(/../g).map((b) => parseInt(b, 16)));
+
+/** One WebTransport connection: lines of JSON both ways. */
+class Wire {
+  /** To whichever address answers first. The browser refuses a computer whose
+   *  certificate is none of `hashes`, before anything is sent. */
+  static async open({ addresses, port, hashes }, wait) {
+    const now = hashes.slice(0, 6).map((h) => ({ algorithm: 'sha-256', value: bytes(h) }));
+    const tries = addresses.map((a) => {
+      const host = a.includes(':') ? `[${a}]` : a;
+      const transport = new WebTransport(`https://${host}:${port}/pholink`, { serverCertificateHashes: now });
+      transport.closed.catch(() => {});
+      return { transport, ready: transport.ready.then(() => transport) };
+    });
+    for (const { ready } of tries) ready.catch(() => {});
+    let timer;
+    let first = null;
+    try {
+      first = await Promise.race([Promise.any(tries.map((x) => x.ready)), new Promise((_, fail) => { timer = setTimeout(() => fail(new Unreachable()), wait); })]);
+    } catch { throw new Unreachable(); } finally {
+      clearTimeout(timer);
+      for (const { transport, ready } of tries) if (transport !== first) ready.then(() => transport.close(), () => {});
+    }
+    const stream = await first.createBidirectionalStream();
+    return new Wire(first, stream);
+  }
+
+  constructor(transport, stream) {
+    this.transport = transport;
+    this.writer = stream.writable.getWriter();
+    this.asked = new Map();
+    this.next = 0;
+    this.lines = [];
+    this.read(stream.readable.getReader());
+  }
+
+  async read(reader) {
+    const text = new TextDecoder();
+    let rest = '';
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        const parts = (rest + text.decode(value, { stream: true })).split('\n');
+        rest = parts.pop();
+        for (const line of parts) this.line(line);
+      }
+    } catch { /* gone */ }
+    this.gone = true;
+    for (const { fail } of this.asked.values()) fail(new Unreachable());
+    this.asked.clear();
+    this.transport.close();
+    this.closed?.();
+  }
+
+  line(line) {
+    const m = JSON.parse(line);
+    if (!m) return;
+    if (m.id !== undefined && this.asked.has(m.id)) {
+      this.asked.get(m.id).done(m.error ? null : m);
+      this.asked.delete(m.id);
+    } else if (m.type) {
+      if (this.message) this.message(line);
+      else this.lines.push(line);
+    }
+  }
+
+  write(text) { return this.writer.write(new TextEncoder().encode(`${text}\n`)).catch(() => {}); }
+
+  ask(op, fields = {}) {
+    if (this.gone) return Promise.reject(new Unreachable());
+    const id = ++this.next;
+    const answer = new Promise((done, fail) => this.asked.set(id, { done, fail }));
+    this.write(JSON.stringify({ op, id, ...fields }));
+    return answer;
+  }
+
+  close() { this.closed = null; try { this.transport.close(); } catch { /* closed */ } }
+}
+
+/** 'granted', 'prompt', 'denied', or null where the browser does not ask. */
+export const localNetwork = async () => {
+  for (const name of ['local-network', 'local-network-access']) {
+    const state = await navigator.permissions?.query({ name }).then((p) => p.state, () => null);
+    if (state) return state;
+  }
+  return null;
+};
+
+export class Direct {
+  /** `computer`: {addresses, port, hashes}. */
+  constructor(computer) {
+    this.computer = computer;
+    this.origin = location.origin;
+  }
+
+  async wire() {
+    if (!this.open || this.open.gone) {
+      // (As long as the person reads the browser's question.)
+      const wait = (await localNetwork()) === 'prompt' ? 120000 : 8000;
+      this.open = await Wire.open(this.computer, wait);
+    }
+    return this.open;
+  }
+
+  async ask(op, fields) { return (await this.wire()).ask(op, fields); }
+
+  pairLink(secret, name, key) { return this.ask('pair', { secret, name, public_key: key }); }
+  status(request) { return this.ask('status', { request }); }
+  known(device) { return this.ask('known', { device }).then((r) => r?.known !== false); }
+  nonce() { return this.ask('nonce').then((r) => r?.nonce); }
+
+  async login(login) { return this.entered(await this.ask('login', login)); }
+
+  async resume() {
+    if (!this.token) return null;
+    // Signed in already: that connection is for signaling, not for asking.
+    if (this.ready && !this.open?.gone) return this.about;
+    return this.entered(await this.ask('resume', { token: this.token }));
+  }
+
+  entered(about) {
+    this.ready = !!about;
+    if (about) {
+      this.token = about.token ?? this.token;
+      this.about = about;
+    }
+    return about;
+  }
+
+  async logout() {
+    this.open?.close();
+    this.open = null;
+    this.ready = false;
+    const token = this.token;
+    this.token = null;
+    if (token) await this.ask('logout', { token }).catch(() => {});
+  }
+
+  async connect(message, closed) {
+    if (!await this.resume()) throw new Unreachable();
+    const wire = this.open;
+    this.ready = false;
+    this.open = null;
+    const end = () => { closed(); };
+    if (wire.gone) throw new Unreachable();
+    wire.closed = end;
+    wire.message = message;
+    for (const line of wire.lines.splice(0)) message(line);
+    return { send: (text) => wire.write(text), close: () => wire.close() };
+  }
+}
+
+/** What a link says after its `#`, or null. */
+export const readLink = (hash) => {
+  try {
+    const text = atob(hash.replace(/^#/, '').replace(/-/g, '+').replace(/_/g, '/'));
+    const link = JSON.parse(new TextDecoder().decode(Uint8Array.from(text, (c) => c.charCodeAt(0))));
+    const good = typeof link.n === 'string' && Number.isInteger(link.p) && link.p > 0 && link.p < 65536
+      && Array.isArray(link.a) && link.a.length > 0 && link.a.length <= 16 && link.a.every((a) => /^[0-9a-fA-F.:]{2,45}$/.test(a))
+      && Array.isArray(link.h) && link.h.length > 0 && link.h.length <= 8 && link.h.every((h) => /^[0-9a-f]{64}$/.test(h))
+      && /^[0-9a-f]{32}$/.test(link.s);
+    return good ? { name: link.n.slice(0, 64), port: link.p, addresses: link.a, hashes: link.h, secret: link.s } : null;
+  } catch { return null; }
+};

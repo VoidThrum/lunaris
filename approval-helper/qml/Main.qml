@@ -10,7 +10,7 @@ import com.lunaris.approval 1.0
 ApplicationWindow {
     id: window
     width: 480
-    height: 560
+    height: 640
     minimumWidth: 380
     minimumHeight: 420
     visible: false
@@ -23,14 +23,22 @@ ApplicationWindow {
 
     property var state: ({})
     property string wasControlledBy: ""
-    property string step: ""           // "", "fingerprint", "code", "password"
+    /// "", "invite", "added", "confirm", "other", "fingerprint", "code", "password"
+    property string step: ""
+    property string link: ""
     property var links: []
     property string copied: ""
-    property string shown: ""          // the code or the new password
+    property string shown: ""          // the code
+    property string secret: ""         // a password just made
     property string problem: ""
-    property var waitingFor: ""        // the request an answer is awaited for
+    property string waitingFor: ""     // the request an answer is awaited for
+    property bool inviteNext: false
     property bool firstLook: true
-    readonly property bool admin: problem === "administrator"
+    property bool firewall: false
+    readonly property bool managing: bridge.managing()
+    readonly property bool answered: !!state.addresses
+    /// Windows: the service is managed by an administrator, in a window of its own.
+    readonly property bool onlyLooks: answered && !state.devices
 
     ApprovalBridge { id: bridge }
 
@@ -41,6 +49,24 @@ ApplicationWindow {
     }
     function parse(text) { try { return JSON.parse(text) } catch (e) { return null } }
     function bringUp() { show(); raise(); requestActivate() }
+    function copy(text, what) { clipText.text = text; clipText.selectAll(); clipText.copy(); clipText.text = ""; copied = what }
+    function leave() { step = ""; link = ""; links = []; shown = ""; copied = "" }
+    /// A password there must be; made here when there is none.
+    function invite() {
+        problem = "";
+        if (!state.password) { inviteNext = true; ask({ cmd: "new_password" }) } else ask({ cmd: "invite" });
+    }
+    function said(error) {
+        if (!vi) return error;
+        if (error.indexOf("that is not this computer's certificate") === 0)
+            return "Vân tay không khớp. Nếu không gõ nhầm thì có thể có người chen giữa: đừng bấm qua cảnh báo ở máy kia.";
+        if (error.indexOf("the password needs") === 0) return "Mật khẩu cần ít nhất 12 ký tự.";
+        if (error.indexOf("too many paired devices") === 0) return "Đã đủ số thiết bị. Xóa bớt rồi thêm.";
+        if (error.indexOf("this computer has no address") === 0) return "Máy này chưa có mạng LAN hoặc VPN.";
+        if (error.indexOf("links do not work") === 0) return "Link chưa dùng được trên máy này. Dùng \"Cách khác\".";
+        if (error === "not running" || error === "not served") return "PhoLink chưa chạy trên máy này.";
+        return error;
+    }
 
     Timer {
         interval: 500
@@ -49,36 +75,43 @@ ApplicationWindow {
         triggeredOnStart: true
         onTriggered: {
             if (bridge.showWanted()) window.bringUp();
+            window.firewall = bridge.firewallWanted();
             var s = window.parse(bridge.status());
             if (s) {
                 window.state = s;
                 var who = s.controlled_by || "";
-                if (who !== "" && who !== window.wasControlledBy)
+                if (who !== "" && who !== window.wasControlledBy && !window.managing)
                     bridge.notify(window.t("This computer is being controlled", "Máy này đang được điều khiển"), who, 6000);
                 window.wasControlledBy = who;
                 // The first time there is something to do: add a device.
                 if (window.firstLook && s.devices && s.devices.length === 0) window.bringUp();
                 if (s.devices) window.firstLook = false;
-                if ((window.step === "code" || window.step === "link") && !s.open && !s.pending) { window.step = ""; window.shown = ""; window.links = [] }
+                if (["code", "invite"].indexOf(window.step) >= 0 && window.waitingFor === "" && !s.open && !s.pending) window.leave();
                 if (s.pending && !window.visible) window.bringUp();
             }
             var r = window.parse(bridge.takeReply());
             if (r) {
                 var asked = window.waitingFor;
                 window.waitingFor = "";
-                if (r.error) window.problem = r.error.indexOf("that is not this computer's certificate") === 0 && window.vi
-                    ? "Vân tay không khớp. Nếu không gõ nhầm thì có thể có người chen giữa: đừng bấm qua cảnh báo ở máy kia." : r.error;
-                else if (asked === "answer") { window.step = ""; window.shown = ""; window.links = [] }
+                if (r.error) { window.problem = window.said(r.error); window.inviteNext = false }
+                else if (asked === "answer") { window.leave(); if (window.secret !== "") window.step = "added" }
+                else if (asked === "invite") { window.step = "invite"; window.link = r.link; window.copy(r.link, "link") }
                 else if (asked === "pair") { window.step = "code"; window.shown = r.code; typed.text = "" }
-                else if (asked === "link") { lanProof.text = ""; window.step = "link"; window.links = r.links; window.copied = "" }
-                else if (asked === "new_password") { window.step = "password"; window.shown = r.password }
+                else if (asked === "link") { lanProof.text = ""; window.step = "other"; window.links = r.links; window.copied = "" }
+                else if (asked === "new_password") {
+                    window.secret = r.password;
+                    if (window.inviteNext) { window.inviteNext = false; window.ask({ cmd: "invite" }) } else window.step = "password";
+                }
+                else if (asked === "password") { own.text = ""; window.leave() }
             }
         }
     }
 
     onClosing: (close) => {
+        if (managing) { Qt.quit(); return }
         close.accepted = false;
-        step = ""; shown = ""; problem = ""; links = [];
+        if (step === "invite" || step === "code" || step === "other") ask({ cmd: "close_pairing" });
+        leave(); secret = ""; problem = ""; own.text = "";
         window.hide();
     }
 
@@ -96,6 +129,7 @@ ApplicationWindow {
         property bool main: false
         property bool bad: false
         implicitHeight: 34
+        font.pixelSize: 13
         leftPadding: 14; rightPadding: 14
         background: Rectangle {
             radius: Theme.radius
@@ -104,167 +138,235 @@ ApplicationWindow {
             border.color: Theme.borderStrong
             opacity: press.enabled ? 1 : 0.5
         }
-        contentItem: Text { text: press.text; color: press.main || press.bad ? "#ffffff" : Theme.textStrong; font.pixelSize: 13; font.weight: Font.DemiBold; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+        contentItem: Text { text: press.text; color: press.main || press.bad ? "#ffffff" : Theme.textStrong; font.pixelSize: press.font.pixelSize; font.weight: Font.DemiBold; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
     }
+
+    component Card: Rectangle {
+        default property alias content: inside.data
+        property color tint: Theme.surface
+        Layout.fillWidth: true
+        implicitHeight: inside.implicitHeight + 28
+        radius: 12
+        color: tint
+        border.width: 1
+        border.color: Theme.border
+        ColumnLayout { id: inside; spacing: 10; anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 } }
+    }
+    component Big: Press { main: true; implicitHeight: 48; Layout.fillWidth: true; font.pixelSize: 15 }
+    /// A password just made, until the window is closed.
+    component Secret: ColumnLayout {
+        visible: window.secret !== ""
+        Layout.fillWidth: true
+        Label { color: Theme.textMuted; text: window.t("Password, for the next times. Write it down: it is not shown again.", "Mật khẩu cho các lần sau. Ghi lại, sẽ không hiện lần nữa.") }
+        RowLayout {
+            TextEdit { text: window.secret; readOnly: true; selectByMouse: true; color: Theme.textStrong; font.pixelSize: 18; font.family: "monospace"; Layout.fillWidth: true }
+            Press { text: window.copied === "password" ? window.t("Copied", "Đã copy") : window.t("Copy", "Copy"); onClicked: window.copy(window.secret, "password") }
+        }
+    }
+
+    TextEdit { id: clipText; visible: false }
 
     ScrollView {
         anchors.fill: parent
-        anchors.margins: 20
+        anchors.margins: 16
         contentWidth: availableWidth
         ColumnLayout {
             width: parent.width
-            spacing: 8
+            spacing: 12
 
-            Rectangle {
-                visible: !!window.state.controlled_by
-                Layout.fillWidth: true
-                implicitHeight: cut.implicitHeight + 20
-                radius: Theme.radius
-                color: Theme.accentA(0.15)
+            Card {
+                tint: window.state.controlled_by ? Theme.accentA(0.15) : Theme.surface
                 RowLayout {
-                    id: cut
-                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: 10 }
-                    Label { text: window.t("Controlled now by: ", "Đang bị điều khiển bởi: ") + (window.state.controlled_by || "") }
-                    Press { text: window.t("Disconnect", "Ngắt"); bad: true; onClicked: window.ask({ cmd: "disconnect" }) }
-                }
-            }
-
-            Title { text: window.t("Open in a browser on the same network", "Mở trên trình duyệt cùng mạng LAN/VPN") }
-            Repeater {
-                model: window.state.addresses || []
-                TextEdit { required property string modelData; text: modelData; readOnly: true; selectByMouse: true; color: Theme.accentFg; font.pixelSize: 15; Layout.fillWidth: true }
-            }
-
-            Title { visible: !!window.state.devices; text: window.t("Devices", "Thiết bị được phép") }
-            Label { visible: !!window.state.devices && window.state.devices.length === 0; color: Theme.textMuted; text: window.t("None yet: nobody can connect.", "Chưa có: chưa ai kết nối được.") }
-            Repeater {
-                model: window.state.devices || []
-                RowLayout {
-                    id: device
-                    required property var modelData
-                    property bool sure: false
                     Layout.fillWidth: true
-                    Label { text: device.modelData.name }
-                    Press {
-                        text: device.sure ? window.t("Really remove?", "Xóa thật?") : window.t("Remove", "Xóa")
-                        bad: device.sure
-                        onClicked: { if (device.sure) window.ask({ cmd: "revoke", id: device.modelData.id }); device.sure = !device.sure }
+                    spacing: 12
+                    Rectangle { width: 12; height: 12; radius: 6; color: window.state.controlled_by ? Theme.accent : window.answered ? Theme.success : Theme.warning }
+                    ColumnLayout {
+                        spacing: 0
+                        Label {
+                            font.pixelSize: 17; font.weight: Font.DemiBold; color: Theme.textStrong
+                            text: window.state.controlled_by ? window.t("Being controlled", "Đang bị điều khiển") : window.answered ? window.t("Ready", "Sẵn sàng") : window.t("PhoLink is not running", "PhoLink chưa chạy")
+                        }
+                        Label { visible: text !== ""; color: Theme.textMuted; text: window.state.controlled_by || "" }
                     }
+                    Press { visible: !!window.state.controlled_by; text: window.t("Disconnect", "Ngắt"); bad: true; onClicked: window.ask({ cmd: "disconnect" }) }
                 }
             }
 
-            RowLayout {
-                visible: window.step === "" && !window.state.pending
-                Layout.topMargin: 8
-                Press {
-                    main: true
-                    text: window.t("Add a device", "Thêm thiết bị")
-                    onClicked: { window.problem = ""; if (!window.state.password) window.ask({ cmd: "new_password" }); else window.ask({ cmd: "link" }) }
-                }
-                Press { text: window.t("New password", "Đổi mật khẩu"); onClicked: window.step = "confirm" }
+            Card {
+                visible: window.firewall
+                tint: Theme.surface2
+                Label { text: window.t("The firewall of this computer may keep other devices out.", "Tường lửa của máy này có thể chặn máy khác.") }
+                Press { text: window.t("Open it for PhoLink", "Mở tường lửa cho PhoLink"); onClicked: bridge.openFirewall() }
             }
 
-            ColumnLayout {
-                visible: window.step === "confirm"
-                Layout.fillWidth: true
-                Label { text: window.t("A new password signs every device out. Go on?", "Đổi mật khẩu sẽ đăng xuất mọi thiết bị. Tiếp tục?") }
+            Label { visible: window.problem !== ""; color: Theme.danger; text: window.problem }
+
+            // ---- What is being done ----
+
+            Card {
+                visible: !!window.state.pending
+                tint: Theme.accentA(0.12)
+                Label { font.pixelSize: 15; text: window.t("A device wants to control this computer:", "Có thiết bị muốn điều khiển máy này:") }
+                Title { Layout.topMargin: 0; text: (window.state.pending || {}).name + "  (" + (window.state.pending || {}).address + ")" }
+                Label { text: window.t("Allow it only when it shows this number:", "Chỉ cho phép khi máy kia hiện đúng số này:") }
+                Text { text: (window.state.pending || {}).check || ""; color: Theme.textStrong; font.pixelSize: 36; font.family: "monospace"; font.weight: Font.Bold; font.letterSpacing: 4 }
                 RowLayout {
-                    Press { main: true; text: window.t("New password", "Đổi"); onClicked: { window.step = ""; window.ask({ cmd: "new_password" }) } }
-                    Press { text: window.t("Cancel", "Thôi"); onClicked: window.step = "" }
+                    Big { text: window.t("Allow", "Cho phép"); onClicked: window.ask({ cmd: "answer", check: window.state.pending.check, accept: true }) }
+                    Press { implicitHeight: 48; text: window.t("Refuse", "Từ chối"); onClicked: window.ask({ cmd: "answer", check: window.state.pending.check, accept: false }) }
                 }
             }
 
-            ColumnLayout {
-                visible: window.step === "password"
-                Layout.fillWidth: true
-                Label { text: window.t("The password. Write it down: it is not shown again.", "Mật khẩu. Ghi lại, sẽ không hiện lần nữa.") }
-                TextEdit { text: window.step === "password" ? window.shown : ""; readOnly: true; selectByMouse: true; color: Theme.textStrong; font.pixelSize: 22; font.family: "monospace" }
-                Press { main: true; text: window.t("I wrote it down", "Đã ghi"); onClicked: { window.shown = ""; window.step = ""; if ((window.state.devices || []).length === 0) window.ask({ cmd: "link" }) } }
+            Big {
+                visible: window.step === "" && !window.state.pending && !!window.state.devices
+                enabled: window.waitingFor === ""
+                text: window.t("Let another device control this computer", "Cho máy khác điều khiển")
+                onClicked: window.invite()
+            }
+            Big { visible: window.onlyLooks; text: window.t("Add or remove devices (administrator)", "Thêm hoặc xóa thiết bị (cần quyền quản trị)"); onClicked: bridge.openManager() }
+
+            Card {
+                visible: window.step === "invite" && !window.state.pending
+                Title { Layout.topMargin: 0; text: window.t("The link is copied", "Đã copy link") }
+                Label { font.pixelSize: 14; text: window.t("1. Send it to the other device (chat, mail, ...).\n2. Open it there, in Chrome or Edge.\n3. Click Allow here.", "1. Gửi sang máy kia (Zalo, Messenger, email...).\n2. Mở ở đó bằng Chrome hoặc Edge.\n3. Bấm Cho phép ở đây.") }
+                Label { color: Theme.textMuted; text: window.t("Same Wi-Fi or VPN. Works once, for ten minutes: send it to nobody else.", "Hai máy chung Wi-Fi hoặc VPN. Link dùng một lần trong 10 phút, đừng gửi cho người khác.") }
+                RowLayout {
+                    BusyIndicator { implicitWidth: 24; implicitHeight: 24; running: window.step === "invite" && window.visible }
+                    Label { color: Theme.textMuted; text: window.t("Waiting for the other device...", "Đang chờ máy kia...") }
+                    Press { text: window.t("Copy again", "Copy lại"); onClicked: window.copy(window.link, "link") }
+                }
+                Secret {}
+                RowLayout {
+                    Press { text: window.t("Cancel", "Thôi"); onClicked: { window.ask({ cmd: "close_pairing" }); window.leave() } }
+                    Press { text: window.t("Other ways", "Cách khác"); onClicked: window.ask({ cmd: "link" }) }
+                }
             }
 
-            ColumnLayout {
-                visible: window.step === "link" && !window.state.pending
-                Layout.fillWidth: true
-                readonly property bool someWait: window.links.some(l => !l.ready)
-                Label { text: window.t("Copy the link, send it to yourself, open it in the other computer's browser. Ten minutes, for one use; send it to nobody else.",
-                                       "Copy link, gửi cho chính mình, mở bằng trình duyệt máy kia. Link sống 10 phút, dùng một lần, đừng gửi cho người khác.") }
+            Card {
+                visible: window.step === "added"
+                Title { Layout.topMargin: 0; text: window.t("Done: the device is added", "Xong, đã thêm thiết bị") }
+                Secret {}
+                Press { main: true; text: window.t("I wrote it down", "Đã ghi"); onClicked: { window.secret = ""; window.leave() } }
+            }
+
+            Card {
+                visible: window.step === "confirm"
+                Title { Layout.topMargin: 0; text: window.t("Change the password", "Đổi mật khẩu") }
+                Label { text: window.t("Every device is asked for the new one.", "Mọi thiết bị sẽ phải nhập mật khẩu mới.") }
+                TextField { id: own; Layout.fillWidth: true; echoMode: see.checked ? TextInput.Normal : TextInput.Password; placeholderText: window.t("Your own, 12 characters or more", "Tự đặt, từ 12 ký tự"); onAccepted: if (save.enabled) save.clicked() }
+                CheckBox { id: see; text: window.t("Show", "Hiện") }
+                RowLayout {
+                    Press { id: save; main: true; enabled: own.text.length >= 12; text: window.t("Save", "Lưu"); onClicked: window.ask({ cmd: "password", password: own.text }) }
+                    Press { text: window.t("Make a strong one", "Tạo mật khẩu mạnh"); onClicked: window.ask({ cmd: "new_password" }) }
+                    Press { text: window.t("Cancel", "Thôi"); onClicked: { own.text = ""; window.leave() } }
+                }
+            }
+
+            Card {
+                visible: window.step === "password"
+                Secret {}
+                Press { main: true; text: window.t("I wrote it down", "Đã ghi"); onClicked: { window.secret = ""; window.leave() } }
+            }
+
+            // ---- Other ways: the page this computer serves itself ----
+
+            Card {
+                visible: window.step === "other" && !window.state.pending
+                Title { Layout.topMargin: 0; text: window.t("For other browsers (Firefox, Safari)", "Cho trình duyệt khác (Firefox, Safari)") }
                 Repeater {
                     model: window.links
                     RowLayout {
                         id: one
                         required property var modelData
                         Layout.fillWidth: true
-                        Label { text: one.modelData.address; font.pixelSize: 15 }
+                        Label { text: one.modelData.address + (one.modelData.address.indexOf("100.") === 0 ? "  (Tailscale)" : "  (LAN)"); font.pixelSize: 15 }
                         Press {
                             main: one.modelData.ready
                             text: window.copied === one.modelData.address ? window.t("Copied", "Đã copy")
                                 : one.modelData.ready ? window.t("Copy link", "Copy link") : window.t("Copy address", "Copy địa chỉ")
-                            onClicked: { clipText.text = one.modelData.link; clipText.selectAll(); clipText.copy(); clipText.text = ""; window.copied = one.modelData.address }
+                            onClicked: window.copy(one.modelData.link, one.modelData.address)
                         }
                     }
                 }
                 Label {
-                    visible: parent.someWait
+                    visible: window.links.some(l => !l.ready)
                     color: Theme.textMuted
                     text: window.t("Tailscale, both computers yours: the 100.x link, at once. On a LAN, once: open the address there, show the certificate from the browser's warning (not from what a page says), copy its SHA-256 and paste it here. Then there is a link. If the browser warns again after that, stop.",
                                    "Hai máy cùng tài khoản Tailscale: dùng link 100.x ngay. Qua LAN: mở địa chỉ ở máy kia, xem chứng chỉ từ cảnh báo của trình duyệt (không lấy từ nội dung trang), copy dòng SHA-256 rồi dán vào đây để có link. Sau đó nếu trình duyệt cảnh báo lần nữa thì dừng lại.")
                 }
                 RowLayout {
-                    visible: parent.someWait
+                    visible: window.links.some(l => !l.ready)
                     Layout.fillWidth: true
                     TextField { id: lanProof; Layout.fillWidth: true; font.family: "monospace"; placeholderText: "SHA-256: AB:12:CD:…"; onAccepted: lanGo.clicked() }
                     Press { id: lanGo; main: true; enabled: lanProof.text.replace(/[\s:]/g, "").length >= 16; text: window.t("Get the link", "Lấy link"); onClicked: window.ask({ cmd: "link", fingerprint: lanProof.text }) }
                 }
-                TextEdit { id: clipText; visible: false }
                 RowLayout {
                     Press { text: window.t("Type a code instead", "Gõ mã thay vì link"); onClicked: { window.links = []; window.ask({ cmd: "close_pairing" }); window.step = "fingerprint" } }
-                    Press { text: window.t("Cancel", "Thôi"); onClicked: { window.step = ""; window.links = []; window.ask({ cmd: "close_pairing" }) } }
+                    Press { text: window.t("Cancel", "Thôi"); onClicked: { window.ask({ cmd: "close_pairing" }); window.leave() } }
                 }
             }
 
-            ColumnLayout {
+            Card {
                 visible: window.step === "fingerprint" && !window.state.pending
-                Layout.fillWidth: true
                 Label { text: window.t("1. Open the address above in the other computer's browser. It warns about the certificate.\n2. Before going on, show the certificate there and type the first 16 characters of its SHA-256 fingerprint here. It proves nobody sits in between.",
-                                       "1. Mở địa chỉ ở trên bằng trình duyệt máy kia. Trình duyệt sẽ cảnh báo chứng chỉ.\n2. Trước khi bấm qua, xem chứng chỉ ở đó rồi gõ 16 ký tự đầu của vân tay SHA-256 vào đây. Bước này chứng minh không có ai chen giữa.") }
+                                       "1. Mở địa chỉ của máy này bằng trình duyệt máy kia. Trình duyệt sẽ cảnh báo chứng chỉ.\n2. Trước khi bấm qua, xem chứng chỉ ở đó rồi gõ 16 ký tự đầu của vân tay SHA-256 vào đây. Bước này chứng minh không có ai chen giữa.") }
+                Repeater {
+                    model: window.state.addresses || []
+                    TextEdit { required property string modelData; text: modelData; readOnly: true; selectByMouse: true; color: Theme.accentFg; font.pixelSize: 14; Layout.fillWidth: true }
+                }
                 TextField { id: typed; Layout.fillWidth: true; font.family: "monospace"; placeholderText: "AB:12:CD:…"; onAccepted: next.clicked() }
                 RowLayout {
                     Press { id: next; main: true; enabled: window.waitingFor === ""; text: window.t("Get the code", "Lấy mã"); onClicked: window.ask({ cmd: "pair", fingerprint: typed.text }) }
-                    Press { text: window.t("Cancel", "Thôi"); onClicked: { window.step = ""; window.problem = "" } }
+                    Press { text: window.t("Cancel", "Thôi"); onClicked: window.leave() }
                 }
             }
 
-            ColumnLayout {
+            Card {
                 visible: window.step === "code" && !window.state.pending
-                Layout.fillWidth: true
                 Label { text: window.t("Type this code and the password in the browser (two minutes):", "Gõ mã này và mật khẩu vào trình duyệt (trong 2 phút):") }
                 Text { text: window.step === "code" ? window.shown : ""; color: Theme.textStrong; font.pixelSize: 30; font.family: "monospace"; font.weight: Font.Bold }
-                Press { text: window.t("Cancel", "Thôi"); onClicked: { window.step = ""; window.shown = ""; window.ask({ cmd: "close_pairing" }) } }
+                Press { text: window.t("Cancel", "Thôi"); onClicked: { window.ask({ cmd: "close_pairing" }); window.leave() } }
             }
 
-            ColumnLayout {
-                visible: !!window.state.pending
-                Layout.fillWidth: true
-                readonly property var p: window.state.pending || ({})
-                Label { text: (parent.p.name || "") + "  (" + (parent.p.address || "") + ") " + window.t("wants to be added. The browser must show the same number:", "muốn được thêm. Trình duyệt phải hiện đúng số này:") }
-                Text { text: parent.p.check || ""; color: Theme.textStrong; font.pixelSize: 30; font.family: "monospace"; font.weight: Font.Bold }
-                RowLayout {
-                    Press {
-                        main: true
-                        text: window.t("The same: allow", "Đúng số: Cho phép")
-                        onClicked: window.ask({ cmd: "answer", check: window.state.pending.check, accept: true })
+            // ---- What there is ----
+
+            Card {
+                visible: !!window.state.devices
+                Title { Layout.topMargin: 0; text: window.t("Devices that may control it", "Thiết bị được phép điều khiển") }
+                Label { visible: (window.state.devices || []).length === 0; color: Theme.textMuted; text: window.t("None yet: nobody can connect.", "Chưa có: chưa ai kết nối được.") }
+                Repeater {
+                    model: window.state.devices || []
+                    RowLayout {
+                        id: device
+                        required property var modelData
+                        property bool sure: false
+                        Layout.fillWidth: true
+                        Label { text: device.modelData.name; font.pixelSize: 14 }
+                        Press {
+                            text: device.sure ? window.t("Really remove?", "Xóa thật?") : window.t("Remove", "Xóa")
+                            bad: device.sure
+                            onClicked: { if (device.sure) window.ask({ cmd: "revoke", id: device.modelData.id }); device.sure = !device.sure }
+                        }
                     }
-                    Press { text: window.t("Refuse", "Từ chối"); onClicked: window.ask({ cmd: "answer", check: window.state.pending.check, accept: false }) }
                 }
             }
 
-            Label {
-                visible: window.problem !== ""
-                color: Theme.danger
-                text: window.admin
-                    ? window.t("On this computer an administrator does that: open PowerShell as administrator and run\n    pholink pair --system\n(also: devices, revoke, password)",
-                               "Trên máy này việc đó cần quyền quản trị: mở PowerShell bằng quyền Administrator rồi chạy\n    pholink pair --system\n(tương tự: devices, revoke, password)")
-                    : window.problem
+            Card {
+                visible: !!window.state.devices
+                RowLayout {
+                    Layout.fillWidth: true
+                    ColumnLayout {
+                        spacing: 0
+                        Label { font.pixelSize: 14; text: window.t("Copy and paste between the two computers", "Copy và dán giữa hai máy") }
+                        Label { color: Theme.textMuted; text: window.t("On: from the next connection. Off: at once.", "Bật: dùng từ lần kết nối sau. Tắt: có hiệu lực ngay.") }
+                    }
+                    Switch { checked: !!window.state.clipboard; onToggled: { window.ask({ cmd: "clipboard", on: checked }); checked = Qt.binding(() => !!window.state.clipboard) } }
+                }
+                RowLayout {
+                    visible: !!window.state.password
+                    Layout.fillWidth: true
+                    Label { font.pixelSize: 14; text: window.t("Password", "Mật khẩu") }
+                    Press { enabled: window.step === "" && !window.state.pending; text: window.t("Change password", "Đổi mật khẩu"); onClicked: window.step = "confirm" }
+                }
             }
         }
     }

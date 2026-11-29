@@ -136,3 +136,36 @@ export const wanted = (quality, display, refresh) => {
   const bitrate = Math.round(full * (quality === 'sharp' ? 2.5 : 1));
   return { width, height, fps, bitrate: Math.max(3000, Math.min(150000, bitrate)) };
 };
+
+/** Text as typed on a phone's keyboard. */
+export const text = (value) => {
+  const utf8 = new TextEncoder().encode(value);
+  return bytes(3 + utf8.length, (v) => {
+    v.setUint8(0, 1);
+    v.setUint16(1, utf8.length);
+    utf8.forEach((b, i) => v.setUint8(3 + i, b));
+  });
+};
+
+/** What the field phones type into begins with: an empty one does not say
+ *  that Backspace was pressed. */
+export const BLANK = '\u200b';
+
+/** What changed in that field, as keys: how much to erase, what to write.
+ *  (Not the keys pressed: phones do not tell, and correct whole words.) */
+export const typed = (before, after) => {
+  const a = [...before];
+  const b = [...after];
+  let same = 0;
+  while (same < a.length && same < b.length && a[same] === b[same]) same++;
+  return { erase: a.length - same, text: b.slice(same).join('').replaceAll(BLANK, '') };
+};
+
+/** The picture zoomed by two fingers: `by` at (x, y), moved by (dx, dy), in a
+ *  window of this size that it always fills. */
+export const pinched = (zoom, by, x, y, dx, dy, width, height) => {
+  const scale = Math.max(1, Math.min(5, zoom.scale * by));
+  const k = scale / zoom.scale;
+  const within = (v, size) => Math.min(0, Math.max(size - size * scale, v));
+  return { scale, x: within(x - (x - zoom.x) * k + dx, width), y: within(y - (y - zoom.y) * k + dy, height) };
+};

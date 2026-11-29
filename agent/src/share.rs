@@ -20,6 +20,18 @@ use webrtc::peer_connection::PeerConnection;
 
 /// Clipboard text larger than this isn't sent (it would hold up the channel).
 pub(crate) const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
+/// Whether it is on at this computer: sessions look at it all the time, so
+/// turning it off holds at once.
+static ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn set_on(on: bool) {
+    ON.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn is_on() -> bool {
+    ON.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 const CLIPBOARD_POLL: Duration = Duration::from_millis(500);
 
 #[derive(Deserialize)]
@@ -29,10 +41,10 @@ enum ClipboardMsg {
 }
 
 /// Opens the `clipboard` channel on a new session's connection.
-pub async fn attach(pc: &Arc<dyn PeerConnection>, allow_clipboard: bool) -> anyhow::Result<Vec<tokio::task::JoinHandle<()>>> {
+pub async fn attach(pc: &Arc<dyn PeerConnection>) -> anyhow::Result<Vec<tokio::task::JoinHandle<()>>> {
     let reliable = RTCDataChannelInit { ordered: true, ..Default::default() };
     let clipboard = pc.create_data_channel("clipboard", Some(reliable)).await?;
-    Ok(setup_clipboard(clipboard, allow_clipboard))
+    Ok(setup_clipboard(clipboard, is_on()))
 }
 
 // ---------------------------------------------------------------- clipboard
@@ -127,7 +139,7 @@ pub(crate) fn clipboard_thread(set_rx: std_mpsc::Receiver<String>, changed_tx: t
     loop {
         match set_rx.recv_timeout(CLIPBOARD_POLL) {
             Ok(text) => {
-                if text != last {
+                if text != last && is_on() {
                     match clipboard.set_text(text.clone()) {
                         Ok(()) => last = text,
                         Err(e) => warn!("Could not set the clipboard: {}", e),
@@ -141,7 +153,8 @@ pub(crate) fn clipboard_thread(set_rx: std_mpsc::Receiver<String>, changed_tx: t
                         last = text;
                     } else if text != last && !text.is_empty() && text.len() <= MAX_CLIPBOARD_BYTES {
                         last = text.clone();
-                        if changed_tx.send(text).is_err() {
+                        // (What was copied while it is off is not sent later.)
+                        if is_on() && changed_tx.send(text).is_err() {
                             return;
                         }
                     }

@@ -46,7 +46,6 @@ use webrtc::peer_connection::{
 };
 
 use crate::input::{InboundPacket, KeyAction, MouseButton, MouseButtonAction, TransportChannel};
-use crate::pairing::AgentConfig;
 use crate::video::av1::LunarisAv1Payloader;
 use crate::video::h264::payloader::H264Payloader;
 use crate::video::h264::reader::H264Reader;
@@ -402,7 +401,6 @@ async fn hardware_encoder_opens(
 }
 
 pub async fn setup_bridge_session(
-    agent_config: AgentConfig,
     client_id: String,
     ws_tx: mpsc::UnboundedSender<common::SignalingMessage>,
     width: Option<u32>,
@@ -997,7 +995,7 @@ pub async fn setup_bridge_session(
         .await?;
 
     // Clipboard sharing (share.rs); files have their own connection (files.rs).
-    match crate::share::attach(&peer_connection, agent_config.allow_clipboard).await {
+    match crate::share::attach(&peer_connection).await {
         Ok(tasks) => spawned_tasks.extend(tasks),
         Err(e) => warn!("Clipboard channel unavailable: {}", e),
     }

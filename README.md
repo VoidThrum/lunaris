@@ -32,13 +32,14 @@ flowchart LR
         BR["Browser<br/>(nothing installed)"]
     end
     subgraph A["Computer A: controlled, runs PhoLink"]
-        WEB["Web page and sign-in<br/>HTTPS 6868"]
+        WEB["Pairing and sign-in<br/>port 6868"]
         CORE["Screen capture, GPU encoding,<br/>mouse and keyboard"]
         WIN["Window at the computer:<br/>add, approve, disconnect"]
         WEB --- CORE
         WIN -- "local channel" --- WEB
     end
-    BR -- "HTTPS / WSS, TCP 6868" --> WEB
+    PAGE["voidthrum.github.io/pholink<br/>(static page, GitHub Pages)"] -- "HTTPS: the page only" --> BR
+    BR -- "WebTransport UDP 6868, or HTTPS TCP 6868" --> WEB
     BR <-- "WebRTC: video, sound, mouse, keyboard<br/>UDP 6869-6888" --> CORE
 ```
 
@@ -51,23 +52,20 @@ sequenceDiagram
     actor P as Person at computer A
     participant A as PhoLink (A)
     participant B as Browser (B)
-    P->>A: Add a device
-    alt Both on the same Tailscale account (A runs Linux)
-        A-->>P: Single-use link
-    else Over the LAN
-        P->>B: Open A's address
-        B-->>P: SHA-256 fingerprint, from the browser's certificate window
-        P->>A: Paste it, a link is made only if it matches
-        A-->>P: Single-use link
-    end
+    P->>A: Let another device control this computer
+    A-->>P: Single-use link, copied
     P->>B: Send the link and open it
+    Note over B: Page from voidthrum.github.io/pholink. What is after # in the link stays in the browser:<br/>A's address, the fingerprint of its certificate, a secret
+    B->>A: Connect directly (WebTransport). The browser itself refuses any other certificate
     B->>B: Make a key that cannot leave the browser
     B->>A: Secret from the link + public key
     A-->>P: 6 digits
     B-->>P: 6 digits
     P->>A: Allow, if they are the same
-    Note over A,B: Tailscale: signed in. LAN: type the password.
+    Note over A,B: Signed in
 ```
+
+GitHub only serves the page. The connection goes straight from the browser to computer A, over the LAN or VPN, and nothing about it is sent to GitHub.
 
 ### Every time after that
 
@@ -75,7 +73,7 @@ sequenceDiagram
 sequenceDiagram
     participant B as Paired browser
     participant A as Computer A
-    B->>A: Open https://IP:6868
+    B->>A: Open voidthrum.github.io/pholink, choose the computer: connect directly
     A-->>B: Single-use nonce
     B->>A: Signature by the device's key + password
     A->>A: Check the signature, then the password (Argon2id)
@@ -90,31 +88,42 @@ One device controls at a time; a second one has to be allowed by the person at c
 ## Usage
 
 1. **Install on the computer to control**, from the [releases](https://github.com/VoidThrum/pholink/releases). Linux (Ubuntu 24.04+, Mint 22+, Debian 13+): `sudo apt install ./pholink_<version>_amd64.deb`. Windows: the `.exe` installer (**not tried on a real computer yet**).
-2. **Open PhoLink** from the menu, choose **Add a device** and follow the steps. On Windows, in a terminal as administrator: `pholink --system pair --link`.
-3. **From then on:** open the page on the other computer, type the password, control.
+2. **Open PhoLink** from the menu and click **Let another device control this computer**. The link is copied. (Windows asks for an administrator first.)
+3. **Send the link to the other device** (chat, mail), open it there in Chrome or Edge, and click **Allow** back at the computer.
+4. **From then on:** open [voidthrum.github.io/pholink](https://voidthrum.github.io/pholink/) there, choose the computer, type the password.
 
-Firewall: TCP 6868 and UDP 6869-6888 (Linux with ufw: `sudo ufw allow pholink`).
+The first time, the browser asks whether the page may access your local network: allow it. Browsers in which the link does not work: **Other ways** in the window makes one for the page computer A serves itself (`https://<address>:6868`), which needs the certificate compared once.
+
+| Browser | By link |
+|---|---|
+| Chrome, Edge (from 2025 on) | yes; tried: Chrome 156 on Linux |
+| Firefox | no (tried: 158), use **Other ways** |
+| Safari | not tried |
+
+Firewall: TCP 6868 and UDP 6868-6888. Linux with ufw: the window offers to open it, or `sudo ufw allow pholink`.
 
 | Command | What it does |
 |---|---|
-| `pholink pair [--link]` | add a device by a code, or by a link |
+| `pholink pair` | add a device by a link (`--code`, `--link`: for the page the computer serves itself) |
 | `pholink devices`, `revoke <id>` | list, remove devices |
 | `pholink password [--random]` | change the password, sign every device out |
 | `pholink status` | addresses and state |
 | `pholink set clipboard on` | share the clipboard (off by default) |
 
-The web page is in Vietnamese only for now; the window follows the system's language (English or Vietnamese).
+The page and the window are in English and Vietnamese, following the browser and the system.
 
 ## Security
 
-- Getting in takes **a device approved at the computer** and **the password**. One exception: the first sign-in right after pairing by a link over Tailscale asks for no password.
-- LAN and VPN addresses only, HTTPS only. **Do not open the ports to the Internet.**
-- The certificate is self-signed, so browsers warn the first time. On a LAN its fingerprint is compared before there is a link. If the browser warns **again** after that, or on a paired device: stop, and do not type the password.
+- Getting in takes **a device approved at the computer** and **the password**. One exception: the first sign-in right after pairing by a link asks for no password.
+- LAN and VPN addresses only, encrypted only. **Do not open the ports to the Internet.**
+- A link is as good as a key for ten minutes, until it is used: send it to nobody else, and allow only when the six digits are the same.
+- The page comes from GitHub Pages: whoever controls GitHub, or the account this repository belongs to, could change it and use the session of who opens it. If you do not want to trust that, use **Other ways**, which needs nothing outside the two computers.
+- The page computer A serves itself has a self-signed certificate, so browsers warn the first time, and its fingerprint is compared before there is a link. If the browser warns **again** after that: stop, and do not type the password.
 - Whoever is in control can do what the person at the computer can, including adding devices.
 - Windows: the web port is served by the service that runs as SYSTEM (not separated yet).
 - There is no signing key yet, so there are no automatic updates.
 
-Design and limits (in Vietnamese): [`docs/superpowers/specs`](docs/superpowers/specs/2026-11-29-pholink-design.md).
+Design and limits (in Vietnamese): [`docs/superpowers/specs`](docs/superpowers/specs/2026-11-30-pholink-easy-design.md).
 
 ## Building
 

@@ -19,7 +19,9 @@
 //! only lets a helper from its own folder answer.
 
 mod bridge;
+mod firewall;
 mod helper;
+mod manage;
 mod pending;
 mod tray;
 
@@ -30,7 +32,9 @@ fn main() -> std::process::ExitCode {
         .with(tracing_subscriber::EnvFilter::new(std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into())))
         .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
         .try_init();
-    if std::env::args().any(|a| a == "--show") {
+    if manage::managing() {
+        manage::prepare();
+    } else if std::env::args().any(|a| a == "--show") {
         tray::leave_note();
     }
     if !approval_channel::agent_may_listen() {
@@ -40,6 +44,9 @@ fn main() -> std::process::ExitCode {
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
     let spawned = std::thread::Builder::new().name("approval-helper".into()).spawn(move || {
         match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+            Ok(rt) if manage::managing() => rt.block_on(manage::run(move || {
+                let _ = ready_tx.send(());
+            })),
             Ok(rt) => rt.block_on(helper::run(move || {
                 let _ = ready_tx.send(());
             })),
@@ -55,7 +62,10 @@ fn main() -> std::process::ExitCode {
     }
     unsafe {
         bridge::qobject::create_widgets_application();
-        bridge::qobject::create_tray();
+        // (The one that answers has it.)
+        if !manage::managing() {
+            bridge::qobject::create_tray();
+        }
     }
     let mut engine = cxx_qt_lib::QQmlApplicationEngine::new();
     if let Some(engine) = engine.as_mut() {

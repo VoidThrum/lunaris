@@ -56,6 +56,21 @@ pub mod qobject {
         #[qinvokable]
         fn show_wanted(self: &ApprovalBridge) -> bool;
 
+        /// Whether this window manages a Windows service (manage.rs).
+        #[qinvokable]
+        fn managing(self: &ApprovalBridge) -> bool;
+
+        /// Starts it, asking Windows for an administrator.
+        #[qinvokable]
+        fn open_manager(self: &ApprovalBridge);
+
+        /// Whether a firewall is on that may keep other devices out (firewall.rs).
+        #[qinvokable]
+        fn firewall_wanted(self: &ApprovalBridge) -> bool;
+
+        #[qinvokable]
+        fn open_firewall(self: &ApprovalBridge);
+
         /// A notification from the tray icon (qt_app.cpp).
         #[qinvokable]
         fn notify(self: &ApprovalBridge, title: &QString, text: &QString, timeout_ms: i32);
@@ -92,6 +107,22 @@ impl qobject::ApprovalBridge {
 
     pub fn show_wanted(&self) -> bool {
         crate::tray::show_wanted()
+    }
+
+    pub fn managing(&self) -> bool {
+        crate::manage::managing()
+    }
+
+    pub fn open_manager(&self) {
+        crate::manage::open();
+    }
+
+    pub fn firewall_wanted(&self) -> bool {
+        crate::firewall::wanted()
+    }
+
+    pub fn open_firewall(&self) {
+        crate::firewall::open();
     }
 
     pub fn notify(&self, title: &QString, text: &QString, timeout_ms: i32) {

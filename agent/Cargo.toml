@@ -67,6 +67,10 @@ socket2 = "0.6"
 time = { version = "0.3", default-features = false, features = ["std"] }
 argon2 = { version = "0.5", features = ["std"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# xerrors.rs (lunaris-media has it already).
+x11 = { version = "2.21", features = ["xlib"] }
+
 [target.'cfg(target_os = "windows")'.dependencies]
 # win_service.rs: the service that runs the host as SYSTEM in the console
 # session (raw Win32 for the service itself, `windows-service` for install).

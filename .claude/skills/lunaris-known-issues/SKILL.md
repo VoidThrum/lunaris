@@ -20,7 +20,9 @@ Remove an entry when it is fixed or disproved. "Suspected": found by reading, wr
 | `net.rs` `peer_allowed` | Public IPv6 of the own subnet is refused |
 | workflow | vcpkg (opus, OpenSSL) and choco packages are not pinned; FFmpeg and what is in it are, by commit |
 | `Access::revoke` | A failed write is reported, but the device is back after a restart |
-| page | No on-screen keyboard button on phones; Vietnamese only |
+| page on GitHub | Firefox 158 refuses the connection (not found out why); Safari not tried |
+| firewall.rs | Offered until done from the window once, also when the ports are open already |
+| manage.rs, NSIS finish page | Never run on a real Windows |
 | sign-in at one computer by several people | One password for all devices |
 
 Not measured: Wi-Fi and VPN, Wayland, AMD and Intel encoders, hardware decoding in the browser.

@@ -1,5 +1,7 @@
 // The picture, sound and input of a session.
-import * as input from '/input.js';
+import * as input from './input.js';
+import { t } from './text.js';
+import { Unreachable } from './way.js';
 
 const $ = (id) => document.getElementById(id);
 const signal = (type, payload) => JSON.stringify({ type, payload });
@@ -38,9 +40,10 @@ const codecs = async (size) => {
 
 export class Viewer {
   /** `ended(reason)`: the session is over and will not come back by itself. */
-  constructor(ended, clipboard) {
+  constructor(way, about, ended) {
+    this.way = way;
     this.ended = ended;
-    this.clipboard = clipboard;
+    this.clipboard = about.clipboard === true;
     this.video = $('video');
     this.held = new input.Held();
     this.wheel = new input.Wheel();
@@ -51,35 +54,44 @@ export class Viewer {
     this.quality = setting('quality', 'auto');
     this.display = setting('display', '');
     this.displays = [];
+    this.zoom = { scale: 1, x: 0, y: 0 };
     this.listen();
     this.connect();
+    this.hint();
   }
 
   // ---- Connection ----
 
-  connect() {
-    const ws = new WebSocket(`wss://${location.host}/ws`);
-    this.ws = ws;
-    ws.onopen = () => ws.send(signal('GetCapabilities', { target_id: HERE }));
-    ws.onmessage = (m) => { if (this.ws === ws) this.message(JSON.parse(m.data)); };
-    ws.onclose = () => { if (this.ws === ws) this.lost(); };
+  async connect() {
+    this.status(t('Đang kết nối…'));
+    const mine = {};
+    this.line = mine;
+    const current = () => this.line === mine && !this.stop.signal.aborted;
+    try {
+      const line = await this.way.connect((text) => { if (current()) this.message(JSON.parse(text)); }, () => { if (current()) this.lost(); });
+      if (!current()) { line.close(); return; }
+      Object.assign(mine, line);
+      this.send('GetCapabilities', { target_id: HERE });
+    } catch { if (current()) this.lost(); }
   }
 
   /** The way to the computer is gone: back when there still is a session. */
   async lost() {
+    this.line = null;
     this.closePeer();
-    this.status('Mất kết nối, đang nối lại…');
-    for (let i = 0; i < 60 && !this.stop.signal.aborted; i++) {
-      const r = await fetch('/api/session', { signal: AbortSignal.timeout(3000) }).catch(() => null);
-      if (this.stop.signal.aborted) return;
-      if (r?.ok) { this.connect(); return; }
-      if (r?.status === 401) break;
+    this.status(t('Mất kết nối, đang nối lại…'));
+    const until = Date.now() + 60000;
+    while (Date.now() < until && !this.stop.signal.aborted) {
       await new Promise((done) => setTimeout(done, 1000));
+      const about = await this.way.resume().catch((e) => (e instanceof Unreachable ? undefined : null));
+      if (this.stop.signal.aborted) return;
+      if (about) { this.connect(); return; }
+      if (about === null) break;
     }
-    this.end('Phiên đã kết thúc.');
+    this.end(t('Phiên đã kết thúc.'));
   }
 
-  send(type, payload) { if (this.ws?.readyState === WebSocket.OPEN) this.ws.send(signal(type, payload)); }
+  send(type, payload) { this.line?.send?.(signal(type, payload)); }
 
   async message(m) {
     if (!m) return;
@@ -103,13 +115,13 @@ export class Viewer {
     } else if (m.type === 'Failed') {
       this.closePeer();
       this.send('EndSession', { target_id: HERE });
-      this.status('Máy kia không lấy được hình. Thử Chất lượng khác hoặc kết nối lại.');
+      this.status(t('Máy kia không lấy được hình. Thử Chất lượng khác hoặc kết nối lại.'));
     } else if (m.type === 'EndSession') {
-      this.end('Phiên đã chuyển sang cửa sổ khác hoặc bị ngắt ở máy kia.');
+      this.end(t('Phiên đã chuyển sang cửa sổ khác hoặc bị ngắt ở máy kia.'));
     } else if (m.type === 'AccessRequest') {
-      this.status(p.status === 'waiting' ? 'Chờ người ở máy kia cho phép…' : 'Người ở máy kia không cho phép.');
+      this.status(p.status === 'waiting' ? t('Chờ người ở máy kia cho phép…') : t('Người ở máy kia không cho phép.'));
     } else if (m.type === 'Error' && p.message === 'busy') {
-      this.end('Thiết bị khác đang điều khiển máy này.');
+      this.end(t('Thiết bị khác đang điều khiển máy này.'));
     } else if (m.type === 'Error' && p.message === 'too fast') {
       clearTimeout(this.again);
       this.again = setTimeout(() => this.request(), 1100);
@@ -120,7 +132,7 @@ export class Viewer {
   async request() {
     this.closePeer();
     this.early = [];
-    this.status('Đang lấy hình…');
+    this.status(t('Đang lấy hình…'));
     this.refresh ??= await refreshRate();
     const display = this.displays.find((d) => d.id === this.display) ?? { width: 1920, height: 1080 };
     const size = input.wanted(this.quality, display, this.refresh);
@@ -160,7 +172,7 @@ export class Viewer {
     };
     pc.onconnectionstatechange = () => {
       if (this.pc !== pc) return;
-      if (pc.connectionState === 'disconnected') { this.letGo(); this.status('Mạng chập chờn…'); }
+      if (pc.connectionState === 'disconnected') { this.letGo(); this.status(t('Mạng chập chờn…')); }
       if (pc.connectionState === 'connected') this.status('');
       if (pc.connectionState === 'failed') this.request();
     };
@@ -189,9 +201,12 @@ export class Viewer {
     this.stop.abort();
     clearTimeout(this.again);
     this.closePeer();
-    const ws = this.ws;
-    this.ws = null;
-    ws?.close();
+    const line = this.line;
+    this.line = null;
+    line?.close?.();
+    this.menu(false);
+    this.zoom = { scale: 1, x: 0, y: 0 };
+    this.place();
     this.video.srcObject = null;
     document.exitPointerLock?.();
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -356,14 +371,15 @@ export class Viewer {
     }, { passive: false });
 
     // Touch: tap clicks, a long press is the right button, a drag drags, two
-    // fingers scroll.
+    // fingers scroll, or zoom when they move apart.
+    const between = (e) => Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
     let touch = null;
     on(v, 'touchstart', (e) => {
       e.preventDefault();
       clearTimeout(touch?.timer);
       if (e.touches.length === 2) {
         if (touch?.down) this.button(1, false);
-        touch = { two: true, x: e.touches[0].clientX, y: e.touches[0].clientY };
+        touch = { two: true, x: e.touches[0].clientX, y: e.touches[0].clientY, apart: between(e) };
       } else if (e.touches.length === 1) {
         const t = e.touches[0];
         const mine = { clientX: t.clientX, clientY: t.clientY, x: t.clientX, y: t.clientY };
@@ -375,12 +391,22 @@ export class Viewer {
       e.preventDefault();
       const t = e.touches[0];
       if (!touch) return;
-      if (touch.two) {
+      if (touch.two && e.touches.length > 1) {
+        const apart = between(e);
+        const x = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+        const y = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+        if (!touch.pinch && Math.abs(apart - touch.apart) > 40) Object.assign(touch, { pinch: true, apart, mx: x, my: y });
+        if (touch.pinch) {
+          this.zoom = input.pinched(this.zoom, apart / touch.apart, x, y, x - touch.mx, y - touch.my, v.offsetWidth, v.offsetHeight);
+          Object.assign(touch, { apart, mx: x, my: y });
+          this.place();
+          return;
+        }
         const n = this.wheel.take(touch.x - t.clientX, touch.y - t.clientY, 0);
         touch.x = t.clientX;
         touch.y = t.clientY;
         if (n) this.out('mouse_reliable', input.wheel(n[0], n[1]));
-      } else if (!touch.right) {
+      } else if (!touch.two && !touch.right) {
         if (!touch.down && Math.hypot(t.clientX - touch.x, t.clientY - touch.y) > 10) {
           clearTimeout(touch.timer);
           touch.down = true;
@@ -403,7 +429,7 @@ export class Viewer {
 
     const mac = /Mac/.test(navigator.platform);
     const typed = (e, down) => {
-      if (document.activeElement !== v && document.activeElement !== document.body) return;
+      if (document.activeElement !== v && document.activeElement !== document.body ) return;
       const vk = input.KEY_TO_VK[e.code];
       if (!vk) return;
       e.preventDefault();
@@ -433,7 +459,47 @@ export class Viewer {
     on(document, 'pointerlockchange', () => { if (!locked()) this.letGo(); });
     on(v, 'resize', () => this.fit());
 
+    // ---- Keyboard of a phone ----
+    const typing = $('typing');
+    on($('keys'), 'click', () => {
+      if (document.activeElement === typing) { v.focus(); return; }
+      typing.value = input.BLANK;
+      typing.focus();
+      typing.setSelectionRange(1, 1);
+    });
+    // (Or the button would take the focus, and the keyboard go, before the click.)
+    on($('keys'), 'pointerdown', (e) => e.preventDefault());
+    let before = input.BLANK;
+    on(typing, 'focus', () => { before = input.BLANK; });
+    on(typing, 'input', (e) => {
+      const { erase, text } = input.typed(before, typing.value);
+      before = typing.value;
+      for (let i = 0; i < erase; i++) { this.key(8, true); this.key(8, false); }
+      for (const part of text.split(/(\n)/)) {
+        if (part === '\n') { this.key(13, true); this.key(13, false); } else if (part) this.out('keyboard', input.text(part));
+      }
+      // Never empty (an empty one says nothing of Backspace), never long.
+      if (!e.isComposing && (!typing.value.startsWith(input.BLANK) || typing.value.length > 200)) {
+        typing.value = input.BLANK;
+        before = input.BLANK;
+      }
+    });
+
     // ---- Toolbar ----
+    const bar = $('bar');
+    on($('menuButton'), 'click', () => this.menu($('menu').hidden));
+    on(v, 'pointerdown', () => this.menu(false));
+    // Held by the name it goes aside: it must not cover what is needed there.
+    on($('name'), 'pointerdown', (e) => {
+      const from = e.clientX - (bar.offsetLeft - bar.offsetWidth / 2);
+      $('name').setPointerCapture(e.pointerId);
+      const drag = (m) => {
+        const half = bar.offsetWidth / 2;
+        bar.style.left = `${Math.max(half, Math.min($('session').offsetWidth - half, m.clientX - from + half))}px`;
+      };
+      $('name').onpointermove = drag;
+      $('name').onpointerup = () => { $('name').onpointermove = null; };
+    });
     on($('full'), 'click', async () => {
       if (document.fullscreenElement) { await document.exitFullscreen(); return; }
       await $('session').requestFullscreen?.().catch(() => {});
@@ -442,7 +508,9 @@ export class Viewer {
       v.focus();
     });
     on($('lock'), 'click', () => {
+      this.menu(false);
       v.focus();
+      this.tell(t('Nhấn Esc để thả chuột.'));
       Promise.resolve(v.requestPointerLock({ unadjustedMovement: true })).catch(() => v.requestPointerLock());
     });
     const sound = () => { $('sound').setAttribute('aria-pressed', String(!v.muted)); };
@@ -459,11 +527,40 @@ export class Viewer {
     $('quality').value = this.quality;
     on($('quality'), 'change', (e) => { this.quality = e.target.value; keep('quality', this.quality); v.focus(); this.request(); });
     on($('display'), 'change', (e) => { this.display = e.target.value; keep('display', this.display); v.focus(); this.request(); });
-    on($('leave'), 'click', () => this.end(''));
+    on($('leave'), 'click', () => this.end(t('Đã ngắt.')));
   }
 
   showDisplays() {
-    $('display').replaceChildren(...this.displays.map((d, i) => new Option(`Màn hình ${i + 1} (${d.width}×${d.height})`, d.id, false, d.id === this.display)));
-    $('display').hidden = this.displays.length < 2;
+    $('display').replaceChildren(...this.displays.map((d, i) => new Option(t('Màn hình {0} ({1}×{2})', i + 1, d.width, d.height), d.id, false, d.id === this.display)));
+    $('displayRow').hidden = this.displays.length < 2;
+  }
+
+  menu(open) {
+    $('menu').hidden = !open;
+    if (open) $('hint').hidden = true;
+    $('bar').classList.toggle('open', open);
+    $('menuButton').setAttribute('aria-expanded', String(open));
+  }
+
+  /** Where the zoomed picture is. */
+  place() {
+    const { scale, x, y } = this.zoom;
+    this.video.style.transform = scale === 1 ? '' : `translate(${x}px, ${y}px) scale(${scale})`;
+  }
+
+  tell(text) {
+    clearTimeout(this.telling);
+    $('hint').textContent = text;
+    $('hint').hidden = false;
+    this.telling = setTimeout(() => { $('hint').hidden = true; }, 6000);
+  }
+
+  /** How this is used, the first time. */
+  hint() {
+    const touch = matchMedia('(any-pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches;
+    const name = touch ? 'hint_touch' : 'hint_mouse';
+    if (setting(name, '')) return;
+    keep(name, '1');
+    this.tell(touch ? t('Chạm: bấm. Giữ: chuột phải. Hai ngón: cuộn, chụm để phóng to.') : t('Bấm ☰ để đổi chất lượng, tiếng, bàn phím. Bấm ✕ để ngắt.'));
   }
 }

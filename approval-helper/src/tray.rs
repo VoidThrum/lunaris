@@ -46,6 +46,9 @@ pub fn leave_note() {
 }
 
 pub fn show_wanted() -> bool {
+    if crate::manage::managing() {
+        return SHOW.swap(false, Ordering::SeqCst);
+    }
     if note().is_some_and(|n| std::fs::remove_file(n).is_ok()) {
         SHOW.store(true, Ordering::SeqCst);
     }

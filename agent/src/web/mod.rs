@@ -45,7 +45,7 @@ pub fn open(dir: Option<&Path>) -> Result<Site, String> {
     let certs = direct::Certs::open(dir, access::unix_now())?;
     // The host name, not the display name: it is what a browser is given.
     let computer = hostname::get().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(Site { web: Arc::new(Web { access: Arc::new(access), controller: Controller::default(), computer, addresses: Default::default(), clipboard: Default::default(), certs: Some(Arc::new(certs)), direct_port: Default::default() }), tls: tls.acceptor })
+    Ok(Site { web: Arc::new(Web { access: Arc::new(access), controller: Controller::default(), computer, addresses: Default::default(), clipboard: Default::default(), certs: Some(Arc::new(certs)), direct_port: Default::default(), config: Default::default() }), tls: tls.acceptor })
 }
 
 /// IPv6 and IPv4; IPv4 alone where IPv6 is off.

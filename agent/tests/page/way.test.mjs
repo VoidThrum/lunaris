@@ -1,0 +1,19 @@
+// node --test agent/tests/page/
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+globalThis.location = { origin: 'https://voidthrum.github.io' };
+const { readLink } = await import('../../src/web/page/way.js');
+
+const link = { n: 'máy-tính', p: 6868, a: ['192.168.1.5', 'fd00::1'], h: ['ab'.repeat(32)], s: 'cd'.repeat(16) };
+const made = (o) => `#${Buffer.from(JSON.stringify(o)).toString('base64url')}`;
+
+test('a link is read', () => {
+  assert.deepEqual(readLink(made(link)), { name: 'máy-tính', port: 6868, addresses: link.a, hashes: link.h, secret: link.s });
+});
+
+test('anything else is none', () => {
+  for (const bad of ['', '#', '#x', '#!!', made([]), made(null), made({ ...link, n: 1 }), made({ ...link, p: 0 }), made({ ...link, p: 70000 }),
+    made({ ...link, a: [] }), made({ ...link, a: ['evil.example'] }), made({ ...link, a: ['1.2.3.4/x?'] }), made({ ...link, a: Array(17).fill('1.1.1.1') }),
+    made({ ...link, h: [] }), made({ ...link, h: ['ab'] }), made({ ...link, s: 'x' })]) assert.equal(readLink(bad), null, bad);
+});

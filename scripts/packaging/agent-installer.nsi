@@ -32,7 +32,7 @@ Unicode true
 !define MUI_ABORTWARNING
 !define MUI_ICON   "..\..\agent\icons\icon.ico"
 !define MUI_UNICON "..\..\agent\icons\icon.ico"
-!define MUI_FINISHPAGE_TEXT "PhoLink runs as a Windows service and starts with the computer.$\r$\n$\r$\nTo add a device, open a terminal as administrator and run:$\r$\n$\"$INSTDIR\${EXE}$\" --system pair$\r$\n$\r$\nThen open https://<this computer's address>:6868 in a browser on the same LAN or VPN.$\r$\n$\r$\nSettings and log: %ProgramData%\PhoLink."
+!define MUI_FINISHPAGE_TEXT "PhoLink runs as a Windows service and starts with the computer.$\r$\n$\r$\nNext: open PhoLink (the bowl near the clock, or the Start menu) and choose $\"Let another device control this computer$\".$\r$\n$\r$\nSettings and log: %ProgramData%\PhoLink."
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_LICENSE "..\..\LICENSE"
@@ -227,7 +227,7 @@ Section "PhoLink (service)" SecAgent
   Pop $0
   StrCmp $0 0 +2 0
     DetailPrint "The firewall rule for the page could not be added ($0)"
-  nsExec::Exec 'netsh advfirewall firewall add rule name="${APP}" dir=in action=allow program="$INSTDIR\${EXE}" profile=private,domain protocol=UDP localport=6869-6888 enable=yes'
+  nsExec::Exec 'netsh advfirewall firewall add rule name="${APP}" dir=in action=allow program="$INSTDIR\${EXE}" profile=private,domain protocol=UDP localport=6868-6888 enable=yes'
   Pop $0
   StrCmp $0 0 +2 0
     DetailPrint "The firewall rule for the media could not be added ($0)"
@@ -266,8 +266,9 @@ Section "-Service and records"
 
   ; The helper for the person installing, now (unelevated, through Explorer);
   ; everyone else gets it at their next logon.
+  ; Through the Start menu's entry: that one brings its window.
   IfSilent +2
-    Exec '"$WINDIR\explorer.exe" "$INSTDIR\pholink-helper.exe"'
+    Exec '"$WINDIR\explorer.exe" "$SMPROGRAMS\${APP}\${APP}.lnk"'
 SectionEnd
 
 Section "Uninstall"

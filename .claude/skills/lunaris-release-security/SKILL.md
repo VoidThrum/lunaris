@@ -15,24 +15,32 @@ Nobody gets in by knowing the address, or by knowing the password. A device pair
 | An unreadable access file: no listener, never an empty one | `Access::open` |
 | Fingerprint compared in the agent before a code exists | `control::answer`, `fingerprint_matches` |
 | A link: a secret for each address, one use; none on a LAN before the fingerprint was compared (comparing it afterwards proves nothing: whoever is in between takes the secret, then steps aside) | `open_link`, `pair_link`, `control::answer` |
+| A link for the page on GitHub: its secret is taken over `direct.rs` only (the browser checked the certificate there), never by the served page | `open_direct`, `pair_direct` |
+| `direct.rs`: only `PAGE_ORIGIN`; a connection ends with its place (`Held`); small windows, few streams; no wtransport in the program (it panics on socket errors) | `connection`, `Certs::server` |
+| A certificate file that cannot be read is not replaced | `Certs::open` |
+| The administrator's window loads nothing the user's environment names | `manage::prepare` |
 | The VPN is what Tailscale says: an own, untagged, unshared device that routes for nobody. Addresses prove nothing | `over_vpn`, `same_person` |
-| The ticket of a link: only over the VPN; that device, that request, once, a minute | `login` |
+| The ticket of a link: only over the VPN or `direct.rs`; that device, that request, once, a minute | `login` |
 | Ending closes the connection, and does not wait for the browser or the queue | `session_ends`, `Controller::attach` |
 | A yes counts for the holder it was asked about; one question at a time, back-off | `may_ask`, `claim` |
 | A service's management: administrators only; the screen's user gets a reduced status | `allowed_at_screen`, `at_screen`, `ADMIN_PIPE_NAME` |
 | Candidates are written anew; an SDP carries none | `candidate_of`, `sdp_of` |
 | Only LAN and VPN addresses, this computer's `Host`, the page's `Origin` | `net.rs`, `check` |
-| Never the microphone, files, STUN, WebTransport | `agent::run`, `bridge.rs` |
+| Never the microphone, files, STUN | `agent::run`, `bridge.rs` |
 | Nothing a browser sends may panic (release builds abort) | `no_packet_panics` |
 
 ## A new guard
 
 Write the test, then remove the guard once and see the test fail. Then think about what no such test shows: order, queues, two at once, the other way in, who else can call it. Most mistakes found here were of that kind.
 
+## The page on GitHub
+
+It is trusted by everybody who pairs by link, whatever version of PhoLink they have. A push to main that touches `agent/src/web/page` publishes it at once: it must keep speaking to every released version (operations in `direct.rs` `Ask`, what a link says, `readLink`), load nothing from elsewhere, keep its CSP, and send GitHub nothing (what is after `#` stays). The origin is shared with every other Pages site of the account: put no other page there.
+
 ## Release
 
 - There is no signing key: `PLACEHOLDER_PUBLIC_KEY` in `updater/src/verify.rs`, nothing installs an update. Never restore the original project's key. The user makes the private key, outside the repository; an agent never reads it (docs/release-signing.md).
 - The workflow builds by hand; a tag `v<version>` also publishes, with notes from `docs/releases/`. Push a tag only when the user asks.
-- Packages: only TCP 6868 and UDP 6869-6888, on Windows for private and domain networks.
+- Packages: only TCP 6868 and UDP 6868-6888, on Windows for private and domain networks.
 - `git grep -n "collyn/lunaris"`: credits, notices and `lunaris-media` only.
 - GPL-3.0-or-later: keep LICENSE, credits, notices.

@@ -58,3 +58,24 @@ test('what is asked stays within bounds', () => {
 test('every key has one code the agent can hold', () => {
   for (const [name, vk] of Object.entries(input.KEY_TO_VK)) assert.ok(vk > 0 && vk < 256, name);
 });
+
+test('text from a phone is told as what changed', () => {
+  const B = input.BLANK;
+  assert.deepEqual(list(input.text('é')), [1, 0, 2, 0xc3, 0xa9]);
+  assert.deepEqual(input.typed(B, `${B}a`), { erase: 0, text: 'a' });
+  // Telex and autocorrect change what is there already.
+  assert.deepEqual(input.typed(`${B}vie`, `${B}việ`), { erase: 1, text: 'ệ' });
+  assert.deepEqual(input.typed(`${B}teh`, `${B}the `), { erase: 2, text: 'he ' });
+  assert.deepEqual(input.typed(B, ''), { erase: 1, text: '' });
+  assert.deepEqual(input.typed(`${B}a😀`, `${B}a`), { erase: 1, text: '' });
+});
+
+test('a zoomed picture fills the window and keeps the place under the fingers', () => {
+  const none = { scale: 1, x: 0, y: 0 };
+  const two = input.pinched(none, 2, 400, 300, 0, 0, 800, 600);
+  assert.deepEqual(two, { scale: 2, x: -400, y: -300 });
+  assert.deepEqual(input.pinched(two, 1, 0, 0, 5000, 5000, 800, 600), { scale: 2, x: 0, y: 0 });
+  assert.deepEqual(input.pinched(two, 1, 0, 0, -5000, -5000, 800, 600), { scale: 2, x: -800, y: -600 });
+  assert.equal(input.pinched(two, 0.01, 0, 0, 0, 0, 800, 600).scale, 1);
+  assert.equal(input.pinched(two, 100, 0, 0, 0, 0, 800, 600).scale, 5);
+});

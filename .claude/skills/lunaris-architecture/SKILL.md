@@ -6,7 +6,8 @@ description: Use when finding where something lives in PhoLink, understanding ho
 # PhoLink architecture
 
 ```
-browser --HTTPS/WSS 6868--> agent/src/web/listener.rs --inbound--> run_session_logic
+GitHub Pages --the page only--> browser --WebTransport UDP 6868--> agent/src/web/direct.rs
+browser --HTTPS/WSS TCP 6868--> agent/src/web/listener.rs --inbound--> run_session_logic
         <==WebRTC, UDP 6869-6888==> bridge.rs (one session) <- media_hub.rs (capture, encoder)
 window (approval-helper) --approval-channel--> approval.rs --> web/control.rs
 pholink pair ... --control.sock / admin pipe--> web/control.rs
@@ -16,10 +17,11 @@ pholink pair ... --control.sock / admin pipe--> web/control.rs
 |---|---|---|
 | `agent` | `src/lib.rs`: `run_agent`, `run_session_logic` | services, session logic, CLI (`cli.rs`), config (`pairing.rs` `AgentConfig`) |
 | `agent/src/web` | see below | everything that decides who gets in |
-| `agent/src/web/page` | `app.js` (pairing, sign-in), `viewer.js` (session), `input.js` (packets, pure) | the page, embedded with `include_str!`: rebuild to see a change |
+| `agent/src/web/page` | `app.js` (pairing, sign-in), `way.js` (how the computer is reached), `viewer.js` (session), `input.js`, `text.js` (pure) | one page for both: embedded with `include_str!` (rebuild to see a change) and published on GitHub Pages by `pages.yml` at each push to main |
 | `common` | `SignalingMessage` | all messages between page and agent |
 | `approval-channel` | `serve_answerer`, `run_answerer`, `serve_admin` | checked local channels (Unix socket, Windows pipes) |
 | `approval-helper` | `qml/Main.qml`, `src/pending.rs` | tray and window; asks the agent, decides nothing |
+| `xerrors.rs` | X errors do not end the agent (Linux) |
 | `updater` | `restart.rs` | restart after an upgrade; the rest waits for a signing key |
 
 ## agent/src/web
@@ -29,6 +31,7 @@ pholink pair ... --control.sock / admin pipe--> web/control.rs
 | `net.rs` | which addresses, `Host` and `Origin` are served |
 | `access.rs` | devices, password, pairing, nonces, sessions; `web_access.json` |
 | `listener.rs` | TLS, routes, WebSocket, `Controller` (one device at a time, takeover), `admitted`, `candidate_of`, `sdp_of` |
+| `direct.rs` | the way in for the page on GitHub: QUIC, WebTransport (on quinn, by hand), certificates of 12 days made ahead |
 | `control.rs` | requests of the person at the computer |
 
 ## Constraints that cross files

@@ -491,7 +491,7 @@ mod tests {
         let access = Arc::new(Access::open(None, "ab".repeat(32)).unwrap());
         access.set_password(PW).unwrap();
         let certs = Arc::new(Certs::open(None, unix_now()).unwrap());
-        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into(), addresses: Default::default(), clipboard: Default::default(), certs: Some(certs), direct_port: Default::default() });
+        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into(), addresses: Default::default(), clipboard: Default::default(), certs: Some(certs), direct_port: Default::default(), config: Default::default() });
         let (tx, inbound) = mpsc::unbounded_channel();
         let (running_tx, running) = tokio::sync::watch::channel(());
         let shared = Shared::new(web.clone(), crate::hub::Hub::new(), tx, running);

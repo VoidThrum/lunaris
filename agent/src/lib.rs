@@ -29,6 +29,8 @@ pub mod web;
 #[cfg(target_os = "windows")]
 pub mod win_service;
 mod window_drag;
+#[cfg(target_os = "linux")]
+mod xerrors;
 
 pub static LAST_ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 pub static LAST_STREAM_STOP_TIME_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -110,15 +112,19 @@ struct Args {
 
 #[derive(clap::Subcommand, Debug)]
 enum Command {
-    /// Add a device (a browser): shows the code to type there, then asks
+    /// Add a device (a browser): makes a link to open there, then asks
     /// whether to let it in
     Pair {
         /// Do not compare the certificate: only where nobody can be between
         /// the browser and this computer (the same machine, a VPN)
         #[arg(long)]
         trust_network: bool,
-        /// Make a link to open in the other browser instead of a code to type
-        #[arg(long, conflicts_with = "trust_network")]
+        /// For a browser the link does not work in: the page this computer
+        /// serves itself, with a code to type there
+        #[arg(long)]
+        code: bool,
+        /// The page this computer serves itself, with a link
+        #[arg(long, conflicts_with_all = ["trust_network", "code"])]
         link: bool,
     },
     /// The devices that may connect
@@ -269,7 +275,7 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
 
     match &args.command {
         Some(Command::Status) => return cli::status(&config_path).await,
-        Some(Command::Pair { trust_network, link }) => return cli::pair(&config_path, *trust_network, *link),
+        Some(Command::Pair { trust_network, code, link }) => return cli::pair(&config_path, *trust_network, *code, *link),
         Some(Command::Devices) => return cli::devices(&config_path),
         Some(Command::Revoke { id }) => return cli::revoke(&config_path, id),
         Some(Command::Password { random }) => return cli::password(&config_path, *random),
@@ -352,6 +358,8 @@ pub fn harden_dll_search() -> bool {
 }
 
 pub async fn run_agent(config: AgentConfig) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    #[cfg(target_os = "linux")]
+    xerrors::survive();
     let hub = hub::Hub::new();
     let (agent_tx, router) = hub::spawn_router(hub.clone());
     let (inbound_tx, mut inbound_rx) = mpsc::unbounded_channel::<SignalingMessage>();
@@ -368,6 +376,10 @@ pub async fn run_agent(config: AgentConfig) -> Result<(), Box<dyn std::error::Er
     };
     if let Some(site) = &site {
         site.web.clipboard.store(config.allow_clipboard, std::sync::atomic::Ordering::Relaxed);
+        share::set_on(config.allow_clipboard);
+        if dir.is_some() {
+            let _ = site.web.config.set(crate::pairing::config_path().to_string());
+        }
         approval::set_web(&site.web);
     }
     if let (Some(site), Some(dir)) = (&site, &dir) {
@@ -378,7 +390,7 @@ pub async fn run_agent(config: AgentConfig) -> Result<(), Box<dyn std::error::Er
     let local = start_local_services(&config, site.as_ref(), &hub, &inbound_tx);
     // `inbound_tx` stays alive here, so the session logic runs on when
     // nothing is connected.
-    run_session_logic(config, agent_tx, &mut inbound_rx, site.map(|s| s.web)).await;
+    run_session_logic(agent_tx, &mut inbound_rx, site.map(|s| s.web)).await;
     local.stop().await;
     drop(tasks);
     Ok(())
@@ -531,7 +543,6 @@ async fn close_stream(sessions: &mut std::collections::HashMap<String, Arc<Bridg
 /// its session is alone; it replaces the others, and another session
 /// replaces it.
 async fn run_session_logic(
-    config: AgentConfig,
     agent_tx: mpsc::UnboundedSender<SignalingMessage>,
     inbound: &mut mpsc::UnboundedReceiver<SignalingMessage>,
     web: Option<Arc<web::listener::Web>>,
@@ -572,7 +583,6 @@ async fn run_session_logic(
 
                 // Initialize bridge session
                 let session = match setup_bridge_session(
-                    config.clone(),
                     client_id.clone(),
                     agent_tx.clone(),
                     width,

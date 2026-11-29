@@ -217,6 +217,8 @@ pub struct Web {
     /// (0: none).
     pub certs: Option<Arc<super::direct::Certs>>,
     pub direct_port: std::sync::atomic::AtomicU16,
+    /// Where settings are kept (nowhere in tests).
+    pub config: std::sync::OnceLock<String>,
 }
 
 impl Web {
@@ -440,6 +442,8 @@ fn router(shared: Shared) -> Router {
         .route("/app.js", file(include_str!("page/app.js"), "text/javascript; charset=utf-8"))
         .route("/input.js", file(include_str!("page/input.js"), "text/javascript; charset=utf-8"))
         .route("/viewer.js", file(include_str!("page/viewer.js"), "text/javascript; charset=utf-8"))
+        .route("/text.js", file(include_str!("page/text.js"), "text/javascript; charset=utf-8"))
+        .route("/way.js", file(include_str!("page/way.js"), "text/javascript; charset=utf-8"))
         .route("/style.css", file(include_str!("page/style.css"), "text/css; charset=utf-8"))
         .route("/api/state", get(state))
         .route("/api/pair", post(pair))
@@ -994,7 +998,7 @@ mod tests {
         let cert = tls.cert_hash.iter().map(|b| format!("{b:02x}")).collect();
         let access = Arc::new(Access::open(None, cert).unwrap());
         access.set_password(PW).unwrap();
-        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into(), addresses: Default::default(), clipboard: Default::default(), certs: None, direct_port: Default::default() });
+        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into(), addresses: Default::default(), clipboard: Default::default(), certs: None, direct_port: Default::default(), config: Default::default() });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, inbound) = mpsc::unbounded_channel();

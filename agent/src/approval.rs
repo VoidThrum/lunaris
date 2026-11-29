@@ -352,6 +352,7 @@ mod tests {
             Revoke { id: String::new() },
             Password { password: String::new() },
             NewPassword,
+            Clipboard { on: true },
             ClosePairing,
             Pending,
         ];

@@ -133,7 +133,7 @@ pub fn revoke(config_path: &str, id: &str) -> Res<()> {
 }
 
 /// `pholink pair`: only with a person at the terminal.
-pub fn pair(config_path: &str, trust_network: bool, link: bool) -> Res<()> {
+pub fn pair(config_path: &str, trust_network: bool, code: bool, link: bool) -> Res<()> {
     if !std::io::stdin().is_terminal() {
         return Err("a person has to accept the device: run this in a terminal".into());
     }
@@ -142,8 +142,9 @@ pub fn pair(config_path: &str, trust_network: bool, link: bool) -> Res<()> {
         password(config_path, true)?;
         println!("Write it down: it is not shown again.\n");
     }
+    let invite = !trust_network && !code && !link;
     let mut fingerprint = String::new();
-    if !trust_network {
+    if !trust_network && !invite {
         if link {
             println!("(Only Tailscale on both computers, yours? Press Enter: the link for it needs no fingerprint.)");
         }
@@ -152,7 +153,11 @@ pub fn pair(config_path: &str, trust_network: bool, link: bool) -> Res<()> {
         println!("(not the public key's):");
         std::io::stdin().lock().read_line(&mut fingerprint)?;
     }
-    if link {
+    if invite {
+        let made = ask(config_path, Request::Invite)?;
+        println!("Open this in Chrome or Edge on the other device (ten minutes, once; send it to nobody else):");
+        println!("    {}", plain(&made["link"]));
+    } else if link {
         let made = ask(config_path, Request::Link { fingerprint })?;
         println!("Open one of these in the other browser (ten minutes, once; send it to nobody else):");
         for l in made["links"].as_array().into_iter().flatten() {

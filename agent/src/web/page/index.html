@@ -2,41 +2,61 @@
 <html lang="vi">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'self' https: wss:; media-src 'self' blob: mediastream:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
 <title>PhoLink</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="./style.css">
 </head>
 <body>
 <main>
   <h1>PhoLink</h1>
-  <section id="none" hidden><p>Mở PhoLink trên máy này để thêm thiết bị.</p></section>
+  <section id="home" hidden>
+    <h2 data-t>Máy của tôi</h2>
+    <ul id="computers"></ul>
+    <p id="empty" data-t>Chưa có máy nào. Ở máy muốn điều khiển, mở PhoLink, bấm “Cho máy khác điều khiển”, rồi gửi link sang đây.</p>
+    <p><a href="https://github.com/VoidThrum/pholink/releases" data-t>Tải PhoLink cho máy muốn điều khiển</a></p>
+  </section>
+  <section id="wait" hidden><p class="spin" id="waiting"></p><p id="ask" data-t hidden>Trình duyệt sẽ hỏi quyền truy cập mạng nội bộ. Bấm Cho phép.</p></section>
+  <section id="none" hidden><p data-t>Mở PhoLink trên máy muốn điều khiển, bấm “Cho máy khác điều khiển”.</p></section>
   <form id="pair" hidden>
-    <label>Mã hiện trên máy <input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="16" required></label>
-    <label>Mật khẩu <input id="pairPassword" type="password" autocomplete="current-password" maxlength="256" required></label>
-    <button>Thêm thiết bị này</button>
+    <label><span data-t>Mã hiện trên máy kia</span><input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="16" required></label>
+    <label><span data-t>Mật khẩu</span><input id="pairPassword" type="password" autocomplete="current-password" maxlength="256" required></label>
+    <button data-t>Thêm thiết bị này</button>
   </form>
-  <section id="check" hidden><p>So số này với số trên máy kia, rồi bấm Cho phép ở đó:</p><p class="number" id="number"></p></section>
+  <section id="check" hidden><p data-t>Ở máy kia, bấm Cho phép nếu thấy đúng số này:</p><p class="number" id="number"></p><p class="spin" data-t>Đang chờ máy kia…</p></section>
   <form id="login" hidden>
-    <label>Mật khẩu <input id="password" type="password" autocomplete="current-password" maxlength="256" required></label>
-    <button>Kết nối</button>
+    <label hidden><span data-t>Máy</span><input id="username" name="username" autocomplete="username" readonly tabindex="-1"></label>
+    <label><span id="passwordOf"></span><input id="password" type="password" autocomplete="current-password" maxlength="256" required></label>
+    <label class="line"><input id="reveal" type="checkbox"><span data-t>Hiện mật khẩu</span></label>
+    <button data-t>Kết nối</button>
+    <details><summary data-t>Quên mật khẩu?</summary><p data-t>Ở máy kia: mở PhoLink, bấm Đổi mật khẩu.</p></details>
   </form>
-  <section id="in" hidden><p>Đã vào <strong id="computer"></strong>.</p><button id="go" type="button">Điều khiển</button><button id="out" type="button">Đăng xuất</button></section>
+  <section id="in" hidden><p id="computer"></p><button id="go" type="button" data-t>Kết nối lại</button><button id="out" class="quiet" type="button" data-t>Đăng xuất</button></section>
   <p id="message" role="alert"></p>
+  <button id="back" class="quiet" type="button" data-t hidden>Quay lại</button>
 </main>
 <div id="session" hidden>
   <video id="video" tabindex="0" autoplay playsinline disablepictureinpicture></video>
+  <textarea id="typing" aria-hidden="true" tabindex="-1" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
   <p id="state" role="status"></p>
+  <p id="hint" hidden></p>
   <div id="bar">
-    <select id="display" aria-label="Màn hình" hidden></select>
-    <select id="quality" aria-label="Chất lượng"><option value="auto">Tự động</option><option value="sharp">Nét</option><option value="smooth">Mượt</option></select>
-    <button id="sound" type="button" aria-pressed="false">Tiếng</button>
-    <button id="lock" type="button">Khóa chuột</button>
+    <button id="menuButton" type="button" data-label="Tùy chọn" aria-expanded="false">☰</button>
+    <span id="name"></span>
+    <button id="keys" type="button" data-label="Bàn phím">⌨</button>
+    <button id="full" type="button" data-label="Toàn màn hình">⛶</button>
+    <button id="leave" type="button" data-label="Ngắt">✕</button>
+  </div>
+  <div id="menu" hidden>
+    <label id="displayRow"><span data-t>Màn hình</span><select id="display"></select></label>
+    <label><span data-t>Chất lượng</span><select id="quality"><option value="auto" data-t>Tự động</option><option value="sharp" data-t>Nét</option><option value="smooth" data-t>Mượt</option></select></label>
+    <button id="sound" type="button" aria-pressed="false" data-t>Tiếng</button>
     <button id="cad" type="button">Ctrl+Alt+Del</button>
-    <button id="full" type="button">Toàn màn hình</button>
-    <button id="leave" type="button">Ngắt</button>
+    <button id="lock" type="button" data-t>Chế độ game (khóa chuột)</button>
   </div>
 </div>
-<script src="/app.js" type="module"></script>
+<script src="./app.js" type="module"></script>
 </body>
 </html>
