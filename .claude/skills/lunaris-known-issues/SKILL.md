@@ -18,7 +18,7 @@ Remove an entry when it is fixed or disproved. "Suspected": found by reading, wr
 | lunaris-media `FfmpegEncoder` | AMF ignores bitrate changes; VAAPI reopens the encoder at each |
 | `media_addresses` | More than about ten sessions at once: ports outside 6869-6888 |
 | `net.rs` `peer_allowed` | Public IPv6 of the own subnet is refused |
-| `build-ffmpeg-*.sh`, workflow | Dependencies pinned by tag, not by commit or checksum: pin before a release |
+| workflow | vcpkg (opus, OpenSSL) and choco packages are not pinned; FFmpeg and what is in it are, by commit |
 | `Access::revoke` | A failed write is reported, but the device is back after a restart |
 | page | No on-screen keyboard button on phones; Vietnamese only |
 | sign-in at one computer by several people | One password for all devices |

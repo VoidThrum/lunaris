@@ -1,9 +1,11 @@
 name: Build
 
 on:
-  # By hand only, and nothing is published: there is no release signing key
-  # yet (docs/release-signing.md).
+  # By hand: builds and tests only.
   workflow_dispatch:
+  # A version's tag: also publishes the release, once every job passed.
+  push:
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -239,3 +241,50 @@ jobs:
           LUNARIS_TEST_NO_LOCAL_INPUT: '1'
         run: cargo test --release --locked -p agent -p approval-channel -p common --lib
         shell: pwsh
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-linux, test-linux, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: The tag is the version, and has its notes
+        run: |
+          version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)"
+          test "$GITHUB_REF_NAME" = "v$version"
+          test -s "docs/releases/$GITHUB_REF_NAME.md"
+
+      - name: Download packages
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: lunaris-mini-*
+          path: artifacts
+
+      - name: Names and checksums
+        run: |
+          mkdir release
+          mv artifacts/lunaris-mini-deb/lunaris-mini_*.deb release/
+          mv artifacts/lunaris-mini-windows-installer/lunaris-mini-installer.exe "release/lunaris-mini_${GITHUB_REF_NAME#v}_windows_x64_setup.exe"
+          mv artifacts/lunaris-mini-windows/lunaris-mini-windows.zip "release/lunaris-mini_${GITHUB_REF_NAME#v}_windows_x64.zip"
+          cd release && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+
+      # Says, signed by GitHub, which commit and workflow made these files:
+      # gh attestation verify <file> --repo VoidThrum/lunaris-mini
+      - name: Attest where they were built
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: release/*
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          { cat "docs/releases/$GITHUB_REF_NAME.md"; echo; echo '## SHA-256'; echo; echo '```'; cat release/SHA256SUMS; echo '```'; echo; echo "Built by GitHub Actions from commit $GITHUB_SHA ([log]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID))."; } > notes.md
+          gh release create "$GITHUB_REF_NAME" release/* --verify-tag --prerelease --title "Lunaris Mini ${GITHUB_REF_NAME#v}" --notes-file notes.md

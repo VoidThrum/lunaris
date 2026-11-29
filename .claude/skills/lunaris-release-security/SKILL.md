@@ -32,7 +32,7 @@ Write the test, then remove the guard once and see the test fail. Then think abo
 ## Release
 
 - There is no signing key: `PLACEHOLDER_PUBLIC_KEY` in `updater/src/verify.rs`, nothing installs an update. Never restore the original project's key. The user makes the private key, outside the repository; an agent never reads it (docs/release-signing.md).
-- The build workflow is started by hand, only when the user asks; it publishes nothing.
+- The workflow builds by hand; a tag `v<version>` also publishes, with notes from `docs/releases/`. Push a tag only when the user asks.
 - Packages: only TCP 6868 and UDP 6869-6888, on Windows for private and domain networks.
 - `git grep -n "collyn/lunaris"`: credits, notices and `lunaris-media` only.
 - GPL-3.0-or-later: keep LICENSE, credits, notices.

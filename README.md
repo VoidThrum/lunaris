@@ -89,7 +89,7 @@ One device controls at a time; a second one has to be allowed by the person at c
 
 ## Usage
 
-1. **Install on the computer to control.** Linux (Ubuntu 24.04+, Mint 22+, Debian 13+): `sudo apt install ./lunaris-mini_<version>_amd64.deb`. Windows: the `.exe` installer (**not tried on a real computer yet**).
+1. **Install on the computer to control**, from the [releases](https://github.com/VoidThrum/lunaris-mini/releases). Linux (Ubuntu 24.04+, Mint 22+, Debian 13+): `sudo apt install ./lunaris-mini_<version>_amd64.deb`. Windows: the `.exe` installer (**not tried on a real computer yet**).
 2. **Open Lunaris Mini** from the menu, choose **Add a device** and follow the steps. On Windows, in a terminal as administrator: `lunaris-mini --system pair --link`.
 3. **From then on:** open the page on the other computer, type the password, control.
 

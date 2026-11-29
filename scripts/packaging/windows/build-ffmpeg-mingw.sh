@@ -27,7 +27,8 @@ NVCODEC_VERSION=n12.2.72.0
 NVCODEC_COMMIT=c69278340ab1d5559c7d7bf0edf615dc33ddbba7
 AMF_VERSION=v1.4.36
 AMF_COMMIT=16f7d73e0b45c473e903e46981ed0b91efc4c091
-X264_BRANCH=stable
+# (A branch, which moves: this commit of it is fetched.)
+X264_COMMIT=b35605ace3ddf7c1a5d67a2eb553f034aef41d55
 SVTAV1_VERSION=v2.3.0
 SVTAV1_COMMIT=6e69def4ec283fe0b71195671245c3b768bebdef
 DAV1D_VERSION=1.5.1
@@ -81,8 +82,14 @@ mkdir -p "$DEPS/include/AMF"
 cp -r amf/amf/public/include/* "$DEPS/include/AMF/"
 install -Dm644 amf/LICENSE.txt "$LIC/amf/LICENSE.txt"
 
-echo "== x264 ($X264_BRANCH)"
-clone https://code.videolan.org/videolan/x264.git "$X264_BRANCH" x264
+echo "== x264 $X264_COMMIT"
+for i in 1 2 3 4 5; do
+    rm -rf x264; git init -q x264
+    if git -C x264 fetch -q --depth 1 https://code.videolan.org/videolan/x264.git "$X264_COMMIT"; then break; fi
+    echo "fetching x264 failed (attempt $i), retrying" >&2; sleep 15
+done
+git -C x264 checkout -q FETCH_HEAD
+test "$(git -C x264 rev-parse HEAD)" = "$X264_COMMIT"
 (cd x264 && ./configure --host="$HOST" --cross-prefix="$HOST-" --prefix="$DEPS" \
     --enable-static --disable-cli --enable-pic >/dev/null \
     && make -j"$JOBS" >/dev/null && make install >/dev/null)
