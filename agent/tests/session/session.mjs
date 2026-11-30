@@ -26,7 +26,7 @@ await c('Page.navigate',{url:link.link},s);await until(on('check'));await sleep(
 console.log('link gone from the address bar:',await ev('location.hash===""&&!location.href.includes("lm=")'));
 const p=(await ctl({cmd:'pending'})).pending;console.log('same number:',await ev(`document.getElementById('number').textContent`)===p.check,'from',p.address===link.address);
 console.log('allow:',JSON.stringify(await ctl({cmd:'answer',check:p.check,accept:true})));
-console.log('on a LAN the password is asked:',await until(on('login')));
+console.log('on a LAN the password is asked:',await until(on('login')));console.log('what is said of GitHub is not said here:',await ev(`['guide','pitch','about','links'].every(i=>document.getElementById(i).hidden)`));
 const login=()=>ev(`document.getElementById('password').value=${JSON.stringify(pw)};document.getElementById('login').requestSubmit()`);
 await login();console.log('picture:',await until(`(document.getElementById('video')?.videoWidth||0)>0 && document.getElementById('video').currentTime>0.2`,25),'state:',await ev(`document.getElementById('state').textContent`));
 await sleep(1500);console.log(JSON.stringify(await stats()));

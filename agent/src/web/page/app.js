@@ -10,8 +10,9 @@ const say = (text) => { $('message').textContent = text; };
 const show = (id) => {
   for (const s of ['home', 'wait', 'none', 'pair', 'check', 'login', 'in']) $(s).hidden = s !== id;
   $('back').hidden = !DIRECT || id === 'home';
-  // (What it says is of the page on GitHub.)
-  $('about').hidden = !DIRECT;
+  // (What they say is of the page on GitHub. At home in full.)
+  for (const s of ['pitch', 'guide', 'links']) $(s).hidden = !DIRECT || id !== 'home';
+  $('about').hidden = !DIRECT || id === 'home';
 };
 const busy = (text) => { $('waiting').textContent = text; $('ask').hidden = true; say(''); show('wait'); };
 

@@ -7,12 +7,25 @@
 <meta name="description" content="Control your own computer from a browser, over your local network or VPN. No account. Connects directly to the computer that runs PhoLink.">
 <meta name="referrer" content="no-referrer">
 <title>PhoLink</title>
-<link rel="icon" href="data:,">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Crect width='256' height='256' rx='56' fill='%230f5c4c'/%3E%3Cpath d='M54 92c43-43 105-43 148 0M89 118c22-22 56-22 78 0' fill='none' stroke='%23ffd166' stroke-width='15' stroke-linecap='round'/%3E%3Ccircle cx='128' cy='133' r='11' fill='%23ffd166'/%3E%3Cpath d='M36 150h184c0 33-24 56-60 66v14H96v-14c-36-10-60-33-60-66z' fill='%23fff7e8'/%3E%3Cpath d='M36 150h184c0 8-1 15-4 22H40c-3-7-4-14-4-22z' fill='%23d9483b'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="./style.css">
 </head>
 <body>
 <main>
-  <h1>PhoLink</h1>
+  <header id="top">
+    <svg viewBox="0 0 256 256" aria-hidden="true"><path d="M54 92c43-43 105-43 148 0M89 118c22-22 56-22 78 0" fill="none" stroke="#ffd166" stroke-width="15" stroke-linecap="round"/><circle cx="128" cy="133" r="11" fill="#ffd166"/><path d="M36 150h184c0 33-24 56-60 66v14H96v-14c-36-10-60-33-60-66z" fill="#fff7e8"/><path d="M36 150h184c0 8-1 15-4 22H40c-3-7-4-14-4-22z" fill="#d9483b"/></svg>
+    <h1>PhoLink</h1>
+    <nav id="links" hidden>
+      <a href="https://github.com/VoidThrum/pholink" data-t>Mã nguồn</a>
+      <a href="https://github.com/VoidThrum/pholink/releases" data-t>Tải về</a>
+    </nav>
+  </header>
+  <div id="desk">
+    <div id="pitch" hidden>
+      <p class="headline" data-t>Điều khiển máy tính của bạn ngay trong trình duyệt</p>
+      <p data-t>Trình duyệt này nối thẳng tới máy đã cài PhoLink, trong mạng nội bộ hoặc VPN. Không cần tài khoản, không qua máy chủ nào của PhoLink.</p>
+    </div>
+    <div id="card">
   <section id="home" hidden>
     <h2 data-t>Máy của tôi</h2>
     <ul id="computers"></ul>
@@ -50,6 +63,78 @@
       <p><a href="https://github.com/VoidThrum/pholink" data-t>Xem mã nguồn</a></p>
     </details>
   </section>
+    </div>
+  </div>
+  <div id="guide" hidden>
+    <section>
+      <h2 data-t>Trang này hoạt động thế nào</h2>
+      <div id="route">
+        <div class="node" id="atGithub"><strong data-t>GitHub Pages</strong><span data-t>Chỉ phát các file của trang này</span></div>
+        <div id="once"><span data-t>HTTPS: file của trang</span></div>
+        <div class="node" id="atBrowser"><strong data-t>Trình duyệt này</strong><span data-t>Hiện màn hình, gửi chuột và phím</span></div>
+        <div id="direct"><strong data-t>Nối thẳng, mã hóa</strong><span data-t>mật khẩu, hình, tiếng, chuột, phím, tin nhắn</span></div>
+        <div class="node" id="atComputer"><strong data-t>Máy của bạn</strong><span data-t>Chạy PhoLink, quyết định ai được vào</span></div>
+      </div>
+    </section>
+    <section class="two">
+      <div>
+        <h2 data-t>Lần đầu, thêm máy</h2>
+        <ol>
+          <li data-t>Cài PhoLink trên máy muốn điều khiển.</li>
+          <li data-t>Ở máy đó, bấm “Cho máy khác điều khiển” rồi gửi link sang thiết bị này. Link dùng một lần, trong mười phút.</li>
+          <li data-t>Mở link ở đây. Trình duyệt nối thẳng tới máy đó và chỉ nhận đúng chứng chỉ ghi trong link.</li>
+          <li data-t>Hai bên hiện sáu chữ số. Nếu giống nhau, bấm Cho phép ở máy đó.</li>
+        </ol>
+      </div>
+      <div>
+        <h2 data-t>Các lần sau</h2>
+        <ol>
+          <li data-t>Mở trang này và chọn máy.</li>
+          <li data-t>Nhập mật khẩu PhoLink của máy đó.</li>
+          <li data-t>Máy đó kiểm tra khóa của trình duyệt này trước, rồi mới tới mật khẩu.</li>
+        </ol>
+      </div>
+    </section>
+    <section>
+      <h2 data-t>Dữ liệu nào đi đâu</h2>
+      <div>
+      <table>
+        <thead><tr><th scope="col" data-t>Dữ liệu</th><th scope="col" data-t>Đi đâu</th><th scope="col" data-t>GitHub thấy không?</th></tr></thead>
+        <tbody>
+        <tr><th scope="row" data-t>Mật khẩu PhoLink</th><td data-t>Gửi thẳng tới máy của bạn. Trang không lưu.</td><td class="seen"><span data-t>GitHub thấy không?</span> <b data-t>Không</b></td></tr>
+        <tr><th scope="row" data-t>Hình, tiếng, chuột, phím, tin nhắn</th><td data-t>Giữa trình duyệt này và máy của bạn</td><td class="seen"><span data-t>GitHub thấy không?</span> <b data-t>Không</b></td></tr>
+        <tr><th scope="row" data-t>Mã bí mật trong link</th><td data-t>Nằm sau dấu #, trình duyệt không gửi lên trang web. Chỉ gửi tới máy của bạn.</td><td class="seen"><span data-t>GitHub thấy không?</span> <b data-t>Không</b></td></tr>
+        <tr><th scope="row" data-t>Tên, địa chỉ máy đã thêm và khóa của trình duyệt này</th><td data-t>Nằm trong trình duyệt này. Khóa không xuất ra được. Bấm ✕ cạnh tên máy là xóa.</td><td class="seen"><span data-t>GitHub thấy không?</span> <b data-t>Không</b></td></tr>
+        <tr><th scope="row" data-t>Địa chỉ IP của bạn</th><td data-t>Tới GitHub khi tải trang, như mọi trang web</td><td class="seen"><span data-t>GitHub thấy không?</span> <b data-t>Có</b></td></tr>
+        </tbody>
+      </table>
+      </div>
+    </section>
+    <section class="two">
+      <div>
+        <h2 data-t>Trang này không làm gì</h2>
+        <ul>
+          <li data-t>Không hỏi tài khoản Google, GitHub, Microsoft hay ngân hàng.</li>
+          <li data-t>Không có quảng cáo, công cụ theo dõi hay cookie.</li>
+          <li data-t>Không dùng camera, micro hay vị trí của thiết bị này.</li>
+          <li data-t>Không cho người lạ vào máy bạn: phải là thiết bị bạn đã duyệt tại máy, và có mật khẩu.</li>
+        </ul>
+      </div>
+      <div>
+        <h2 data-t>Tự kiểm chứng</h2>
+        <ul>
+          <li data-t>Trước khi nhập mật khẩu, xem địa chỉ có đúng là voidthrum.github.io/pholink không.</li>
+          <li><a href="https://github.com/VoidThrum/pholink/tree/main/agent/src/web/page" data-t>Đọc mã nguồn của trang này</a></li>
+          <li><a href="https://github.com/VoidThrum/pholink/blob/main/.github/workflows/pages.yml" data-t>Xem trang được đăng lên thế nào</a></li>
+          <li data-t>Ai đăng được lên kho mã nguồn đó thì đổi được trang này. Không muốn phụ thuộc vào nó, bấm “Cách khác” trong cửa sổ PhoLink: máy của bạn tự phát trang.</li>
+        </ul>
+      </div>
+    </section>
+    <footer>
+      <p data-t>PhoLink là phần mềm mã nguồn mở (GPL-3.0), bản phát triển riêng không chính thức từ Lunaris của Nguyen Tien Huy (@collyn).</p>
+      <p><a href="https://github.com/VoidThrum/pholink/issues" data-t>Báo lỗi</a> <a href="https://github.com/VoidThrum/pholink/blob/main/LICENSE" data-t>Giấy phép</a> <a href="https://github.com/collyn/lunaris">Lunaris</a></p>
+    </footer>
+  </div>
 </main>
 <div id="session" hidden>
   <div id="stage">
