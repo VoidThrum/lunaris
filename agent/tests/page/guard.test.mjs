@@ -4,6 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { guard, Strings, STRING, SLICE } from '../../src/web/page/guard.js';
+import { Unicode11Addon } from '../../src/web/page/xterm-unicode11.js';
 import { Terminal } from '../../src/web/page/xterm.js';
 
 const LEN = 16 * 1024;
@@ -92,6 +93,41 @@ test('one character with a great many marks on it, repeated', async () => {
   const cell = (n) => x.term.buffer.active.getLine(0).getCell(n).getChars();
   assert.deepEqual([cell(0).length, cell(1)], [33, 'x\u0301\u0323']);
   x.term.dispose();
+});
+
+test('no cell comes to hold more than a few marks, whatever the way', async () => {
+  const most = (term) => {
+    let n = 0;
+    for (let y = 0; y < term.buffer.active.length; y++) {
+      const line = term.buffer.active.getLine(y);
+      for (let x = 0; x < line.length; x++) n = Math.max(n, line.getCell(x).getChars().length);
+    }
+    return n;
+  };
+  const fresh = () => {
+    const x = made({ cols: 20, rows: 5 });
+    x.term.loadAddon(new Unicode11Addon());
+    x.term.unicode.activeVersion = '11';
+    return x;
+  };
+  const whole = fresh();
+  const time = await held(async () => { for (let i = 0; i < 125; i++) await whole.write('\u0300'.repeat(8000)); });
+  assert.ok(most(whole.term) <= 33 && time < LIMIT, `${most(whole.term)} ${time}`);
+  const pieces = ['\u0300', 'e\u0300', 'e', '漢', '漢\u0300', '👍', '\u{1d165}', '\x1b[b', '\x1b[0b', '\x1b[1b', '\x1b[2b', '\x1b[50b', '\x1b[D', '\x1b[H', '\b', '\r', '\n', '\x1b[?7l', '\x1b[?7h', '\x1b[20G', '\x1b[4h', '\x1b[4l', '\u200d', '\ufe0f'];
+  const every = pieces.flatMap((a) => pieces.flatMap((b) => [a + b, ...['\x1b[b', '\x1b[0b', '\x1b[1b', '\u0300'].map((c) => a + b + c)]));
+  const x = fresh();
+  for (const one of every) {
+    await x.write(`\x1bc${one.repeat(300)}`);
+    assert.ok(most(x.term) <= 66, `${JSON.stringify(one)} ${most(x.term)}`);
+  }
+  // One that is too full already (put there past the guard) is not repeated.
+  for (const n of ['', '0', '1', '5']) {
+    const y = fresh();
+    await y.write('a');
+    for (let i = 0; i < 100; i++) y.term._core.buffer.lines.get(0).addCodepointToCell(0, 0x300, 1);
+    await y.write(`\x1b[${n}b`);
+    assert.equal(y.term.buffer.active.cursorX, 1, n);
+  }
 });
 
 test('long strings: cut, and what follows is shown', async () => {

@@ -415,23 +415,24 @@ const NOT_OUT = () => t('Máy kia chưa nhận được lệnh đăng xuất. Đ
 /** Signs out, tried for `time` at most, whatever the person does here
  *  meanwhile: over a way of its own, which nobody closes. Whether it got there. */
 const signOut = async (w, time = 20000) => {
-  const own = Object.assign(Object.create(Object.getPrototypeOf(w)), w, { open: null, ready: false, over: false });
-  const { token } = w;
+  const copy = () => Object.assign(Object.create(Object.getPrototypeOf(w)), w, { open: null, ready: false, over: false });
+  const { token, about } = w;
   if (DIRECT && !token) return true;
   if (DIRECT) w.token = null;
   else out('1');
   const end = Date.now() + time;
   let done = false;
   while (!done && Date.now() < end) {
-    const answer = DIRECT ? own.ask('logout', { token }).then(() => true) : own.logout();
+    const own = copy();
+    // (`logout` says nothing of whether it got there.)
+    let there = false;
+    if (DIRECT) Object.assign(own, { token, about, ask: async (op, fields) => { const answer = await w.constructor.prototype.ask.call(own, op, fields); there ||= op === 'logout'; return answer; } });
+    const answer = own.logout().then((said) => (DIRECT ? there : said));
     done = !!await Promise.race([answer, new Promise((late) => setTimeout(late, 8000))]).catch(() => null);
-    if (!done) {
-      if (DIRECT) own.drop();
-      await new Promise((go) => setTimeout(go, 1000));
-    }
+    own.close();
+    if (!done) await new Promise((go) => setTimeout(go, 1000));
   }
-  if (DIRECT) own.close();
-  else if (done) out('');
+  if (!DIRECT && done) out('');
   return done;
 };
 

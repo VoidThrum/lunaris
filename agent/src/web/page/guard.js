@@ -102,19 +102,21 @@ export const guard = (term) => {
     if (over || performance.now() - since < SLICE) return false;
     return new Promise((go) => { timer = setTimeout(() => { since = performance.now(); go(false); }); });
   };
-  /** A cell can hold any number of marks: they count, when it is repeated. */
-  const cells = () => {
-    const { buffer, rows, cols } = term;
+  /** How much the cells hold that a repeat may read. */
+  const held = () => {
+    const { buffer } = term;
     const line = buffer.active.getLine(buffer.active.baseY + buffer.active.cursorY);
     const x = buffer.active.cursorX;
-    const marks = Math.max(1, ...[x - 2, x - 1, x].map((i) => line?.getCell(i)?.getChars().length ?? 1));
-    return Math.max(1, Math.floor((rows * cols) / marks));
+    return Math.max(1, ...[x - 2, x - 1, x].map((i) => line?.getCell(i)?.getChars().length ?? 1));
   };
+  const cells = () => Math.max(1, Math.floor((term.rows * term.cols) / held()));
   const core = term._core._inputHandler;
   const most = { cols: () => term.cols, rows: () => term.rows, cells };
   for (const [id, name, unit] of CSI) {
     term.parser.registerCsiHandler(named(id), (params) => {
       if (!name) return turn();
+      // (Whatever the count: one that says none repeats once.)
+      if (unit === 'cells' && held() > 2 + 2 * MARKS) return true;
       const n = typeof params[0] === 'number' ? params[0] : 1;
       // (Small counts everybody uses are not looked at any further.)
       const limit = n > 1 ? most[unit]() : 1;
