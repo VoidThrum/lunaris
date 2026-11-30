@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
-import { Acks, PIECE, QUEUE, Sender, Shell, clean, ctrl, decode, encode, fitting, modified, read, sequence } from '../../src/web/page/shell.js';
+import { Acks, Owed, PIECE, QUEUE, Sender, Shell, clean, ctrl, decode, encode, fitting, modified, read, sequence } from '../../src/web/page/shell.js';
 
 const file = (name) => readFileSync(new URL(`../../src/web/page/${name}`, import.meta.url));
 
@@ -389,20 +389,71 @@ test('refused, silent, ended while asked', () => {
   assert.equal(s.state, 'ended');
 });
 
-test('leaving closes it, when that gets there', () => {
+test('leaving closes it; what cannot be told now is owed', () => {
   const a = shell();
   a.opened();
-  assert.equal(a.s.leave(), true);
+  assert.equal(a.s.leave(), 'told');
   assert.deepEqual(a.actions(), ['close']);
-  const b = shell();
-  b.opened();
-  b.s.lost();
-  assert.equal(b.s.leave(), false);
-  assert.deepEqual(b.actions(), []);
+  for (const how of [(s) => s.lost(), (s) => { s.lost(); s.close(); }, (s) => { s.close(); s.lost(); }]) {
+    const b = shell();
+    b.opened();
+    how(b.s);
+    b.actions();
+    assert.equal(b.s.leave(), 'owed');
+    assert.deepEqual(b.actions(), []);
+    assert.equal(b.s.leave(), '', 'once');
+  }
   const c = shell();
   c.s.connected();
-  assert.equal(c.s.leave(), false);
+  assert.equal(c.s.leave(), '');
   assert.deepEqual(c.actions(), []);
+  const d = shell();
+  d.s.open();
+  assert.equal(d.s.leave(), '', 'asked for, and never sent');
+});
+
+const owed = (connect) => {
+  const clock = made();
+  const lines = [];
+  const o = new Owed(() => connect(clock, lines), clock);
+  return { o, clock, lines, async go(ms) { for (let i = 0; i < ms; i += 100) { clock.go(100); for (let k = 0; k < 8; k++) await null; } } };
+};
+const line = (lines) => { const l = { sent: [], open: true, send: (type, payload) => l.sent.push(payload.action ?? type), close: () => { l.open = false; } }; lines.push(l); return l; };
+
+test('a close that is owed goes over a connection of its own, and no more than that', async () => {
+  let n = 0;
+  const x = owed(async (clock, lines) => { if (n++ < 2) throw new Error('not there yet'); return line(lines); });
+  await x.go(3000);
+  assert.equal(x.lines.length, 1);
+  // (Only the connection in control may; and it gives the control back at once.)
+  assert.deepEqual(x.lines[0].sent, ['RequestSession', 'close', 'EndSession']);
+  assert.ok(!x.lines[0].open && x.o.done);
+  await x.go(20000);
+  assert.equal(x.lines.length, 1);
+});
+
+test('what is owed is not owed for ever, and not once somebody else sees to it', async () => {
+  let tries = 0;
+  const a = owed(async () => { tries++; throw new Error('no'); });
+  await a.go(60000);
+  assert.ok(a.o.done && tries > 3 && tries <= 25, String(tries));
+  // Never answered: given up. Answered too late: closed, nothing said.
+  let answer;
+  const b = owed((clock, lines) => new Promise((done) => { answer = () => done(line(lines)); }));
+  await b.go(11000);
+  assert.ok(b.o.done);
+  answer();
+  await b.go(100);
+  assert.deepEqual([b.lines[0].sent, b.lines[0].open], [[], false]);
+  const c = owed((clock, lines) => new Promise((done) => { answer = () => done(line(lines)); }));
+  await c.go(1000);
+  assert.equal(c.o.stop(), true, 'still owed');
+  answer();
+  await c.go(1000);
+  assert.deepEqual([c.lines[0].sent, c.lines[0].open], [[], false]);
+  const d = owed(async (clock, lines) => line(lines));
+  await d.go(2000);
+  assert.equal(d.o.stop(), false, 'done: owed no more');
 });
 
 // xterm is as published, and loads nothing else.

@@ -2,6 +2,7 @@
 import * as input from './input.js';
 import { Chat } from './chat.js';
 import { Phone } from './phone.js';
+import { Owed } from './shell.js';
 import { Terminal } from './terminal.js';
 import { t } from './text.js';
 
@@ -40,6 +41,23 @@ const codecs = async (size) => {
   return [...found, 'h264'];
 };
 
+/** Shells still to be closed, by the computer they run on. */
+const owed = new Map();
+const lockName = (way) => `pholink ${way.computer?.id ?? ''}`;
+
+/** The shell this page left there without a connection to say so is closed
+ *  over another one. (A copy of `way`: what the page does with its own goes
+ *  its way meanwhile.) Not while another window has that computer. */
+const closeLater = (way) => {
+  const name = lockName(way);
+  const mine = Object.assign(Object.create(Object.getPrototypeOf(way)), way, { open: null, ready: false, over: false });
+  owed.set(name, new Owed(async () => {
+    if ((await navigator.locks?.query())?.held.some((l) => l.name === name)) throw new Error('another window');
+    const line = await mine.connect(() => {}, () => {});
+    return { send: (type, payload) => line.send(signal(type, payload)), close: () => line.close() };
+  }));
+};
+
 export class Viewer {
   /** `ended(reason)`: the session is over and will not come back by itself. */
   constructor(way, about, ended) {
@@ -62,6 +80,10 @@ export class Viewer {
     this.phone = new Phone(this, on);
     this.chat = new Chat(this, on, about.chat === true);
     this.terminal = new Terminal(this, on, about.terminal);
+    // (Back before it was closed: this connection says it.)
+    if (owed.get(lockName(way))?.stop()) this.terminal.shell.kill = true;
+    owed.delete(lockName(way));
+    navigator.locks?.request(lockName(way), { mode: 'shared' }, () => new Promise((go) => { if (this.stop.signal.aborted) go(); else on(this.stop.signal, 'abort', go, { signal: undefined }); })).catch(() => {});
     this.connect();
     this.hint();
   }
@@ -237,8 +259,9 @@ export class Viewer {
     const line = this.line;
     this.line = null;
     // (Closed at once, what was just sent may not get there.)
-    if (told) setTimeout(() => line?.close?.(), 300);
+    if (told === 'told') setTimeout(() => line?.close?.(), 300);
     else line?.close?.();
+    if (told === 'owed') closeLater(this.way);
     this.menu(false);
     this.zoom = { scale: 1, x: 0, y: 0 };
     this.place();
