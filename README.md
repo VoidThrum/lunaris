@@ -17,7 +17,9 @@ PhoLink does one of those jobs, controlling a computer on the same LAN or VPN fr
 | Reach | LAN, VPN, Internet (TURN) | LAN, VPN |
 | Getting in | account on the server, or a direct password | a device approved at the computer **and** a password |
 | Many computers, users, groups | yes | no |
-| File transfer, chat, game controllers | yes | no |
+| Text chat | yes | yes |
+| Touch controls for phones | yes | yes |
+| File transfer, game controllers | yes | no |
 | RDP, VNC, Sunshine, RustDesk | yes | no |
 
 ## How it works
@@ -98,7 +100,8 @@ If the link does not work in your browser, click "Other ways" in the window. You
 |---|---|
 | Chrome | works (tried: 156 on Linux) |
 | Firefox | does not work (tried: 158); use "Other ways" |
-| Edge, Safari, browsers on phones | not tried |
+| Chrome on Android | connects (tried over Tailscale); the controls were checked only on an emulated phone |
+| Edge, Safari, other browsers on phones | not tried |
 
 PhoLink uses TCP 6868 and UDP 6868-6888. If ufw is on, the window offers to open them, or run `sudo ufw allow pholink`. On Windows the installer opens them for private and domain networks only, so a Wi-Fi marked "Public" stays closed.
 
