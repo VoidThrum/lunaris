@@ -19,7 +19,7 @@ const GAP: Duration = Duration::from_secs(60);
 /// counted in another of its own); and told the window at once (a line of
 /// its channel is 64 KiB).
 const KEPT: usize = 256;
-const TOLD: usize = 32;
+const TOLD: usize = 48;
 /// How long a window that runs has to show one before the agent does.
 #[cfg(any(target_os = "linux", test))]
 const PATIENCE: Duration = Duration::from_secs(15);
@@ -85,7 +85,61 @@ pub struct Notice {
 pub struct Notices {
     /// Of this start of the program: the numbers begin anew with each.
     pub run: String,
-    list: Mutex<(u64, VecDeque<Notice>)>,
+    list: Mutex<Listed>,
+}
+
+#[derive(Default)]
+struct Listed {
+    last: u64,
+    list: VecDeque<Notice>,
+    /// When a notice of a device was last shown (a count).
+    served: HashMap<String, u64>,
+    turns: u64,
+}
+
+impl Listed {
+    /// What was not shown, in the order of showing: in turns, beginning with the
+    /// device not heard of for longest, the newest of each. One that makes many
+    /// keeps nobody else's waiting.
+    fn in_turns(&self, wanted: impl Fn(&Notice) -> bool) -> Vec<&Notice> {
+        let mut seen: HashMap<&str, usize> = HashMap::new();
+        let mut order: Vec<(usize, u64, &Notice)> = Vec::new();
+        for n in self.list.iter().rev().filter(|n| !n.shown && wanted(n)) {
+            let round = seen.entry(&n.device).or_default();
+            order.push((*round, self.served.get(&n.device).copied().unwrap_or(0), n));
+            *round += 1;
+        }
+        order.sort_by_key(|(round, served, _)| (*round, *served));
+        order.into_iter().map(|(_, _, n)| n).collect()
+    }
+
+    /// One less: a shown one, or the oldest of the device with the most, counted
+    /// in the newest that device has.
+    fn make_room(&mut self) {
+        if let Some(at) = self.list.iter().position(|n| n.shown) {
+            self.list.remove(at);
+            return;
+        }
+        let mut counts: HashMap<&str, usize> = HashMap::new();
+        for n in &self.list {
+            *counts.entry(&n.device).or_default() += 1;
+        }
+        let Some(most) = counts.into_iter().max_by_key(|(_, n)| *n).map(|(device, _)| device.to_string()) else { return };
+        let Some(old) = self.list.iter().position(|n| n.device == most).and_then(|at| self.list.remove(at)) else { return };
+        let Some(at) = self.list.iter().rposition(|n| n.device == most) else { return };
+        let Some(mut newest) = self.list.remove(at) else { return };
+        newest.more += old.more + 1;
+        if newest.seq == self.last {
+            // Just made: nobody was told of it yet.
+            self.list.insert(at, newest);
+        } else {
+            // Perhaps being shown just now, without what is counted in it since:
+            // that would be taken for shown, too. So it is another.
+            self.last += 1;
+            newest.seq = self.last;
+            self.list.push_back(newest);
+        }
+    }
 }
 
 impl Default for Notices {
@@ -95,62 +149,58 @@ impl Default for Notices {
 }
 
 impl Notices {
-    fn lock(&self) -> std::sync::MutexGuard<'_, (u64, VecDeque<Notice>)> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Listed> {
         self.list.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     fn add(&self, device: &str, name: String, address: String, minutes: u64, now: Instant) {
-        let mut list = self.lock();
-        list.0 += 1;
-        let notice = Notice { seq: list.0, name, address, minutes, more: 0, age: 0, device: device.into(), made: now, shown: false };
-        list.1.push_back(notice);
-        while list.1.len() > KEPT {
-            make_room(&mut list.1);
+        let mut listed = self.lock();
+        listed.last += 1;
+        let notice = Notice { seq: listed.last, name, address, minutes, more: 0, age: 0, device: device.into(), made: now, shown: false };
+        listed.list.push_back(notice);
+        while listed.list.len() > KEPT {
+            listed.make_room();
         }
+        let Listed { list, served, .. } = &mut *listed;
+        served.retain(|device, _| list.iter().any(|n| n.device == *device));
     }
 
-    /// What was not shown yet, for the window: of many the newest (old ones
-    /// nobody takes must not hide what happens now), in their order.
+    /// What was not shown yet, for the window, as many as it is told at once
+    /// (old ones nobody takes must not hide what happens now).
     pub fn waiting(&self, now: Instant) -> Vec<Notice> {
-        let list = self.lock();
-        let mut newest: Vec<_> = list.1.iter().rev().filter(|n| !n.shown).take(TOLD).map(|n| Notice { age: now.duration_since(n.made).as_secs(), ..n.clone() }).collect();
-        newest.reverse();
-        newest
+        let listed = self.lock();
+        let mut told: Vec<_> = listed.in_turns(|_| true).into_iter().take(TOLD).map(|n| n.at(now)).collect();
+        told.sort_by_key(|n| n.seq);
+        told
     }
 
     /// The window showed these; one told by an earlier start of the program
     /// says nothing about this one.
     pub fn shown(&self, run: &str, seqs: &[u64]) {
-        if run == self.run {
-            self.lock().1.iter_mut().filter(|n| seqs.contains(&n.seq)).for_each(|n| n.shown = true);
+        if run != self.run {
+            return;
+        }
+        let Listed { list, served, turns, .. } = &mut *self.lock();
+        for n in list.iter_mut().filter(|n| !n.shown && seqs.contains(&n.seq)) {
+            n.shown = true;
+            *turns += 1;
+            served.insert(n.device.clone(), *turns);
         }
     }
 
-    /// What the agent has to show itself, the newest first: where no window runs,
-    /// or it did not.
+    /// What the agent has to show itself: where no window runs, or it did not.
     #[cfg(any(target_os = "linux", test))]
     fn own(&self, attended: bool, now: Instant) -> Option<Notice> {
-        let list = self.lock();
-        let notice = list.1.iter().rev().find(|n| !n.shown && (!attended || now.duration_since(n.made) >= PATIENCE))?;
-        Some(Notice { age: now.duration_since(notice.made).as_secs(), ..notice.clone() })
+        let listed = self.lock();
+        let late = |n: &Notice| !attended || now.duration_since(n.made) >= PATIENCE;
+        let notice = listed.in_turns(late).first()?.at(now);
+        Some(notice)
     }
 }
 
-/// One less: a shown one, or the oldest of the device with the most, counted
-/// in the newest that device has.
-fn make_room(list: &mut VecDeque<Notice>) {
-    if let Some(at) = list.iter().position(|n| n.shown) {
-        list.remove(at);
-        return;
-    }
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    for n in list.iter() {
-        *counts.entry(&n.device).or_default() += 1;
-    }
-    let Some(most) = counts.into_iter().max_by_key(|(_, n)| *n).map(|(device, _)| device.to_string()) else { return };
-    let Some(old) = list.iter().position(|n| n.device == most).and_then(|at| list.remove(at)) else { return };
-    if let Some(newest) = list.iter_mut().rev().find(|n| n.device == most) {
-        newest.more += old.more + 1;
+impl Notice {
+    fn at(&self, now: Instant) -> Notice {
+        Notice { age: now.duration_since(self.made).as_secs(), ..self.clone() }
     }
 }
 
@@ -329,8 +379,8 @@ mod tests {
         for _ in 0..KEPT - 1 {
             n.add("2", "later".into(), "b".into(), 0, t);
         }
-        assert_eq!(n.lock().1[0].name, "first");
-        assert_eq!(n.lock().1.len(), KEPT);
+        assert_eq!(n.lock().list[0].name, "first");
+        assert_eq!(n.lock().list.len(), KEPT);
     }
 
     /// A device that moves from address to address pushes out only its own,
@@ -343,8 +393,53 @@ mod tests {
         for _ in 0..KEPT * 3 {
             n.add("noisy", "noisy".into(), "b".into(), 0, t);
         }
-        let list = n.lock().1.clone();
+        let list = n.lock().list.clone();
         assert_eq!((list.len(), list[0].name.as_str(), list[0].more), (KEPT, "quiet", 0));
         assert_eq!(list.iter().skip(1).map(|n| n.more + 1).sum::<u64>(), KEPT as u64 * 3);
+    }
+
+    /// However fast one makes new ones, the others' turns come.
+    #[test]
+    fn a_flood_keeps_nobody_waiting() {
+        let n = Notices::default();
+        let t = Instant::now();
+        n.add("quiet", "quiet".into(), "a".into(), 0, t);
+        n.add("other", "other".into(), "a".into(), 0, t);
+        let mut shown = Vec::new();
+        for _ in 0..6 {
+            for _ in 0..10 {
+                n.add("noisy", "noisy".into(), "b".into(), 0, t);
+            }
+            let next = n.own(false, t).unwrap();
+            n.shown(&n.run, &[next.seq]);
+            shown.push(next.name);
+        }
+        assert!(shown[..3].contains(&"quiet".to_string()) && shown[..3].contains(&"other".to_string()), "{shown:?}");
+        // The window is told of each, too.
+        let n = Notices::default();
+        n.add("quiet", "quiet".into(), "a".into(), 0, t);
+        for _ in 0..TOLD * 3 {
+            n.add("noisy", "noisy".into(), "b".into(), 0, t);
+        }
+        assert!(n.waiting(t).iter().any(|w| w.name == "quiet"));
+    }
+
+    /// What is counted in a notice while it is being shown was not shown.
+    #[test]
+    fn what_is_added_while_it_is_shown_is_not_lost() {
+        let n = Notices::default();
+        let t = Instant::now();
+        for _ in 0..KEPT {
+            n.add("noisy", "noisy".into(), "b".into(), 0, t);
+        }
+        let told = n.waiting(t);
+        let newest = told.last().unwrap().seq;
+        assert_eq!(newest, KEPT as u64);
+        // Another device's takes the room: one of these is counted in the newest.
+        n.add("quiet", "quiet".into(), "a".into(), 0, t);
+        n.shown(&n.run, &told.iter().map(|n| n.seq).collect::<Vec<_>>());
+        let again = n.lock().list.iter().find(|n| n.more > 0).cloned().unwrap();
+        assert_eq!((again.more, again.shown, again.name.as_str()), (1, false, "noisy"));
+        assert!(again.seq > newest && n.waiting(t).iter().any(|n| n.seq == again.seq));
     }
 }
