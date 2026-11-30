@@ -24,6 +24,7 @@
     <div id="pitch" hidden>
       <p class="headline" data-t>Điều khiển máy tính của bạn ngay trong trình duyệt</p>
       <p data-t>Trình duyệt này nối thẳng tới máy đã cài PhoLink, trong mạng nội bộ hoặc VPN. Không cần tài khoản, không qua máy chủ nào của PhoLink.</p>
+      <p class="based"><span data-t>Bản rút gọn, không chính thức, dựa trên</span> <a href="https://github.com/collyn/lunaris">Lunaris</a></p>
     </div>
     <div id="card">
   <section id="home" hidden>
@@ -117,7 +118,7 @@
           <li data-t>Không hỏi tài khoản Google, GitHub, Microsoft hay ngân hàng.</li>
           <li data-t>Không có quảng cáo, công cụ theo dõi hay cookie.</li>
           <li data-t>Không dùng camera, micro hay vị trí của thiết bị này.</li>
-          <li data-t>Không cho người lạ vào máy bạn: phải là thiết bị bạn đã duyệt tại máy, và có mật khẩu.</li>
+          <li data-t>Không cho người lạ vào máy bạn: chỉ thiết bị đã được duyệt tại máy mới vào được, và từ lần sau phải có mật khẩu.</li>
         </ul>
       </div>
       <div>
@@ -130,8 +131,47 @@
         </ul>
       </div>
     </section>
+    <section id="origin">
+      <h2 data-t>PhoLink dựa trên mã nguồn của Lunaris</h2>
+      <p class="lead" data-t>Lunaris là của Nguyen Tien Huy (@collyn). Phần chụp màn hình, mã hóa hình, truyền hình và tiếng, điều khiển chuột phím và dịch vụ trên Windows, Linux là công của tác giả Lunaris. PhoLink chỉ là bản rút gọn không chính thức cho một việc: điều khiển một máy trong mạng LAN hoặc VPN bằng trình duyệt. Tác giả Lunaris không phát hành và không bảo trì PhoLink.</p>
+      <div class="three">
+        <div>
+          <h3 data-t>Làm cho dễ dùng hơn</h3>
+          <ul>
+            <li data-t>Chỉ cài một gói trên máy bị điều khiển, không cần máy chủ hay tài khoản.</li>
+            <li data-t>Thiết bị kia chỉ cần trình duyệt.</li>
+            <li data-t>Thêm thiết bị bằng một link và sáu chữ số.</li>
+            <li data-t>Cửa sổ tiếng Việt và tiếng Anh để xem thiết bị, đổi mật khẩu và ngắt kết nối.</li>
+          </ul>
+        </div>
+        <div>
+          <h3 data-t>Thay đổi về bảo mật</h3>
+          <ul>
+            <li data-t>Phải có cả thiết bị đã duyệt tại máy và mật khẩu. Riêng lần vào đầu, ngay sau khi thêm bằng link, không hỏi mật khẩu.</li>
+            <li data-t>Khóa của thiết bị được kiểm tra trước mật khẩu, nên người lạ không dò được mật khẩu.</li>
+            <li data-t>Chỉ nhận kết nối từ LAN và VPN, luôn mã hóa. Không có kết nối ws:// không mã hóa.</li>
+            <li data-t>Link dùng một lần, trong mười phút, kèm dấu vân tay chứng chỉ của máy.</li>
+            <li data-t>Mỗi thiết bị mới phải được bấm Cho phép tại máy. Xóa thiết bị hoặc đổi mật khẩu là ngắt ngay.</li>
+            <li data-t>Không thu micro, không truyền file.</li>
+          </ul>
+        </div>
+        <div>
+          <h3 data-t>Khi nào nên dùng Lunaris</h3>
+          <p data-t>Bản đầy đủ là Lunaris, do chính tác giả phát triển. Cần được hỗ trợ đầy đủ thì hãy dùng Lunaris, nhất là khi bạn cần:</p>
+          <ul>
+            <li data-t>điều khiển qua Internet</li>
+            <li data-t>quản lý nhiều máy và nhiều người dùng</li>
+            <li data-t>ứng dụng xem riêng trên máy</li>
+            <li data-t>truyền file, tay cầm chơi game</li>
+            <li data-t>kết nối RDP, VNC, Sunshine hoặc RustDesk</li>
+            <li data-t>cập nhật từ xa</li>
+          </ul>
+        </div>
+      </div>
+      <p><a class="go" href="https://github.com/collyn/lunaris" data-t>Mở Lunaris, bản chính của tác giả</a></p>
+    </section>
     <footer>
-      <p data-t>PhoLink là phần mềm mã nguồn mở (GPL-3.0), bản phát triển riêng không chính thức từ Lunaris của Nguyen Tien Huy (@collyn).</p>
+      <p data-t>PhoLink là phần mềm mã nguồn mở, giấy phép GPL-3.0-or-later như Lunaris.</p>
       <p><a href="https://github.com/VoidThrum/pholink/issues" data-t>Báo lỗi</a> <a href="https://github.com/VoidThrum/pholink/blob/main/LICENSE" data-t>Giấy phép</a> <a href="https://github.com/collyn/lunaris">Lunaris</a></p>
     </footer>
   </div>

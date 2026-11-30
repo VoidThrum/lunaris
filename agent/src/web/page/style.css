@@ -43,12 +43,24 @@ td:last-child, th:last-child { width: 11rem; padding-right: 0; }
 #direct span { padding: 0 1rem; }
 #atComputer { grid-area: 3 / 3; background: var(--glaze); border-color: var(--glaze); color: #fff; }
 #atComputer span { color: #dcebe5; }
+#pitch .based { margin-top: 1rem; font-size: 1rem; }
+#pitch .based a { color: var(--broth); font-weight: 700; }
+#guide > #origin { margin: 3.5rem -1.25rem 0; max-width: none; padding: 3rem max(1.25rem, calc((100% - 64rem) / 2 + 1.25rem)); background: var(--glaze); color: #e6f2ed; }
+#guide #origin h2 { color: #fff; font-size: clamp(1.6rem, 3.2vw, 2.3rem); line-height: 1.15; text-wrap: balance; }
+#origin .lead { max-width: 46rem; margin: 0 0 2rem; font-size: 1.1rem; }
+#origin h3 { margin: 0 0 .75rem; color: var(--broth); font-size: 1.15rem; }
+#origin h3 + p { margin: 0 0 .6rem; }
+#origin .three { display: grid; grid-template-columns: 1fr 1.4fr 1fr; gap: 2.5rem; margin-bottom: 2rem; }
+#origin > p { margin: 0; }
+#origin .go { display: inline-block; padding: .8rem 1.2rem; border-radius: 10px; background: var(--broth); color: #14231f; font-weight: 700; text-decoration: none; }
+#origin .go:hover { text-decoration: underline; }
 #guide > footer { padding-bottom: 2.5rem; color: var(--soft); font-size: .875rem; }
 #guide > footer p { margin: 0 0 .4rem; }
 #guide > footer a { margin-right: 1.25rem; }
 @media (max-width: 50rem) {
   #desk:has(#pitch:not([hidden])) { grid-template-columns: minmax(0, 33rem); gap: 1.75rem; padding: 1.25rem 1.25rem 2.25rem; }
   #guide .two { grid-template-columns: 1fr; gap: 2.25rem; }
+  #origin .three { grid-template-columns: 1fr; gap: 2rem; }
   #desk:has(#empty[hidden]) #card { order: -1; }
   thead { display: none; }
   table, tbody, tr, tbody th, td:last-child, td { display: block; width: auto; }
