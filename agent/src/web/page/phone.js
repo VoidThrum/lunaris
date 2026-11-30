@@ -52,7 +52,8 @@ export class Phone {
     const apply = () => { $('session').classList.toggle('phone', phone.matches); this.fit(); };
     this.on(phone, 'change', apply);
     this.on(window, 'resize', () => this.fit());
-    new ResizeObserver(() => this.fit()).observe(this.stage);
+    this.watch = new ResizeObserver(() => this.fit());
+    this.watch.observe(this.stage);
     apply();
   }
 
@@ -292,7 +293,7 @@ export class Phone {
     this.over = () => { clearInterval(timer); this.sheet(false); this.closeKeyboard(); };
   }
 
-  end() { this.over(); this.reset(); }
+  end() { this.watch.disconnect(); this.over(); this.reset(); }
 
   // ---- Keyboard ----
 
