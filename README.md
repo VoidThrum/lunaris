@@ -87,10 +87,34 @@ Only one device controls the computer at a time. If a second one tries, the pers
 
 1. Install PhoLink on the computer you want to control, from the [releases](https://github.com/VoidThrum/pholink/releases). On Ubuntu 24.04+, Mint 22+ or Debian 13+: `sudo apt install ./pholink_<version>_amd64.deb`. On Windows, run the `.exe` installer. Nobody has tried the Windows version on a real computer yet.
 2. Open PhoLink from the menu and click "Let another device control this computer". Windows asks for an administrator first. The link is now on your clipboard.
-3. Send the link to the other device by chat or mail and open it there in Chrome. Allow access to the local network if the browser asks.
-4. Compare the six digits and click "Allow" on the first computer.
+
+   <img src="docs/images/1-ready.png" width="300" alt="The PhoLink window, ready"> <img src="docs/images/2-link.png" width="300" alt="The window after the link is copied">
+
+3. Send the link to the other device by chat or mail and open it there in Chrome. Allow access to the local network if the browser asks. The device then shows six digits.
+
+   <img src="docs/images/3-number.png" width="220" alt="Six digits on the other device">
+
+4. If the window on the first computer shows the same digits, click "Allow".
+
+   <img src="docs/images/4-allow.png" width="300" alt="The window asks whether to allow the device">
+
+The window says who is in control. You can write to that device there, or end its session with "Disconnect".
+
+<img src="docs/images/5-controlled.png" width="300" alt="The window while a device is in control">
 
 After that, open [voidthrum.github.io/pholink](https://voidthrum.github.io/pholink/) on the other device, choose the computer and type its password.
+
+<img src="docs/images/9-computers.png" width="220" alt="The list of computers"> <img src="docs/images/10-password.png" width="220" alt="The page asks for the password">
+
+### On a phone
+
+Drag one finger to move the pointer and tap to click. The bar at the bottom has the keyboard, the chat and the picture settings. Its ⋮ button switches between touchpad and direct touch, and lists the gestures.
+
+<img src="docs/images/6-phone.png" width="220" alt="A computer controlled from a phone"> <img src="docs/images/7-phone-controls.png" width="220" alt="The controls behind the ⋮ button"> <img src="docs/images/8-phone-chat.png" width="220" alt="The chat on a phone">
+
+The phone pictures are from an emulated phone with an example desktop. The digits on it and the IP address in the window were changed for the guide.
+
+### If something does not work
 
 If the computer's address changes, click "Copy link to new address" in its window and open that link in the paired browser.
 
