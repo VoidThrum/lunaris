@@ -1,10 +1,11 @@
 //! Nobody is controlled without knowing: a notice when control begins, and
 //! every 15 minutes while it lasts. Made here from what the controller writes
-//! down at each taking of control, so one of a moment is not missed. The window
-//! (pholink-helper) shows them; where none runs on Linux, the agent does, so
-//! closing the tray icon does not silence them.
+//! down at each taking of control, so one of a moment is not missed. A notice
+//! waits until the window (pholink-helper) says it showed it. Where none does,
+//! on Linux the agent shows it, so closing the tray icon does not silence it.
 
 use std::collections::{HashMap, VecDeque};
+use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -14,12 +15,19 @@ const EVERY: Duration = Duration::from_secs(15 * 60);
 /// Away for less than this is not away: neither said again when it is back,
 /// nor does the quarter of an hour begin anew.
 const GAP: Duration = Duration::from_secs(60);
-const KEPT: usize = 16;
+/// Notices kept, those shown go first; and told the window at once (a line of
+/// its channel is 64 KiB).
+const KEPT: usize = 256;
+const TOLD: usize = 32;
+/// How long a window that runs has to show one before the agent does.
+#[cfg(any(target_os = "linux", test))]
+const PATIENCE: Duration = Duration::from_secs(15);
 #[cfg(target_os = "linux")]
 const RETRY: Duration = Duration::from_secs(30);
 
-/// Who is in control: the device's name and where it connects from.
-pub type Who = (String, String);
+/// Who is in control: the device (its id: a name is the device's own word, and
+/// two may have the same) and where it connects from.
+pub type Who = (String, Option<IpAddr>);
 
 struct Spell {
     since: Instant,
@@ -61,9 +69,14 @@ pub struct Notice {
     pub name: String,
     pub address: String,
     pub minutes: u64,
+    /// Seconds since it was made.
+    pub age: u64,
+    #[serde(skip)]
+    made: Instant,
+    #[serde(skip)]
+    shown: bool,
 }
 
-/// The last notices, for the window.
 pub struct Notices {
     /// Of this start of the program: the numbers begin anew with each.
     pub run: String,
@@ -77,102 +90,100 @@ impl Default for Notices {
 }
 
 impl Notices {
-    fn add(&self, (name, address): Who, minutes: u64) -> Notice {
-        let mut list = self.list.lock().unwrap_or_else(|p| p.into_inner());
+    fn lock(&self) -> std::sync::MutexGuard<'_, (u64, VecDeque<Notice>)> {
+        self.list.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn add(&self, name: String, address: String, minutes: u64, now: Instant) {
+        let mut list = self.lock();
         list.0 += 1;
-        let notice = Notice { seq: list.0, name, address, minutes };
-        list.1.push_back(notice.clone());
+        let notice = Notice { seq: list.0, name, address, minutes, age: 0, made: now, shown: false };
+        list.1.push_back(notice);
         while list.1.len() > KEPT {
-            list.1.pop_front();
+            let at = list.1.iter().position(|n| n.shown).unwrap_or(0);
+            list.1.remove(at);
         }
-        notice
     }
 
-    pub fn all(&self) -> Vec<Notice> {
-        self.list.lock().unwrap_or_else(|p| p.into_inner()).1.iter().cloned().collect()
+    /// What was not shown yet, for the window; oldest first.
+    pub fn waiting(&self, now: Instant) -> Vec<Notice> {
+        let list = self.lock();
+        list.1.iter().filter(|n| !n.shown).take(TOLD).map(|n| Notice { age: now.duration_since(n.made).as_secs(), ..n.clone() }).collect()
     }
-}
 
-/// What the agent itself has to show, until it was shown.
-#[derive(Default)]
-pub struct Outbox {
-    waiting: VecDeque<Notice>,
-    next: Option<Instant>,
-    attended: bool,
-}
-
-impl Outbox {
-    /// `new` notices; `attended`: a window shows them. `has`: the notice of who
-    /// is in control now, said again when the window goes away meanwhile.
-    pub fn take(&mut self, new: Vec<Notice>, attended: bool, has: Option<Notice>) {
-        if attended {
-            self.waiting.clear();
-            self.next = None;
-        } else {
-            if self.attended && new.is_empty() {
-                self.waiting.extend(has);
-            }
-            self.waiting.extend(new);
-            while self.waiting.len() > KEPT {
-                self.waiting.pop_front();
-            }
+    /// The window showed these; one told by an earlier start of the program
+    /// says nothing about this one.
+    pub fn shown(&self, run: &str, seqs: &[u64]) {
+        if run == self.run {
+            self.lock().1.iter_mut().filter(|n| seqs.contains(&n.seq)).for_each(|n| n.shown = true);
         }
-        self.attended = attended;
     }
 
-    /// The next to be shown, if it is time.
-    pub fn due(&self, now: Instant) -> Option<&Notice> {
-        self.waiting.front().filter(|_| self.next.is_none_or(|at| now >= at))
-    }
-
-    /// Shown, or not: then it is tried again.
-    pub fn done(&mut self, shown: bool, now: Instant, retry: Duration) {
-        if shown {
-            self.waiting.pop_front();
-            self.next = None;
-        } else {
-            self.next = Some(now + retry);
-        }
+    /// What the agent has to show itself: where no window runs, or it did not.
+    #[cfg(any(target_os = "linux", test))]
+    fn own(&self, attended: bool, now: Instant) -> Option<Notice> {
+        self.lock().1.iter().find(|n| !n.shown && (!attended || now.duration_since(n.made) >= PATIENCE)).cloned()
     }
 }
 
 /// Runs as long as the agent does.
 pub async fn run(web: std::sync::Arc<super::listener::Web>) {
-    let mut reminder = Reminder::default();
     #[cfg(target_os = "linux")]
-    let (mut outbox, mut quiet) = (Outbox::default(), false);
+    // Beside each other: a desktop that is slow to answer holds up nothing.
+    tokio::join!(watch(&web), show(&web));
+    #[cfg(not(target_os = "linux"))]
+    watch(&web).await;
+}
+
+async fn watch(web: &super::listener::Web) {
+    let mut reminder = Reminder::default();
+    let mut attended = crate::approval::attended();
     loop {
         tokio::time::sleep(Duration::from_millis(500)).await;
-        let began = web.controller.began().into_iter().map(|(device, from)| web.who(device, from)).collect();
-        let has = web.in_control();
-        let new: Vec<Notice> = reminder
-            .step(began, has.clone(), Instant::now())
-            .into_iter()
-            .map(|(who, minutes)| {
-                tracing::info!("Web: telling the person here that {} at {} is in control ({minutes} min)", who.0, who.1);
-                web.notices.add(who, minutes)
-            })
-            .collect();
-        #[cfg(target_os = "linux")]
-        {
-            let has = has.map(|(name, address)| Notice { seq: 0, name, address, minutes: 0 });
-            outbox.take(new, crate::approval::attended(), has);
-            if let Some(notice) = outbox.due(Instant::now()).cloned() {
-                let shown = show(&notice).await;
-                if !shown && !quiet {
-                    tracing::warn!("Web: no window runs here, and the desktop does not take the notification; trying again");
-                }
-                quiet = !shown;
-                outbox.done(shown, Instant::now(), RETRY);
+        let now = Instant::now();
+        let (began, lost) = web.controller.began();
+        let has = web.controller.holder();
+        let mut said = reminder.step(began, has.clone(), now);
+        // A window came or went in the middle: it is said again.
+        if crate::approval::attended() != attended {
+            attended = !attended;
+            if let Some(who) = has.filter(|w| !said.iter().any(|(s, _)| s == w)) {
+                said.push((who, 0));
             }
         }
-        #[cfg(not(target_os = "linux"))]
-        drop((new, has));
+        for (who, minutes) in said {
+            let (name, address) = web.who(who);
+            tracing::info!("Web: telling the person here that {name} at {address} is in control ({minutes} min)");
+            web.notices.add(name, address, minutes, now);
+        }
+        if lost > 0 {
+            tracing::warn!("Web: control was taken from {lost} more addresses than can be listed");
+            web.notices.add(format!("{lost} more"), "?".into(), 0, now);
+        }
     }
 }
 
 #[cfg(target_os = "linux")]
-async fn show(notice: &Notice) -> bool {
+async fn show(web: &super::listener::Web) {
+    let mut quiet = false;
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let Some(notice) = web.notices.own(crate::approval::attended(), Instant::now()) else { continue };
+        if send(&notice).await {
+            web.notices.shown(&web.notices.run, &[notice.seq]);
+            quiet = false;
+            continue;
+        }
+        if !quiet {
+            tracing::warn!("Web: no window shows who is in control, and the desktop does not take the notification; trying again");
+            quiet = true;
+        }
+        tokio::time::sleep(RETRY).await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn send(notice: &Notice) -> bool {
     let Notice { name, address, minutes, .. } = notice;
     let text = if *minutes == 0 { format!("{name}, IP {address}") } else { format!("{name}, IP {address}, for {minutes} minutes") };
     // As arguments, no shell. A name has no markup in it (clean_name).
@@ -190,8 +201,8 @@ async fn show(notice: &Notice) -> bool {
 mod tests {
     use super::*;
 
-    fn who(ip: &str) -> Who {
-        ("Chrome".into(), ip.into())
+    fn who(id: &str) -> Who {
+        (id.into(), Some(IpAddr::from([10, 0, 0, 1])))
     }
 
     #[test]
@@ -203,9 +214,12 @@ mod tests {
             said.extend(r.step(vec![], Some(who("a")), t + Duration::from_secs(s)).into_iter().map(|(_, m)| (s / 60, m)));
         }
         assert_eq!(said, [(0, 0), (15, 15), (30, 30)]);
-        // From elsewhere: at once.
+        // Another device, at the same address (and whatever its name): at once.
         let later = t + Duration::from_secs(31 * 60 + 1);
         assert_eq!(r.step(vec![], Some(who("b")), later), [(who("b"), 0)]);
+        // The same one from elsewhere, too.
+        let elsewhere = ("b".to_string(), Some(IpAddr::from([10, 0, 0, 2])));
+        assert_eq!(r.step(vec![], Some(elsewhere.clone()), later), [(elsewhere, 0)]);
         // Really over, and begun again: said again.
         assert_eq!(r.step(vec![], Some(who("b")), later + GAP), [(who("b"), 0)]);
     }
@@ -226,37 +240,44 @@ mod tests {
     }
 
     #[test]
-    fn what_was_not_shown_is_tried_again() {
-        let mut o = Outbox::default();
+    fn a_notice_waits_until_it_was_shown() {
+        let n = Notices::default();
         let t = Instant::now();
-        let retry = Duration::from_secs(30);
-        let n = |seq| Notice { seq, name: "Chrome".into(), address: "a".into(), minutes: 0 };
-        o.take(vec![n(1), n(2)], false, None);
-        assert_eq!(o.due(t), Some(&n(1)));
-        o.done(false, t, retry);
-        assert_eq!(o.due(t + Duration::from_secs(29)), None);
-        assert_eq!(o.due(t + retry), Some(&n(1)));
-        o.done(true, t + retry, retry);
-        assert_eq!(o.due(t + retry), Some(&n(2)));
-        // A window runs now: it shows them.
-        o.take(vec![], true, Some(n(0)));
-        assert_eq!(o.due(t + retry * 9), None);
-        // It is closed while somebody is in control: said here, at once and once.
-        o.take(vec![], false, Some(n(0)));
-        assert_eq!(o.due(t), Some(&n(0)));
-        o.done(true, t, retry);
-        o.take(vec![], false, Some(n(0)));
-        assert_eq!(o.due(t), None);
+        n.add("Chrome".into(), "a".into(), 0, t);
+        n.add("Chrome".into(), "b".into(), 0, t);
+        let seqs = |now| n.waiting(now).iter().map(|n| n.seq).collect::<Vec<_>>();
+        // Without a window the agent's own at once; with one, when it does not.
+        assert_eq!(n.own(false, t).unwrap().seq, 1);
+        assert_eq!(n.own(true, t), None);
+        assert_eq!(n.own(true, t + PATIENCE).unwrap().seq, 1);
+        // That a window runs shows nothing yet.
+        assert_eq!(seqs(t), [1, 2]);
+        n.shown("another start", &[1, 2]);
+        assert_eq!(seqs(t), [1, 2]);
+        n.shown(&n.run, &[1]);
+        assert_eq!(seqs(t), [2]);
+        assert_eq!(n.own(false, t).unwrap().seq, 2);
+        assert_eq!(n.waiting(t + Duration::from_secs(7))[0].age, 7);
+        n.shown(&n.run, &[2]);
+        assert_eq!((seqs(t), n.own(false, t)), (vec![], None));
+        assert_ne!(n.run, Notices::default().run);
     }
 
     #[test]
-    fn the_window_is_told_the_last_ones() {
-        let notices = Notices::default();
-        for _ in 0..KEPT * 2 {
-            notices.add(who("a"), 0);
+    fn what_was_shown_makes_room_for_what_was_not() {
+        let n = Notices::default();
+        let t = Instant::now();
+        n.add("first".into(), "a".into(), 0, t);
+        for _ in 1..KEPT {
+            n.add("Chrome".into(), "a".into(), 0, t);
         }
-        let all = notices.all();
-        assert_eq!((all.len(), all[KEPT - 1].seq), (KEPT, KEPT as u64 * 2));
-        assert_ne!(notices.run, Notices::default().run);
+        n.shown(&n.run, &(2..=KEPT as u64).collect::<Vec<_>>());
+        for _ in 0..KEPT - 1 {
+            n.add("later".into(), "b".into(), 0, t);
+        }
+        let waiting = n.waiting(t);
+        assert_eq!((waiting[0].name.as_str(), waiting.len()), ("first", TOLD));
+        let long = Notice { name: "x".repeat(48), address: "x".repeat(45), ..waiting[0].clone() };
+        assert!(serde_json::to_string(&vec![long; TOLD]).unwrap().len() < 16 * 1024);
     }
 }

@@ -65,22 +65,26 @@ ApplicationWindow {
         return who !== "" && state.controlled_from ? who + ", IP " + state.controlled_from : who;
     }
     /// What the agent has to say of who is in control (remind.rs): when it
-    /// begins, also when it is over again, and every quarter of an hour. Shown
-    /// once each. A window just started shows only what is so now.
+    /// begins, also when it is over again, and every quarter of an hour. Each
+    /// is shown once, and the agent told that it was (it shows it otherwise).
     property string noticesOf: ""
-    property int noticeSeen: 0
+    property var noticesSeen: ({})
     function remind(s) {
         if (managing || !s.notices_of) return;
-        var first = noticesOf === "";
-        if (s.notices_of !== noticesOf) { noticesOf = s.notices_of; noticeSeen = 0 }
-        var list = (s.notices || []).filter(n => n.seq > noticeSeen);
-        if (list.length > 0) noticeSeen = list[list.length - 1].seq;
-        if (first) list = s.controlled_by ? list.slice(-1) : [];
-        for (var n of list)
+        if (s.notices_of !== noticesOf) { noticesOf = s.notices_of; noticesSeen = ({}) }
+        var list = s.notices || [];
+        if (list.length === 0) { noticesSeen = ({}); noticesTold = false; return }
+        for (var n of list) {
+            if (noticesSeen[n.seq]) continue;
+            noticesSeen[n.seq] = true;
+            noticesTold = false;
             if (n.minutes === 0) bridge.notify(t("PhoLink: this computer is being controlled", "PhoLink: máy này đang bị điều khiển"), n.name + ", IP " + n.address, 10000);
             else bridge.notify(t("PhoLink: this computer is still being controlled", "PhoLink: máy này vẫn đang bị điều khiển"),
                                n.name + ", IP " + n.address + "\n" + t("For " + n.minutes + " minutes. Open PhoLink to disconnect.", "Đã " + n.minutes + " phút. Mở PhoLink để ngắt."), 15000);
+        }
+        if (!noticesTold) { noticesTold = true; bridge.control(JSON.stringify({ cmd: "notices_shown", run: noticesOf, seqs: list.map(n => n.seq) })) }
     }
+    property bool noticesTold: false
     /// The addresses other devices reach this computer at, IPv4 first.
     function here() {
         var ips = (state.addresses || []).map(a => a.replace(/^https:\/\//, "").replace(/:\d+$/, "").replace(/^\[|\]$/g, ""));
@@ -158,6 +162,8 @@ ApplicationWindow {
                 var asked = r.asked;
                 r = r.answer;
                 if (asked === window.waitingFor) window.waitingFor = "";
+                // (Told again when the agent did not take it.)
+                if (asked === "notices_shown") { if (r.error) window.noticesTold = false; return }
                 if (asked === "chat_lines") { window.chatAsked = false; window.gotLines(r.lines || []); return }
                 if (r.error && asked === "chat") chatText.to = window.state.chat_with || 0;
                 if (r.error) { window.problem = window.said(r.error); if (asked === "new_password") window.inviteNext = false }

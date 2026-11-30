@@ -186,7 +186,7 @@ fn runs_as_system() -> bool {
 /// has the agent's files anyway.
 fn allowed_at_screen(request: &crate::web::control::Request, as_system: bool) -> bool {
     use crate::web::control::Request;
-    !as_system || matches!(request, Request::Status | Request::Disconnect | Request::Chat { .. } | Request::ChatLines { .. })
+    !as_system || matches!(request, Request::Status | Request::Disconnect | Request::Chat { .. } | Request::ChatLines { .. } | Request::NoticesShown { .. })
 }
 
 /// An answer as the window may see it: of a service, not who else's devices
@@ -194,6 +194,11 @@ fn allowed_at_screen(request: &crate::web::control::Request, as_system: bool) ->
 fn at_screen(mut answer: serde_json::Value, as_system: bool) -> serde_json::Value {
     if let Some(fields) = answer.as_object_mut().filter(|_| as_system) {
         fields.retain(|name, _| ["ok", "error", "password", "controlled_by", "controlled_from", "notices", "notices_of", "addresses", "chat", "chat_with", "lines"].contains(&name.as_str()));
+    }
+    // Nor who was here before: another user of this computer may have been
+    // at the screen then.
+    if let Some(list) = answer.get_mut("notices").and_then(|n| n.as_array_mut()).filter(|_| as_system) {
+        list.retain(|n| n["age"].as_u64().is_some_and(|age| age < 60));
     }
     answer
 }
@@ -361,8 +366,8 @@ mod tests {
             assert!(!allowed_at_screen(&r, true), "{r:?}");
             assert!(allowed_at_screen(&r, false), "{r:?}");
         }
-        let status = serde_json::json!({ "password": true, "controlled_by": "x", "controlled_from": "10.0.0.1", "notices": [], "notices_of": "r", "addresses": [], "devices": [1], "pending": { "check": "1" }, "open": true });
-        assert_eq!(at_screen(status.clone(), true), serde_json::json!({ "password": true, "controlled_by": "x", "controlled_from": "10.0.0.1", "notices": [], "notices_of": "r", "addresses": [] }));
+        let status = serde_json::json!({ "password": true, "controlled_by": "x", "controlled_from": "10.0.0.1", "notices": [{ "seq": 1, "age": 60 }, { "seq": 2, "age": 59 }, { "seq": 3 }], "notices_of": "r", "addresses": [], "devices": [1], "pending": { "check": "1" }, "open": true });
+        assert_eq!(at_screen(status.clone(), true), serde_json::json!({ "password": true, "controlled_by": "x", "controlled_from": "10.0.0.1", "notices": [{ "seq": 2, "age": 59 }], "notices_of": "r", "addresses": [] }));
         assert_eq!(at_screen(status.clone(), false), status);
         assert!(allowed_at_screen(&Status, true) && allowed_at_screen(&Disconnect, true));
     }

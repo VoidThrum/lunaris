@@ -40,6 +40,8 @@ const COOKIE: &str = "__Host-lm";
 /// asked about it again, at first and at most.
 const ASK_AGAIN: Duration = Duration::from_secs(30);
 const ASK_AGAIN_MAX: Duration = Duration::from_secs(3600);
+/// Takings of control kept until they are told (half a second).
+const MAX_BEGAN: usize = 64;
 /// Open WebSockets of one device.
 const MAX_PER_DEVICE: usize = 4;
 const SLOW_EVERY: Duration = Duration::from_secs(1);
@@ -66,7 +68,9 @@ struct Control {
     turn: u64,
     last_device: String,
     /// Each taking of control, until it was told (remind.rs).
-    began: std::collections::VecDeque<(String, Option<IpAddr>)>,
+    began: Vec<super::remind::Who>,
+    /// How many did not fit there.
+    began_more: usize,
     /// Open connection -> its device, and where it comes from.
     open: HashMap<String, (String, IpAddr)>,
     /// The connection the person here is being asked about.
@@ -196,9 +200,14 @@ impl Controller {
             control.turn = another_turn(control.turn);
         }
         let from = control.open.get(conn).map(|(_, from)| *from);
-        control.began.push_back((device.into(), from));
-        while control.began.len() > 64 {
-            control.began.pop_front();
+        let who = (device.to_string(), from);
+        // (Each once: one that comes and goes does not push others out.)
+        if !control.began.contains(&who) {
+            if control.began.len() < MAX_BEGAN {
+                control.began.push(who);
+            } else {
+                control.began_more += 1;
+            }
         }
         control.holder = Some(Holder { device: device.into(), conn: conn.into(), tx: tx.clone(), close: None });
         Ok(replaced)
@@ -238,9 +247,10 @@ impl Controller {
         self.lock().holder.as_ref().map(|h| h.device.clone())
     }
 
-    /// Who took control since the last time.
-    pub fn began(&self) -> Vec<(String, Option<IpAddr>)> {
-        self.lock().began.drain(..).collect()
+    /// Who took control since the last time, and how many more.
+    pub fn began(&self) -> (Vec<super::remind::Who>, usize) {
+        let mut control = self.lock();
+        (std::mem::take(&mut control.began), std::mem::take(&mut control.began_more))
     }
 
     /// And where the connection in control comes from: of that very one, a
@@ -249,7 +259,7 @@ impl Controller {
         self.holder()?.1
     }
 
-    fn holder(&self) -> Option<(String, Option<IpAddr>)> {
+    pub fn holder(&self) -> Option<super::remind::Who> {
         let control = self.lock();
         let holder = control.holder.as_ref()?;
         Some((holder.device.clone(), control.open.get(&holder.conn).map(|(_, from)| *from)))
@@ -299,11 +309,10 @@ impl Web {
 
     /// Who is in control, by name, and from where.
     pub fn in_control(&self) -> Option<(String, String)> {
-        let (id, from) = self.controller.holder()?;
-        Some(self.who(id, from))
+        Some(self.who(self.controller.holder()?))
     }
 
-    pub(super) fn who(&self, id: String, from: Option<IpAddr>) -> (String, String) {
+    pub(super) fn who(&self, (id, from): super::remind::Who) -> (String, String) {
         let name = self.access.devices().into_iter().find(|d| d.id == id).map(|d| d.name).unwrap_or(id);
         (name, from.map(|ip| ip.to_string()).unwrap_or_default())
     }
@@ -1439,6 +1448,30 @@ mod tests {
         }
     }
 
+    /// One that comes and goes does not push another's notice out; what does
+    /// not fit is counted.
+    #[test]
+    fn no_taking_of_control_goes_unsaid() {
+        let c = Controller::default();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let take = |device: &str, from: [u8; 4]| {
+            c.enter("x", device, IpAddr::from(from));
+            c.claim(device, "x", &tx, None).unwrap();
+            c.leave("x");
+        };
+        take("quiet", [10, 0, 0, 1]);
+        for _ in 0..MAX_BEGAN * 3 {
+            take("noisy", [10, 0, 0, 2]);
+        }
+        let (began, more) = c.began();
+        assert_eq!((began.len(), began[0].0.as_str(), more), (2, "quiet", 0));
+        for n in 0..MAX_BEGAN as u8 + 5 {
+            take("wandering", [10, 0, 1, n]);
+        }
+        let (began, more) = c.began();
+        assert_eq!((began.len(), more), (MAX_BEGAN, 5));
+    }
+
     #[tokio::test]
     async fn the_chat_is_for_the_one_in_control() {
         use super::super::control::{answer, Request};
@@ -1480,8 +1513,8 @@ mod tests {
         assert_eq!(s.web.in_control().unwrap().1, "127.0.0.1");
         s.web.controller.leave("elsewhere");
         // Written down when it happened, whatever came after.
-        assert_eq!(s.web.controller.began(), [(a.id.clone(), Some(IpAddr::from([127, 0, 0, 1])))]);
-        assert!(s.web.controller.began().is_empty());
+        assert_eq!(s.web.controller.began(), (vec![(a.id.clone(), Some(IpAddr::from([127, 0, 0, 1])))], 0));
+        assert_eq!(s.web.controller.began(), (vec![], 0));
         // Back: to the one in control only.
         assert_eq!(answer(&s.web, Request::Chat { text: " hello there ".into(), to: s.web.controller.turn() })["ok"], true);
         assert!(matches!(told(&mut wa).await, Some(SignalingMessage::Chat { text, id, .. }) if text == "hello there" && id.is_empty()));

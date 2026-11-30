@@ -120,27 +120,27 @@ TestCase {
     }
 
     function test_nobodyIsControlledWithoutKnowing() {
-        const one = { seq: 1, name: "Chrome (Android)", address: "100.64.0.9", minutes: 0 };
-        const two = { seq: 2, name: "Chrome (Linux)", address: "10.0.0.7", minutes: 15 };
-        const old = { seq: 0, name: "gone", address: "x", minutes: 0 };
-        // Just started: what is so now, not what was.
+        const one = { seq: 1, name: "Chrome (Android)", address: "100.64.0.9", minutes: 0, age: 0 };
+        const two = { seq: 2, name: "Chrome (Linux)", address: "10.0.0.7", minutes: 15, age: 0 };
+        // Also one that is over already, and one from before this window.
         ready({ notices: [one], notices_of: "r1" });
-        tryCompare(window, "noticeSeen", 1);
-        compare(bridge.notified, "");
-        // One that is over already when this looks.
+        tryVerify(() => bridge.notified.indexOf("PhoLink") === 0 && bridge.notified.indexOf("Chrome (Android), IP 100.64.0.9") > 0);
+        compare(JSON.stringify(last()), JSON.stringify({ cmd: "notices_shown", run: "r1", seqs: [1] }));
         ready({ notices: [one, two], notices_of: "r1" });
-        tryVerify(() => bridge.notified.indexOf("PhoLink") === 0 && bridge.notified.indexOf("Chrome (Linux), IP 10.0.0.7") > 0);
+        tryVerify(() => bridge.notified.indexOf("Chrome (Linux), IP 10.0.0.7") > 0);
         verify(bridge.notified.indexOf("15") > 0);
-        // Once.
-        bridge.notified = "";
-        wait(1200); compare(bridge.notified, "");
+        compare(last().seqs.join(), "1,2");
+        // Shown once, and told once while the answer is awaited.
+        bridge.notified = ""; bridge.asked = [];
+        wait(1200); compare(bridge.notified, ""); compare(bridge.asked.length, 0);
+        // The agent did not take it: told again, not shown again.
+        bridge.answer("notices_shown", { error: "not running" });
+        tryVerify(() => bridge.asked.length === 1 && last().cmd === "notices_shown");
+        compare(bridge.notified, ""); compare(window.problem, "");
         // The agent started again: its numbers begin anew.
         ready({ notices: [one], notices_of: "r2" });
         tryVerify(() => bridge.notified.indexOf("100.64.0.9") > 0);
-        // A window that starts in the middle says so.
-        window.noticesOf = ""; bridge.notified = "";
-        ready({ controlled_by: "Chrome (Android)", controlled_from: "100.64.0.9", notices: [one], notices_of: "r2" });
-        tryVerify(() => bridge.notified.indexOf("100.64.0.9") > 0);
+        compare(last().run, "r2");
     }
 
     function test_whereItIsReached() {
