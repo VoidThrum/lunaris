@@ -86,6 +86,11 @@ test('one character with a great many marks on it, repeated', async () => {
   const x = made();
   const time = await held(() => x.write(`A${'́'.repeat(8000)}${'\x1b[2147483647b'.repeat(100)}`));
   assert.ok(time < LIMIT, String(time));
+  await x.write(`\x1bc\x1b[2J\x1b[He${'\u0301'.repeat(50)}`);
+  for (let i = 0; i < 20; i++) await x.write('\u0301'.repeat(8000));
+  await x.write('x\u0301\u0323');
+  const cell = (n) => x.term.buffer.active.getLine(0).getCell(n).getChars();
+  assert.deepEqual([cell(0).length, cell(1)], [33, 'x\u0301\u0323']);
   x.term.dispose();
 });
 

@@ -12,6 +12,8 @@ export const SLICE = 16;
 const COLOURS = 256;
 const COLOUR_TEXT = 16 * 1024;
 
+const MARKS = 32;
+
 const TEXT = 0;
 const ESC = 1;
 const OSC = 2;
@@ -144,6 +146,20 @@ export const guard = (term) => {
       core._parseStack.paused = false;
       return undefined;
     }
+  };
+  // Marks on one character: more than anybody writes are left out (they would
+  // all have to be laid out again each time the line is drawn).
+  const print = core.print;
+  let marks = 0;
+  core.print = (data, start, end) => {
+    let n = start;
+    for (let i = start; i < end; i++) {
+      const code = data[i];
+      if (code < 0x300 || term._core.unicodeService.wcwidth(code)) marks = 0;
+      else if (++marks > MARKS) continue;
+      data[n++] = code;
+    }
+    print.call(core, data, start, n);
   };
   for (const id of ESCAPES) term.parser.registerEscHandler(named(id), turn);
   for (const id of COLOUR) {
