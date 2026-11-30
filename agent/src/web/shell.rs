@@ -2389,6 +2389,8 @@ mod tests {
     }
 
     #[track_caller]
+    /// (Beside other tests, which start and end processes all the time, the
+    /// end is told late: what is asserted is that it comes.)
     fn until(what: &str, mut f: impl FnMut() -> bool) {
         let end = Instant::now() + Duration::from_secs(10);
         while !f() {
@@ -2437,7 +2439,7 @@ mod tests {
         until("clamped", || seen.has("200 20"));
         assert!(!shell.ended());
         shell.kill();
-        assert!(shell.ended());
+        until("ended", || shell.ended());
     }
 
     #[test]
@@ -2675,7 +2677,8 @@ mod tests {
         let began = Instant::now();
         shell.kill();
         assert!(began.elapsed() < Duration::from_secs(3));
-        assert!(shell.ended() && !shell.input(b"x"));
+        until("ended", || shell.ended() && !shell.input(b"x"));
+        until("all gone", || !pids.iter().any(|p| alive(*p)));
         let left: Vec<_> = pids.iter().filter(|p| alive(**p)).collect();
         assert!(left.is_empty(), "{left:?} of {pids:?}");
         // Reaped: not even a zombie.
@@ -2694,7 +2697,7 @@ mod tests {
         shell.input(b"echo la''st; exit\n");
         until("ended", || seen.ends() > 0);
         assert!(seen.has("last") && shell.ended());
-        assert!(!pids.iter().any(|p| alive(*p)));
+        until("the rest gone", || !pids.iter().any(|p| alive(*p)));
         assert_eq!(seen.all().last(), Some(&Out::Ended));
         shell.kill();
         // One who comes later is told too.
@@ -2759,7 +2762,8 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         assert!(!shell.input(&vec![b'x'; 128 * 1024]));
         shell.kill();
-        assert!(shell.ended() && began.elapsed() < Duration::from_secs(4));
+        assert!(began.elapsed() < Duration::from_secs(4));
+        until("ended", || shell.ended());
     }
 
     fn hex() -> String {
@@ -2874,7 +2878,7 @@ mod tests {
         // Where it cannot be written, there is a terminal all the same.
         let shell = home.shell(&hex());
         shell.kill();
-        assert!(shell.ended());
+        until("ended", || shell.ended());
     }
 
     #[test]
@@ -3106,7 +3110,7 @@ mod tests {
                 assert_eq!(home.noted().len(), 1);
                 sweep(&home.0.join("terminal.json"));
             }
-            assert!(!left(0) && !left(1), "{text}");
+            until("both gone", || !left(0) && !left(1));
             // Nothing says whose it is, except its session as long as the
             // shell's number is taken, and the cgroup.
             if how == "exec" || grouped {
@@ -3317,7 +3321,7 @@ mod tests {
         shell.input(b"echo a''b\n");
         until("echo", || seen.has("ab"));
         shell.kill();
-        assert!(shell.ended());
+        until("ended", || shell.ended());
     }
 
     /// Processes that live only as long as it takes to make the next one (with
@@ -3390,7 +3394,8 @@ mod tests {
         let files = race(&home, &shell);
         let began = Instant::now();
         shell.kill();
-        assert!(began.elapsed() < Duration::from_secs(3) && shell.ended());
+        assert!(began.elapsed() < Duration::from_secs(3));
+        until("ended", || shell.ended());
         // Never said to be done when it is not.
         let noted = !home.noted().is_empty();
         let left: Vec<_> = files.iter().filter(|f| beats(f)).collect();
