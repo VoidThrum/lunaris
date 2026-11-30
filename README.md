@@ -47,7 +47,7 @@ After that, open [voidthrum.github.io/pholink](https://voidthrum.github.io/pholi
 
 ### You are told when somebody is in control
 
-When a device takes control, the PhoLink icon in the tray blinks red for as long as it lasts, and a yellow banner appears at the top left of the controlled computer's screen. The banner gives the name and the IP address of the device and has a "Disconnect" button. It goes after 15 seconds, or when you close it, and comes back every 15 minutes. PhoLink draws it itself, so it also appears when the desktop's notifications are off.
+When a device takes control, the PhoLink icon in the tray blinks red for as long as it lasts, and a yellow banner appears at the top left of the controlled computer's screen. The banner gives the name and the IP address of the device and has a "Disconnect" button. It appears at every connection, goes after 15 seconds or when you close it, and comes back every 15 minutes. PhoLink draws it itself. It is not a desktop notification, so it also appears when those are off.
 
 <img src="docs/images/11-warning.png" width="380" alt="The banner on the controlled computer">
 

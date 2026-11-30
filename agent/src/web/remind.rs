@@ -12,9 +12,12 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 const EVERY: Duration = Duration::from_secs(15 * 60);
-/// Away for less than this is not away: neither said again when it is back,
-/// nor does the quarter of an hour begin anew.
+/// Away for less than this is not away: the quarter of an hour does not begin
+/// anew.
 const GAP: Duration = Duration::from_secs(60);
+/// Each connecting is said, but not more often than this of the same (what was
+/// said then is still on the screen).
+const AGAIN: Duration = Duration::from_secs(10);
 /// Notices kept (shown ones go first, then those of the device that has most,
 /// counted in another of its own); and told the window at once (a line of
 /// its channel is 64 KiB).
@@ -45,13 +48,17 @@ impl Reminder {
     pub fn step(&mut self, began: Vec<Who>, has: Option<Who>, now: Instant) -> Vec<(Who, u64)> {
         self.0.retain(|_, s| now.duration_since(s.seen) < GAP);
         let mut said = Vec::new();
-        for who in began.into_iter().chain(has) {
+        let began = began.into_iter().map(|who| (who, true));
+        for (who, connected) in began.chain(has.map(|who| (who, false))) {
             match self.0.get_mut(&who) {
                 Some(spell) => {
                     spell.seen = now;
                     if now.duration_since(spell.said) >= EVERY {
                         spell.said = now;
                         said.push((who, now.duration_since(spell.since).as_secs() / 60));
+                    } else if connected && now.duration_since(spell.said) >= AGAIN {
+                        spell.said = now;
+                        said.push((who, 0));
                     }
                 }
                 None => {
@@ -311,18 +318,24 @@ mod tests {
     }
 
     #[test]
-    fn one_of_a_moment_is_said_and_leaving_for_a_moment_hides_nothing() {
+    fn each_connecting_is_said() {
         let mut r = Reminder::default();
         let t = Instant::now();
+        let at = |s: u64| t + Duration::from_secs(s);
         // Nobody has it any more when this looks.
         assert_eq!(r.step(vec![who("a"), who("b")], None, t), [(who("a"), 0), (who("b"), 0)]);
-        // In and out all the time: not said each time, and the quarter runs.
-        let mut said = Vec::new();
-        for s in 1..=1000 {
-            let began = if s % 20 == 0 { vec![who("a")] } else { vec![] };
-            said.extend(r.step(began, None, t + Duration::from_secs(s)));
-        }
-        assert_eq!(said, [(who("a"), 15)]);
+        // Back after a while, also a short one.
+        assert_eq!(r.step(vec![who("a")], Some(who("a")), at(20)), [(who("a"), 0)]);
+        // There all the time: nothing new.
+        assert_eq!(r.step(vec![], Some(who("a")), at(40)), []);
+        // In and out without end: said, but not each time.
+        let mut r = Reminder::default();
+        let said: usize = (0..100).map(|s| r.step(vec![who("a")], None, at(s)).len()).sum();
+        assert_eq!(said, 10);
+        // One that is there for a quarter of an hour after that is said to be.
+        let minutes: Vec<u64> = (100..100 + 16 * 60).flat_map(|s| r.step(vec![], Some(who("a")), at(s))).map(|(_, m)| m).collect();
+        assert_eq!(minutes.len(), 1);
+        assert!(minutes[0] >= 15);
     }
 
     #[test]

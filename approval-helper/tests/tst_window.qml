@@ -122,40 +122,53 @@ TestCase {
     function test_nobodyIsControlledWithoutKnowing() {
         const one = { seq: 1, name: "Chrome (Android)", address: "100.64.0.9", minutes: 0, age: 0 };
         const two = { seq: 2, name: "Chrome (Linux)", address: "10.0.0.7", minutes: 15, age: 0, more: 3 };
-        // The desktop shows no notifications, and this one's banner is not drawn:
-        // not said to be shown.
-        bridge.tray = false;
+        const told = () => bridge.asked.filter(a => a.cmd === "notices_shown");
+        // Not drawn: not said to be shown.
         window.alert.counting = false;
         ready({ notices: [one], notices_of: "r1" });
         wait(1200);
-        compare(bridge.asked.filter(a => a.cmd === "notices_shown").length, 0);
-        // Drawn: shown, whatever the desktop does with notifications.
+        compare(told().length, 0);
         window.alert.counting = true; window.alert.say();
-        tryVerify(() => bridge.asked.filter(a => a.cmd === "notices_shown").length === 1);
-        bridge.tray = true;
-        window.noticesOf = ""; bridge.asked = [];
-        // Also one that is over already, and one from before this window.
-        ready({ notices: [one], notices_of: "r1" });
-        tryVerify(() => bridge.notified.indexOf("PhoLink") === 0 && bridge.notified.indexOf("Chrome (Android), IP 100.64.0.9") > 0);
-        tryVerify(() => JSON.stringify(last()) === JSON.stringify({ cmd: "notices_shown", run: "r1", seqs: [1] }));
+        tryVerify(() => told().length === 1);
+        compare(JSON.stringify(last()), JSON.stringify({ cmd: "notices_shown", run: "r1", seqs: [1] }));
+        // Nothing of it goes through the desktop's notifications.
+        compare(bridge.notified, "");
         ready({ notices: [one, two], notices_of: "r1" });
-        tryVerify(() => bridge.notified.indexOf("Chrome (Linux), IP 10.0.0.7") > 0);
-        verify(bridge.notified.indexOf("15") > 0);
-        verify(bridge.notified.indexOf("10.0.0.7, ") > 0 && bridge.notified.indexOf("3") > 0);
         tryVerify(() => last().seqs.join() === "1,2");
         // Shown once, and told once while the answer is awaited.
-        bridge.notified = ""; bridge.asked = [];
-        wait(1200); compare(bridge.notified, ""); compare(bridge.asked.length, 0);
+        window.alert.hide(); bridge.asked = [];
+        wait(1200); verify(!window.alert.visible); compare(told().length, 0);
         // The agent did not take it: told again, not shown again.
         bridge.answer("notices_shown", { error: "not running" });
-        tryVerify(() => bridge.asked.length === 1 && last().cmd === "notices_shown");
-        compare(bridge.notified, ""); compare(window.problem, "");
+        tryVerify(() => told().length === 1);
+        verify(!window.alert.visible); compare(window.problem, "");
+        const text = window.noticeText(two);
+        verify(text.indexOf("10.0.0.7, ") > 0 && text.indexOf("3") > 0 && text.indexOf("15") > 0);
         verify(window.noticeWho(one).indexOf("(") === window.noticeWho(one).lastIndexOf("("));
         verify(window.noticeWho({ name: "x", address: "y", age: 720, more: 0 }).indexOf("(12 ") > 0);
         // The agent started again: its numbers begin anew.
         ready({ notices: [one], notices_of: "r2" });
-        tryVerify(() => bridge.notified.indexOf("100.64.0.9") > 0);
+        tryVerify(() => window.alert.visible);
         tryVerify(() => last().run === "r2");
+        compare(bridge.notified, "");
+    }
+
+    function test_anUpgrade() {
+        // Not in the middle of something.
+        window.step = "confirm"; bridge.isReplaced = true;
+        wait(1200); compare(bridge.startedAgain.length, 0);
+        window.step = "";
+        tryVerify(() => bridge.startedAgain.length === 1);
+        compare(bridge.startedAgain[0], true);
+        // Nor while the warning is there, or a password to be written down.
+        window.hide();
+        window.secret = "made"; bridge.isReplaced = true;
+        wait(1200); compare(bridge.startedAgain.length, 1);
+        window.secret = ""; window.alert.say();
+        wait(1200); compare(bridge.startedAgain.length, 1);
+        window.alert.hide();
+        tryVerify(() => bridge.startedAgain.length === 2);
+        compare(bridge.startedAgain[1], false);
     }
 
     function test_theBanner() {

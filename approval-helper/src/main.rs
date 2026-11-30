@@ -23,6 +23,7 @@ mod firewall;
 mod helper;
 mod manage;
 mod pending;
+mod renew;
 mod tray;
 
 fn main() -> std::process::ExitCode {
@@ -32,6 +33,7 @@ fn main() -> std::process::ExitCode {
         .with(tracing_subscriber::EnvFilter::new(std::env::var("RUST_LOG").unwrap_or_else(|_| "info".into())))
         .with(tracing_subscriber::fmt::layer().with_writer(std::io::stderr))
         .try_init();
+    renew::watch();
     if manage::managing() {
         manage::prepare();
     } else if std::env::args().any(|a| a == "--show") {

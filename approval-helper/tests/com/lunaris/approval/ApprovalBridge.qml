@@ -22,5 +22,9 @@ QtObject {
     function openFirewall() {}
     property string notified: ""
     property bool tray: true
+    property bool isReplaced: false
+    property var startedAgain: []
+    function replaced() { return isReplaced }
+    function startAgain(show) { startedAgain = startedAgain.concat([show]); isReplaced = false }
     function notify(title, text, ms) { if (tray) notified = title + " " + text; return tray }
 }

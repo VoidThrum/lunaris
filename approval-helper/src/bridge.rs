@@ -73,6 +73,13 @@ pub mod qobject {
         #[qinvokable]
         fn open_firewall(self: &ApprovalBridge);
 
+        /// Whether this program was replaced by an upgrade (renew.rs).
+        #[qinvokable]
+        fn replaced(self: &ApprovalBridge) -> bool;
+
+        #[qinvokable]
+        fn start_again(self: &ApprovalBridge, show: bool);
+
         /// A notification from the tray icon (qt_app.cpp); false: there is none.
         #[qinvokable]
         fn notify(self: &ApprovalBridge, title: &QString, text: &QString, timeout_ms: i32) -> bool;
@@ -125,6 +132,14 @@ impl qobject::ApprovalBridge {
 
     pub fn open_firewall(&self) {
         crate::firewall::open();
+    }
+
+    pub fn replaced(&self) -> bool {
+        crate::renew::replaced()
+    }
+
+    pub fn start_again(&self, show: bool) {
+        crate::renew::start_again(show);
     }
 
     pub fn notify(&self, title: &QString, text: &QString, timeout_ms: i32) -> bool {

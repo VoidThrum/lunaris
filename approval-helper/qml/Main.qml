@@ -77,11 +77,7 @@ ApplicationWindow {
         var list = s.notices || [];
         if (list.length === 0) { noticesSeen = ({}); noticesTold = false; return }
         var fresh = list.filter(n => !noticesSeen[n.seq] && noticesDrawing.indexOf(n.seq) < 0);
-        for (var n of fresh) {
-            bridge.notify(n.minutes === 0 ? t("PhoLink: this computer is being controlled", "PhoLink: máy này đang bị điều khiển")
-                                          : t("PhoLink: this computer is still being controlled", "PhoLink: máy này vẫn đang bị điều khiển"), noticeText(n), 10000);
-            bannerLines.append({ line: noticeText(n) });
-        }
+        for (var n of fresh) bannerLines.append({ line: noticeText(n) });
         if (fresh.length > 0) {
             noticesDrawing = noticesDrawing.concat(fresh.map(n => n.seq));
             banner.say();
@@ -119,6 +115,10 @@ ApplicationWindow {
         while (chatLines.count > 200) chatLines.remove(0);
         if (news !== "") { if (!visible) show(); raise(); bridge.notify(t("New message", "Tin nhắn mới"), news, 6000) }
     }
+    /// Nothing is under way here that starting again would lose.
+    function idle() {
+        return step === "" && secret === "" && waitingFor === "" && !state.pending && !banner.visible && !dialog.opened && chatText.text === "" && own.text === "";
+    }
     function bringUp() { show(); raise(); requestActivate() }
     function copy(text, what) { clipText.text = text; clipText.selectAll(); clipText.copy(); clipText.text = ""; copied = what }
     function leave() { step = ""; link = ""; links = []; shown = ""; copied = "" }
@@ -148,6 +148,7 @@ ApplicationWindow {
         triggeredOnStart: true
         onTriggered: {
             if (bridge.showWanted()) window.bringUp();
+            if (window.idle() && bridge.replaced()) bridge.startAgain(window.visible);
             window.firewall = bridge.firewallWanted();
             var s = window.parse(bridge.status());
             if (s) {
