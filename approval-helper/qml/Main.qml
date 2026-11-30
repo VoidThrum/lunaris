@@ -53,6 +53,19 @@ ApplicationWindow {
         bridge.control(JSON.stringify(request));
     }
     function parse(text) { try { return JSON.parse(text) } catch (e) { return null } }
+    function date(secs) { return secs ? Qt.formatDateTime(new Date(secs * 1000), "yyyy-MM-dd hh:mm") : "-" }
+    /// Whether a paired device is here now, or when it was.
+    function whenSeen(d) {
+        if (d.control) return t("Controlling now", "Đang điều khiển");
+        if (d.connected) return t("Connected now", "Đang kết nối");
+        return d.last_used ? t("Last connected: ", "Kết nối lần cuối: ") + date(d.last_used) : t("Not connected yet", "Chưa kết nối lần nào");
+    }
+    /// Who is in control, and from where (not told where others manage it).
+    function controlling() {
+        var who = state.controlled_by || "";
+        for (var d of state.devices || []) if (d.control && d.address) return who + " (" + d.address + ")";
+        return who;
+    }
     /// Lines of the chat. (A notification says only whom they are from: some
     /// desktops take its text for markup.) New ones of the other side bring the window up, but
     /// do not take the keyboard from whoever types elsewhere.
@@ -226,7 +239,7 @@ ApplicationWindow {
                             font.pixelSize: 17; font.weight: Font.DemiBold; color: Theme.textStrong
                             text: window.state.controlled_by ? window.t("Being controlled", "Đang bị điều khiển") : window.answered ? window.t("Ready", "Sẵn sàng") : window.t("PhoLink is not running", "PhoLink chưa chạy")
                         }
-                        Label { visible: text !== ""; color: Theme.textMuted; text: window.state.controlled_by || "" }
+                        Label { visible: text !== ""; color: Theme.textMuted; text: window.controlling() }
                     }
                     Press { visible: !!window.state.controlled_by; text: window.t("Disconnect", "Ngắt"); bad: true; onClicked: window.ask({ cmd: "disconnect" }) }
                 }
@@ -418,7 +431,14 @@ ApplicationWindow {
                         required property var modelData
                         property bool sure: false
                         Layout.fillWidth: true
-                        Label { text: device.modelData.name; font.pixelSize: 14 }
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+                            Label { objectName: "deviceName"; text: device.modelData.name; font.pixelSize: 14; font.bold: true; Layout.fillWidth: true }
+                            Label { objectName: "deviceAddress"; text: "IP: " + (device.modelData.address || window.t("known after it connects again", "biết khi nó kết nối lại")); Layout.fillWidth: true }
+                            Label { objectName: "deviceNow"; text: window.whenSeen(device.modelData); color: device.modelData.connected ? Theme.success : Theme.textMuted; Layout.fillWidth: true }
+                            Label { text: window.t("Added: ", "Thêm lúc: ") + window.date(device.modelData.added) + "   ID: " + String(device.modelData.id).slice(0, 8); color: Theme.textMuted; Layout.fillWidth: true }
+                        }
                         Press {
                             text: device.sure ? window.t("Really remove?", "Xóa thật?") : window.t("Remove", "Xóa")
                             bad: device.sure

@@ -128,7 +128,8 @@ pub fn devices(config_path: &str) -> Res<()> {
         println!("No devices. `pholink pair` adds one.");
     }
     for d in devices {
-        println!("{}  {}", plain(&d["id"]), plain(&d["name"]));
+        let now = if d["control"] == true { "in control" } else if d["connected"] == true { "connected" } else { "" };
+        println!("{}  {}  {}  {now}", plain(&d["id"]), plain(&d["name"]), plain(&d["address"]));
     }
     Ok(())
 }

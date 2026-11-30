@@ -67,6 +67,12 @@ pub fn fingerprint_matches(typed: &str, cert: &str) -> bool {
     typed.len() >= 16 && cert.starts_with(&typed)
 }
 
+/// A paired device, for the administrator here.
+fn of_device(web: &Web, d: &super::access::Device, holder: Option<&str>) -> Value {
+    json!({ "id": d.id, "name": d.name, "added": d.added, "last_used": d.last_used, "address": d.address,
+        "connected": web.controller.connected(&d.id), "control": holder == Some(d.id.as_str()) })
+}
+
 pub fn answer(web: &Web, request: Request) -> Value {
     let done = |r: Result<(), String>| match r {
         Ok(()) => json!({ "ok": true }),
@@ -133,7 +139,8 @@ pub fn answer(web: &Web, request: Request) -> Value {
         Request::Pending => json!({ "pending": web.access.pending(now), "open": web.access.pairing_open(now) || web.access.link_open(now) }),
         Request::Answer { check, accept } => done(web.access.answer(&check, accept, now)),
         Request::Devices => {
-            let devices: Vec<Value> = web.access.devices().into_iter().map(|d| json!({ "id": d.id, "name": d.name, "added": d.added, "last_used": d.last_used })).collect();
+            let holder = web.controller.device();
+            let devices: Vec<Value> = web.access.devices().iter().map(|d| of_device(web, d, holder.as_deref())).collect();
             json!({ "devices": devices })
         }
         Request::Revoke { id } => done(web.access.revoke(&id)),
@@ -167,8 +174,9 @@ pub fn answer(web: &Web, request: Request) -> Value {
         }
         Request::Status => {
             let known = web.access.devices();
-            let controlled_by = web.controller.device().map(|id| known.iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or(id));
-            let devices: Vec<Value> = known.iter().map(|d| json!({ "id": d.id, "name": d.name, "last_used": d.last_used })).collect();
+            let holder = web.controller.device();
+            let controlled_by = holder.clone().map(|id| known.iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or(id));
+            let devices: Vec<Value> = known.iter().map(|d| of_device(web, d, holder.as_deref())).collect();
             let addresses = web.addresses.lock().unwrap_or_else(|p| p.into_inner()).clone();
             json!({ "password": web.access.has_password(), "chat": web.chat.last(), "chat_with": web.controller.turn(), "clipboard": web.clipboard.load(std::sync::atomic::Ordering::Relaxed), "controlled_by": controlled_by, "addresses": addresses, "devices": devices, "pending": web.access.pending(now), "open": web.access.pairing_open(now) || web.access.link_open(now) })
         },

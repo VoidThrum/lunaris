@@ -66,6 +66,30 @@ pub struct Device {
     pub added: u64,
     #[serde(default)]
     pub last_used: u64,
+    /// Where it last connected from ("": not known). For the person here to
+    /// tell devices apart; nothing is decided by it.
+    #[serde(default)]
+    pub address: String,
+    /// When this was last written to the file.
+    #[serde(skip)]
+    saved: u64,
+}
+
+impl Device {
+    /// It is here, at `ip`. Whether that is to be written: at most once an
+    /// hour, or once a minute when it is somewhere else.
+    fn seen(&mut self, ip: IpAddr, unix: u64) -> bool {
+        let address = ip.to_canonical().to_string();
+        let moved = self.address != address;
+        self.address = address;
+        self.last_used = unix;
+        let since = unix.saturating_sub(self.saved);
+        let write = since > 3600 || (moved && since > 60);
+        if write {
+            self.saved = unix;
+        }
+        write
+    }
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -439,6 +463,18 @@ impl Access {
         self.lock().stored.devices.clone()
     }
 
+    /// A signed-in device opened a session from `ip` (a page that comes back
+    /// with its session does not sign in again).
+    pub fn seen(&self, id: &str, ip: IpAddr, unix: u64) {
+        let mut state = self.lock();
+        let Some(device) = state.stored.devices.iter_mut().find(|d| d.id == id) else { return };
+        if device.seen(ip, unix) {
+            if let Err(e) = self.save(&state.stored) {
+                warn!("Web: the list of devices could not be saved: {e}");
+            }
+        }
+    }
+
     /// Removes a device and ends its sessions.
     pub fn revoke(&self, id: &str) -> Result<(), String> {
         let mut state = self.lock();
@@ -526,6 +562,8 @@ impl Access {
             cert: self.cert.clone(),
             added: unix_now(),
             last_used: 0,
+            address: ip.to_canonical().to_string(),
+            saved: 0,
         };
         let pending = Pending { name: device.name.clone(), address: ip.to_canonical().to_string(), check: check.clone() };
         info!("Web: device {:?} from {} waits to be accepted here", pending.name, pending.address);
@@ -707,11 +745,8 @@ impl Access {
 
     fn sign_in(&self, state: &mut State, id: &str, ip: IpAddr, unix: u64, now: Instant) -> Result<String, Denied> {
         let Some(device) = state.stored.devices.iter_mut().find(|d| d.id == id) else { return Err(Denied) };
-        // (Written at most once an hour: signing in is not slowed by the disk.)
-        let write = unix.saturating_sub(device.last_used) > 3600;
-        if write {
-            device.last_used = unix;
-        }
+        // (Seldom written: signing in is not slowed by the disk.)
+        let write = device.seen(ip, unix);
         info!("Web: device {:?} ({}) signed in from {}", device.name, device.id, ip.to_canonical());
         if write {
             if let Err(e) = self.save(&state.stored) {
@@ -840,6 +875,29 @@ pub(crate) mod tests {
         assert!(a.session("x", now).is_none());
         a.logout(&token);
         assert!(a.session(&token, now).is_none());
+    }
+
+    #[tokio::test]
+    async fn where_a_device_connects_from_is_kept() {
+        let a = access();
+        let b = paired(&a).await;
+        let at = || a.devices()[0].clone();
+        assert_eq!(at().address, "192.168.1.20", "where it was paired from");
+        b.login(&a, PW, Instant::now()).await.unwrap();
+        let t = unix_now() + 100;
+        // As the same address, however it is written.
+        a.seen(&b.id, "::ffff:100.64.0.9".parse().unwrap(), t);
+        assert_eq!((at().address.as_str(), at().last_used), ("100.64.0.9", t));
+        a.seen("another", ip(), t + 1);
+        assert_eq!(at().address, "100.64.0.9");
+        // Not written each time, however it moves about.
+        let mut d = at();
+        let writes = (0..60).filter(|n| d.seen(IpAddr::from([10, 0, 0, *n]), t + 1000 + u64::from(*n))).count();
+        assert_eq!(writes, 1);
+        assert_eq!(d.address, "10.0.0.59");
+        // A list of before has none.
+        let old: Device = serde_json::from_str(r#"{"id":"1","name":"Chrome","public_key":"04","cert":"c","added":5}"#).unwrap();
+        assert_eq!(old.address, "");
     }
 
     #[tokio::test]

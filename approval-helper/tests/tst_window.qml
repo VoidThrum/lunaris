@@ -103,6 +103,22 @@ TestCase {
         compare(window.step, "");
     }
 
+    function test_theDevices() {
+        ready({ controlled_by: "Chrome (Android)", devices: [
+            { id: "16e0a72ae54f91ae", name: "Chrome (Android)", address: "100.64.0.9", added: 1796000000, last_used: 1796000100, connected: true, control: true },
+            { id: "c51abced0b358c6a", name: "Chrome (Linux)", address: "", added: 1796000000, last_used: 1796000100, connected: false, control: false }] });
+        tryVerify(() => button("deviceAddress") !== null);
+        compare(button("deviceAddress").text, "IP: 100.64.0.9");
+        compare(button("deviceNow").text, window.t("Controlling now", "Đang điều khiển"));
+        compare(window.controlling(), "Chrome (Android) (100.64.0.9)");
+        const other = window.state.devices[1];
+        verify(window.whenSeen(other).indexOf(window.date(1796000100)) > 0);
+        verify(window.date(1796000100).length === 16);
+        // (A service does not tell the screen's user who there is.)
+        ready({ controlled_by: "x", devices: undefined });
+        tryVerify(() => window.controlling() === "x");
+    }
+
     function test_theChat() {
         verify(!button("chatText") || !button("chatText").visible);
         ready({ controlled_by: "Chrome (Android)", chat: 1, chat_with: 7 });

@@ -221,6 +221,11 @@ impl Controller {
         if control.holder.is_some() { control.turn } else { 0 }
     }
 
+    /// Whether `device` has a connection open.
+    pub fn connected(&self, device: &str) -> bool {
+        self.lock().open.values().any(|d| d == device)
+    }
+
     /// The device in control, for the person at this computer.
     pub fn device(&self) -> Option<String> {
         self.lock().holder.as_ref().map(|h| h.device.clone())
@@ -838,6 +843,7 @@ pub(super) async fn run_session(mut out: Outgoing, incoming: Incoming, shared: S
     let (tx, rx) = mpsc::unbounded_channel::<SignalingMessage>();
     shared.hub.add(conn.clone(), tx.clone());
     let _gone = Gone { shared: shared.clone(), conn: conn.clone() };
+    shared.web.access.seen(&device, peer, unix_now());
     info!("Web: device {device} connected ({conn})");
     // Beside each other: a browser that takes nothing holds up its own
     // messages, never its end.
@@ -1404,12 +1410,17 @@ mod tests {
         let chat = |id: &str, text: &str| SignalingMessage::Chat { target_id: "x".into(), id: id.into(), text: text.into() };
         let (a, b) = (paired(&s.web.access).await, paired(&s.web.access).await);
         let (ca, cb) = (s.cookie(&a).await, s.cookie(&b).await);
+        // (Signed in elsewhere; what counts is where it is now.)
+        s.web.access.seen(&a.id, std::net::IpAddr::from([10, 9, 9, 9]), unix_now());
         let (mut wa, mut wb) = (s.socket(&ca).await, s.socket(&cb).await);
         let status = |v: Option<SignalingMessage>| match v { Some(SignalingMessage::ChatSent { status, .. }) => status, other => format!("{other:?}") };
         // Nobody is in control yet.
         assert!(answer(&s.web, Request::Chat { text: "hi".into(), to: s.web.controller.turn() })["error"].is_string());
         say(&mut wa, chat("a-1", "not yet")).await;
         assert_eq!(status(told(&mut wa).await), "refused");
+        // Who is here, and from where.
+        let here = |s: &Site| answer(&s.web, Request::Status)["devices"].clone();
+        assert_eq!((&here(&s)[0]["connected"], &here(&s)[0]["control"], &here(&s)[0]["address"]), (&true.into(), &false.into(), &"127.0.0.1".into()));
         say(&mut wa, request_session()).await;
         assert!(hears(&mut s.inbound).await.is_some());
         say(&mut wa, chat("a-2", "<b>hello</b>\u{7}")).await;
@@ -1423,6 +1434,7 @@ mod tests {
         let lines = answer(&s.web, Request::ChatLines { after: 0 });
         assert_eq!(lines["lines"].as_array().unwrap().len(), 1);
         assert_eq!((lines["lines"][0]["text"].as_str(), lines["lines"][0]["here"].as_bool()), (Some("<b>hello</b>"), Some(false)));
+        assert_eq!((&here(&s)[0]["control"], &here(&s)[1]["control"]), (&true.into(), &false.into()));
         assert_eq!(answer(&s.web, Request::Status)["chat"], 1);
         // Back: to the one in control only.
         assert_eq!(answer(&s.web, Request::Chat { text: " hello there ".into(), to: s.web.controller.turn() })["ok"], true);
