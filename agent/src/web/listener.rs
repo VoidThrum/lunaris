@@ -167,9 +167,6 @@ impl Controller {
         }
         let of = control.queued.entry(conn.into()).or_insert_with(|| (device.into(), 0, 0));
         (of.1, of.2) = (of.1 + 1, of.2 + bytes);
-        if matches!(sig, SignalingMessage::RequestSession { .. }) {
-            control.heard.insert(conn.into());
-        }
         Queued::Yes
     }
 
@@ -182,6 +179,11 @@ impl Controller {
         if of.1 == 0 {
             control.queued.remove(conn);
         }
+    }
+
+    /// The session logic is about to hear a request of `conn`.
+    fn hears_of(&self, conn: &str) {
+        self.lock().heard.insert(conn.into());
     }
 
     /// Whether the session logic has to be told that `conn` is gone.
@@ -1396,6 +1398,9 @@ fn take(shared: &Shared, who: &Who<'_>, tx: &mpsc::UnboundedSender<SignalingMess
         SignalingMessage::EndSession { .. } => controller.release(conn),
         _ => {}
     }
+    if matches!(sig, SignalingMessage::RequestSession { .. }) {
+        controller.hears_of(conn);
+    }
     let _ = shared.inbound.send(sig);
     Taken::Passed
 }
@@ -2128,6 +2133,35 @@ mod tests {
         assert_eq!((0..500).filter(|_| c.queue("a", &small("web-1")) == Queued::Yes).count(), MAX_QUEUED.0);
         assert_eq!((0..2000).filter(|n| c.queue("a", &small(&format!("web-x{n}"))) == Queued::Yes).count(), MAX_QUEUED_OF_DEVICE.0 - MAX_QUEUED.0);
         assert_eq!((0..5000).filter(|n| c.queue(&format!("d{n}"), &small(&format!("web-y{n}"))) == Queued::Yes).count(), MAX_QUEUED_IN_ALL.0 - MAX_QUEUED_OF_DEVICE.0);
+    }
+
+    /// Refused and gone, again and again, leaves nothing behind; only who
+    /// asked and was heard has an end.
+    #[tokio::test]
+    async fn audit_a_refused_request_leaves_no_end() {
+        let _serial = crate::approval::TEST_SERIAL.lock().await;
+        crate::approval::detach();
+        let mut s = site().await;
+        let (one, two) = (paired(&s.web.access).await, paired(&s.web.access).await);
+        let mut first = s.socket(&s.cookie(&one).await).await;
+        say(&mut first, request_session()).await;
+        assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::RequestSession { .. })));
+        let cookie = s.cookie(&two).await;
+        for _ in 0..3 {
+            let mut other = s.socket(&cookie).await;
+            say(&mut other, request_session()).await;
+            let refused = tokio::time::timeout(Duration::from_secs(3), other.next()).await;
+            assert!(matches!(refused, Ok(Some(Ok(_)))), "{refused:?}");
+            drop(other);
+        }
+        while s.web.controller.connected(&two.id) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(hears(&mut s.inbound).await.is_none());
+        assert!(s.web.controller.lock().queued.len() == 1, "nor is it counted");
+        drop(first);
+        assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::EndSession { .. })));
+        assert!(s.web.controller.lock().heard.is_empty());
     }
 
     /// What is counted is what is held.

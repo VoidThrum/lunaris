@@ -223,10 +223,12 @@ mod tests {
 
     #[test]
     fn audit_whoever_waits_for_input_hears_of_the_end() {
-        for _ in 0..200 {
+        for n in 0..200 {
             let input = Arc::new(Input::default());
             let waits = input.clone();
             let thread = std::thread::spawn(move || waits.next(&waits.keys).is_none());
+            // (Some wait by then, some do not yet.)
+            std::thread::sleep(Duration::from_micros(n * 10));
             input.end();
             let from = Instant::now();
             while !thread.is_finished() {
