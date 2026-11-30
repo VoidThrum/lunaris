@@ -35,9 +35,9 @@ export const message = (what, { origin, cert, device, nonce, bind, more = [] }) 
 };
 
 /** A LAN or VPN address, as the agent takes them (net.rs): a link leads
- *  nowhere else. */
+ *  nowhere else. (No zeros in front: browsers read such numbers as octal.) */
 export const local = (address) => {
-  const v4 = /^(?:::ffff:)?(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/i.exec(address);
+  const v4 = /^(?:::ffff:)?(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})$/i.exec(address);
   if (v4) {
     const [a, b, c, d] = v4.slice(1).map(Number);
     if ([a, b, c, d].some((n) => n > 255)) return false;

@@ -85,8 +85,9 @@ const newKey = async () => {
 
 /** Shows the number and waits for the person at the computer. Worked out
  *  here, from the key made here. */
-const accepted = async (w, request, number, mine) => {
+const accepted = async (w, request, number, mine, old = false) => {
   $('number').textContent = number;
+  $('oldPairing').hidden = !old;
   still(mine);
   show('check');
   for (const until = Date.now() + 600000; mine === turn && Date.now() < until;) {
@@ -203,7 +204,7 @@ const byLink = async (link, mine) => {
     ? await agreed({ publicKey, secret, certs: link.hashes }, asked, (theirs) => w.reveal(asked.request, theirs))
     : asked && { number: await oldNumber(publicKey, secret), bind: '' };
   still(mine);
-  const status = both && await accepted(w, asked.request, both.number, mine);
+  const status = both && await accepted(w, asked.request, both.number, mine, DIRECT && link.version !== 2);
   still(mine);
   if (!status) { await begin(asked ? t('Máy kia đã từ chối, hoặc hết giờ.') : t('Link đã dùng, hết hạn hoặc sai. Xin link mới từ máy kia.')); return; }
   // (The certificate the digits were of, not one that is said afterwards.)

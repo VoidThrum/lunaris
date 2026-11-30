@@ -605,6 +605,7 @@ impl Access {
         };
         let old = std::mem::replace(&mut device.terminal, allowed);
         let saved = self.save(&state.stored);
+        state.unsaved |= saved.is_err() && allowed < old;
         if saved.is_err() && allowed > old {
             if let Some(device) = state.stored.devices.iter_mut().find(|d| d.id == id) {
                 device.terminal = old;
@@ -625,7 +626,9 @@ impl Access {
         // Ended also when the file cannot be written.
         self.end_sessions(&mut state, |s| s.device == id);
         info!("Web: device {:?} ({}) revoked", device.name, device.id);
-        self.save(&state.stored)
+        let saved = self.save(&state.stored);
+        state.unsaved = saved.is_err();
+        saved
     }
 
     // ---- The network ----
@@ -975,6 +978,8 @@ impl Access {
         if let (Err(_), Some(device)) = (&saved, state.stored.devices.iter_mut().find(|d| d.id == id)) {
             device.remembered.allowed = false;
         }
+        // (Less than before, either way.)
+        state.unsaved = saved.is_err();
         saved
     }
 
@@ -1359,6 +1364,15 @@ pub(crate) mod tests {
         assert!(a.pair_reveal(&request, &"00".repeat(32), now + PAIRING_ANSWER).is_err(), "late");
     }
 
+    /// As the page works them out (bind.js), worked out by neither here.
+    #[test]
+    fn the_digits_the_binding_and_the_commitment_are_these() {
+        let t = transcript("k", "s", "c", &["a".into(), "b".into()], "T", "O");
+        assert_eq!(six_digits(&t), "067047");
+        assert_eq!(binding(&t), "2b28650a3c55d6efd400bcdbd45463f192931faffdad9b862e884cf9c5dda452");
+        assert_eq!(commitment("r", "O"), "a77278c7d23d79c5f2ca735a21021e8c33d3ee392c2aa23dbf09296eb64b215c");
+    }
+
     /// What one computer is given is of no use at another, whatever that one
     /// says its certificate, the device's id and the nonce are.
     #[tokio::test]
@@ -1378,6 +1392,19 @@ pub(crate) mod tests {
         let stripped = Browser { key: EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new()).unwrap().as_ref(), &SystemRandom::new()).unwrap(), id: b.id.clone(), bind: b.bind.clone() };
         assert!(a.resume(&token, &nonce, &stripped.sign_resume(ORIGIN, &a.cert, &nonce, &token), ORIGIN, unix_now(), now).is_err());
         assert_ne!(passkey_message("o", "c", "d", "n", "x"), passkey_message("o", "c", "d", "n", "y"));
+        // So is a passkey's answer.
+        use super::super::passkey::{challenge, tests::{Phone, ORIGIN as PAGE}};
+        let phone = Phone::new();
+        a.allow_passkey(&b.id, true).unwrap();
+        let sign = |nonce: &str| b.sign(PAGE, &a.cert, nonce);
+        let nonce = a.nonce(unix_now());
+        a.login(Login { device: &b.id, nonce: &nonce, signature: &sign(&nonce), password: PW, remember: Some(&phone.key()), ..Default::default() }, PAGE, ip(), unix_now(), now).await.unwrap();
+        for (bind, good) in [("", false), (&*"00".repeat(32), false), (&*b.bind, true)] {
+            let nonce = a.nonce(unix_now());
+            let answer = phone.answers(&challenge(&passkey_message(PAGE, &a.cert, &b.id, &nonce, bind)));
+            let got = a.login(Login { device: &b.id, nonce: &nonce, signature: &sign(&nonce), passkey: Some(&answer), ..Default::default() }, PAGE, ip(), unix_now(), now).await;
+            assert_eq!(got.is_ok(), good, "{bind}");
+        }
         // One paired before goes on as it was.
         let old = paired(&a).await;
         assert!(old.bind.is_empty() && old.login(&a, PW, now).await.is_ok());
@@ -1463,6 +1490,28 @@ pub(crate) mod tests {
         assert_eq!(restarted(), "ready", "not written yet");
         a.save_again();
         assert_eq!(restarted(), "expired");
+        // So do a permission taken back, and a device removed.
+        let away = |on: bool| if on { std::fs::rename(&here, &gone).unwrap(); std::fs::write(&here, "").unwrap() } else { std::fs::remove_file(&here).unwrap(); std::fs::rename(&gone, &here).unwrap() };
+        let read = || Access::open(Some(file.clone()), "ab".repeat(32)).unwrap();
+        a.allow_terminal(&b.id, Allowed::Always).unwrap();
+        away(true);
+        assert!(a.allow_terminal(&b.id, Allowed::Off).is_err());
+        away(false);
+        a.save_again();
+        assert_eq!(read().terminal_allowed(&b.id), Allowed::Off);
+        remember();
+        away(true);
+        assert!(a.allow_passkey(&b.id, false).is_err());
+        away(false);
+        a.save_again();
+        assert_eq!(restarted(), "off");
+        let other = paired(&a).await;
+        away(true);
+        assert!(a.allow_terminal(&other.id, Allowed::Always).is_err() && a.terminal_allowed(&other.id) == Allowed::Off, "more is not given");
+        assert!(a.revoke(&other.id).is_err());
+        away(false);
+        a.save_again();
+        assert_eq!(read().devices().len(), 1);
         // The password and what it ends: in one write.
         remember();
         a.set_password("another-long-password").unwrap();

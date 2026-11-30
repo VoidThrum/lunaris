@@ -23,6 +23,7 @@ export const ENGLISH = {
   'Thêm thiết bị này': 'Add this device',
   'Ở máy kia, bấm Cho phép nếu thấy đúng số này:': 'On the other computer, click Allow if it shows this number:',
   'Đang chờ máy kia…': 'Waiting for the other computer…',
+  'Máy này dùng PhoLink bản cũ: người sửa được link trên đường gửi có thể làm hai số giống nhau. Chỉ bấm Cho phép nếu địa chỉ IP hiện ở máy đó đúng là của thiết bị này, hoặc cập nhật PhoLink ở máy đó rồi xin link mới.': 'This computer runs an older PhoLink: somebody who can change the link on its way can make both numbers the same. Click Allow only if the IP address shown there is the one of this device, or update PhoLink there and ask for a new link.',
   'Hiện mật khẩu': 'Show password',
   'Quên mật khẩu?': 'Forgot the password?',
   'Ở máy kia: mở PhoLink, bấm Đổi mật khẩu.': 'On the other computer: open PhoLink and click Change password.',
