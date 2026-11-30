@@ -2179,7 +2179,10 @@ mod tests {
                             tokio::time::sleep(Duration::from_millis(5)).await;
                         }
                         assert!(alive(&pid));
+                        let token = r.cookie.split_once('=').unwrap().1;
+                        assert!(web.access.peek(token, Instant::now()).is_some());
                         drop(answer(&web, Ask::Disconnect));
+                        assert!(web.access.peek(token, Instant::now()).is_none(), "it has to sign in again");
                     }
                     _ => {
                         let two = paired(&web.access).await;

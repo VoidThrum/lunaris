@@ -795,7 +795,10 @@ impl Access {
                 state.ticket = None;
                 return self.sign_in(&mut state, login.device, ip, unix, now);
             }
-            let failures = state.device_failures.entry(login.device.to_string()).or_insert((0, now));
+            // Counted apart: getting in by the one clears no wrong tries of the
+            // other, and those shut the other out neither.
+            let counted = if login.passkey.is_some() { format!("{} passkey", login.device) } else { login.device.to_string() };
+            let failures = state.device_failures.entry(counted.clone()).or_insert((0, now));
             // After every five in a row it waits, twice as long each time: a
             // stolen device does not get to try for ever.
             let rounds = failures.0 / DEVICE_TRIES;
@@ -814,6 +817,7 @@ impl Access {
                     warn!("Web: wrong passkey from device {} at {ip}", login.device);
                     return Err(Denied);
                 }
+                state.device_failures.remove(&counted);
                 return self.sign_in(&mut state, login.device, ip, unix, now);
             }
             state.stored.password_hash.clone().ok_or(Denied)?
@@ -827,6 +831,7 @@ impl Access {
         if state.stored.password_hash.as_deref() != Some(&hash) {
             return Err(Denied);
         }
+        state.device_failures.remove(login.device);
         let token = self.sign_in(&mut state, login.device, ip, unix, now)?;
         if let (Some(key), Some(device)) = (login.remember, state.stored.devices.iter_mut().find(|d| d.id == login.device)) {
             let before = device.remembered.clone();
@@ -893,7 +898,6 @@ impl Access {
                 warn!("Web: the list of devices could not be saved: {e}");
             }
         }
-        state.device_failures.remove(id);
         state.sessions.retain(|_, s| alive(s, now));
         while state.sessions.values().filter(|s| s.device == id).count() >= MAX_SESSIONS_PER_DEVICE {
             let oldest = state.sessions.iter().filter(|(_, s)| s.device == id).min_by_key(|(_, s)| s.used).map(|(k, _)| *k);
@@ -1108,6 +1112,18 @@ pub(crate) mod tests {
             assert_eq!(try_it(a, &b, t + LASTS, "", Some(&answer), None, &nonce).await, Err(Denied));
         }
         assert_eq!(by_key("b", t + LASTS).await, Err(Denied), "after five it waits");
+        // Getting in by the passkey is no way to go on trying passwords, and
+        // wrong passwords do not shut the passkey out.
+        a.set_password(PW).unwrap();
+        a.allow_passkey(&b.id, true).unwrap();
+        assert!(with_password(PW, t).await.is_ok());
+        for _ in 0..DEVICE_TRIES {
+            assert_eq!(with_password("not-the-password", t).await, Err(Denied));
+            assert!(by_key("b", t).await.is_ok());
+        }
+        assert_eq!(with_password(PW, t).await, Err(Denied), "after five it waits");
+        assert!(by_key("b", t).await.is_ok());
+        assert_eq!(with_password(PW, t).await, Err(Denied), "and goes on waiting");
         // What ends a session asks for the password again.
         for how in ["disconnect", "password", "logout", "off", "anew"] {
             a.set_password(PW).unwrap();

@@ -113,6 +113,11 @@ impl Terminal {
         lock(&self.state)
     }
 
+    /// Whose it is, also while its connection is lost.
+    pub fn device(&self) -> Option<String> {
+        self.lock().held.as_ref().map(|h| h.device.clone())
+    }
+
     pub fn is_open(&self) -> bool {
         self.lock().held.is_some()
     }

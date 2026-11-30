@@ -194,10 +194,10 @@ pub fn answer(web: &Web, request: Request) -> Value {
             json!({ "ok": true })
         }
         Request::Disconnect => {
-            if let Some(device) = web.controller.device() {
+            // Also the one whose terminal waits for a lost connection.
+            for device in [web.controller.device(), web.terminal.device()].into_iter().flatten() {
                 web.access.sign_out(&device);
             }
-            // Also one whose connection is lost.
             web.terminal.close("closed");
             json!({ "ok": true })
         }
