@@ -27,6 +27,8 @@ use crate::hub::Hub;
 
 pub(super) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_PER_ADDRESS: usize = 32;
+/// More than a browser opens beside each other.
+const BROWSER_OPENS: usize = 8;
 // (Fewer in tests: opening them takes time.)
 const MAX_CONNECTIONS: usize = if cfg!(test) { 40 } else { 256 };
 /// Addresses a page takes from a link or after signing in (readPlace, way.js).
@@ -42,8 +44,17 @@ const ASK_AGAIN: Duration = Duration::from_secs(30);
 const ASK_AGAIN_MAX: Duration = Duration::from_secs(3600);
 /// Takings of control kept until they are told (half a second).
 const MAX_BEGAN: usize = 64;
+/// Messages the session logic has yet to look at, and their bytes: of one
+/// connection (closed when it sends more); of a device, with what connections
+/// of it that are gone left there; and of all that are not in control, whose
+/// device has its own room whatever the others do. What does not fit in those
+/// two is not passed on.
+const MAX_QUEUED: (usize, usize) = (128, 512 * 1024);
+const MAX_QUEUED_OF_DEVICE: (usize, usize) = (256, 1024 * 1024);
+const MAX_QUEUED_IN_ALL: (usize, usize) = (1024, 4 * 1024 * 1024);
 /// Open WebSockets of one device.
 const MAX_PER_DEVICE: usize = 4;
+const WAKE_EVERY: Duration = Duration::from_secs(1);
 const SLOW_EVERY: Duration = Duration::from_secs(1);
 const PING: Duration = Duration::from_secs(15);
 /// A browser that answers no ping is gone.
@@ -77,6 +88,13 @@ struct Control {
     asking: Option<String>,
     /// Device -> how often in a row it was not let in, and when last.
     refused: HashMap<String, (u32, Instant)>,
+    /// Connection -> its device, and what the session logic has yet to look at
+    /// of it: messages, bytes.
+    queued: HashMap<String, (String, usize, usize)>,
+    /// Connections the session logic heard a request of: it is told their end.
+    heard: std::collections::HashSet<String>,
+    /// When the screen was lit up last.
+    woke: Option<Instant>,
 }
 
 struct Holder {
@@ -108,6 +126,69 @@ impl Controller {
         }
         control.open.insert(conn.into(), (device.into(), from.to_canonical()));
         true
+    }
+
+    /// Whether `conn` may light up the screen at all: it is in control, or
+    /// nobody is (true: then the person here is told).
+    fn may_wake(&self, conn: &str) -> Option<bool> {
+        let control = self.lock();
+        match &control.holder {
+            _ if !control.open.contains_key(conn) => None,
+            Some(h) if h.conn == conn => Some(false),
+            Some(_) => None,
+            None => Some(true),
+        }
+    }
+
+    /// And now: once a second, whoever asks.
+    fn wakes(&self, conn: &str, now: Instant) -> Option<bool> {
+        let alone = self.may_wake(conn)?;
+        let mut control = self.lock();
+        if control.woke.is_some_and(|at| now.duration_since(at) < WAKE_EVERY) {
+            return None;
+        }
+        control.woke = Some(now);
+        Some(alone)
+    }
+
+    /// Whether `sig`, from a browser of `device`, may wait for the session
+    /// logic (then it counts until it is looked at).
+    fn queue(&self, device: &str, sig: &SignalingMessage) -> Queued {
+        let (Some(conn), Some(bytes)) = (sig.target(), weight(sig)) else { return Queued::Yes };
+        let mut control = self.lock();
+        let sum = |of: &dyn Fn(&str, &str) -> bool| control.queued.iter().filter(|(c, q)| of(c, &q.0)).fold((1, bytes), |n, (_, q)| (n.0 + q.1, n.1 + q.2));
+        let over = |n: (usize, usize), most: (usize, usize)| n.0 > most.0 || n.1 > most.1;
+        if over(sum(&|c, _| c == conn), MAX_QUEUED) {
+            return Queued::TooMuch;
+        }
+        let in_control = control.holder.as_ref().is_some_and(|h| h.device == device);
+        if over(sum(&|_, d| d == device), MAX_QUEUED_OF_DEVICE) || (!in_control && over(sum(&|_, _| true), MAX_QUEUED_IN_ALL)) {
+            return Queued::Full;
+        }
+        let of = control.queued.entry(conn.into()).or_insert_with(|| (device.into(), 0, 0));
+        (of.1, of.2) = (of.1 + 1, of.2 + bytes);
+        Queued::Yes
+    }
+
+    /// The session logic took `sig` from its queue (or it was not put there).
+    pub fn taken(&self, sig: &SignalingMessage) {
+        let (Some(conn), Some(bytes)) = (sig.target(), weight(sig)) else { return };
+        let mut control = self.lock();
+        let Some(of) = control.queued.get_mut(conn) else { return };
+        (of.1, of.2) = (of.1.saturating_sub(1), of.2.saturating_sub(bytes));
+        if of.1 == 0 {
+            control.queued.remove(conn);
+        }
+    }
+
+    /// The session logic is about to hear a request of `conn`.
+    fn hears_of(&self, conn: &str) {
+        self.lock().heard.insert(conn.into());
+    }
+
+    /// Whether the session logic has to be told that `conn` is gone.
+    fn forget(&self, conn: &str) -> bool {
+        self.lock().heard.remove(conn)
     }
 
     fn leave(&self, conn: &str) {
@@ -266,6 +347,36 @@ impl Controller {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Queued {
+    Yes,
+    /// There is no room now. It is not this connection's doing.
+    Full,
+    /// This connection sends too much.
+    TooMuch,
+}
+
+/// The memory of a message that waits; None: it counts for nothing (an end
+/// has to get through, and there is one for each request at most).
+fn weight(sig: &SignalingMessage) -> Option<usize> {
+    let len = |s: &Option<String>| s.as_ref().map_or(0, |s| s.len());
+    let text = match sig {
+        SignalingMessage::EndSession { .. } => return None,
+        SignalingMessage::RequestSession { request, .. } => len(&request.codec) + len(&request.display_id) + request.decode_codecs.iter().flatten().map(|c| c.len() + 24).sum::<usize>(),
+        SignalingMessage::Sdp { sdp, .. } => sdp.sdp.len(),
+        SignalingMessage::IceCandidate { candidate, .. } => candidate.candidate.len() + len(&candidate.sdp_mid) + len(&candidate.username_fragment),
+        _ => 0,
+    };
+    Some(text + 256)
+}
+
+/// What a browser names (a codec, a display), as the rest may use and log it:
+/// nothing that begins a line of its own there, or looks like another one.
+/// None for anything else.
+fn named(name: Option<String>, longest: usize) -> Option<String> {
+    name.filter(|n| n.len() <= longest && n.bytes().all(|b| b == b' ' || b.is_ascii_graphic()))
+}
+
 /// A number nobody was told before: one that was counted would be the same
 /// for somebody else after a start. (31 bits: the window's numbers are so
 /// wide. Never 0, which is nobody.)
@@ -305,7 +416,7 @@ impl Web {
         use std::sync::atomic::Ordering::Relaxed;
         let addresses: Vec<String> = self.ips().iter().take(MAX_ADDRESSES_TOLD).map(|ip| ip.to_string()).collect();
         let hashes = self.certs.as_ref().map(|c| c.hashes(unix_now())).unwrap_or_default();
-        let mut about = json!({ "computer": self.computer, "clipboard": self.clipboard.load(Relaxed), "addresses": addresses, "port": self.direct_port.load(Relaxed), "hashes": hashes, "chat": true });
+        let mut about = json!({ "computer": self.computer, "clipboard": self.clipboard.load(Relaxed), "addresses": addresses, "port": self.direct_port.load(Relaxed), "hashes": hashes, "chat": true, "wake": true });
         if super::shell::supported() {
             about["terminal"] = json!(self.access.terminal_allowed(device));
         }
@@ -351,7 +462,7 @@ struct Peer {
 #[cfg(test)]
 impl Open {
     pub(super) fn held(&self) -> Vec<Arc<Known>> {
-        self.0.lock().unwrap().list.values().cloned().collect()
+        self.0.lock().unwrap().list.values().map(|p| p.known.clone()).collect()
     }
 }
 
@@ -384,12 +495,52 @@ struct OpenNow {
     next: u64,
     per_address: HashMap<IpAddr, usize>,
     /// By age.
-    list: std::collections::BTreeMap<u64, Arc<Known>>,
+    list: std::collections::BTreeMap<u64, Place>,
+}
+
+struct Place {
+    share: IpAddr,
+    /// The address itself: of a share, several may be there.
+    ip: IpAddr,
+    known: Arc<Known>,
+}
+
+impl OpenNow {
+    /// One that is not signed in makes room: the oldest (a young one, in its
+    /// handshake, only when there is no older one). Of a `share` in which one
+    /// address holds more than any browser does, the oldest of that address:
+    /// it pushes out its own. It counts no more from here on: it ends now.
+    fn make_room(&mut self, share: Option<IpAddr>) -> bool {
+        let waiting: Vec<(u64, IpAddr)> = self.list.iter().filter(|(_, p)| share.is_none_or(|s| s == p.share) && !p.known.is_signed_in()).map(|(id, p)| (*id, p.ip)).collect();
+        let held = |ip: IpAddr| waiting.iter().filter(|(_, other)| *other == ip).count();
+        let most = waiting.iter().map(|(_, ip)| (held(*ip), *ip)).max().filter(|(n, _)| share.is_some() && *n > BROWSER_OPENS);
+        // (In the order they came.)
+        let Some((id, _)) = waiting.iter().find(|(_, ip)| most.is_none_or(|(_, m)| m == *ip)).copied() else { return false };
+        if let Some(known) = self.gone(id) {
+            // Everybody who waits for it, and who begins to wait later.
+            known.out.notify_waiters();
+            known.out.notify_one();
+        }
+        true
+    }
+
+    /// Once for each, whoever says it first.
+    fn gone(&mut self, id: u64) -> Option<Arc<Known>> {
+        let Place { share, known, .. } = self.list.remove(&id)?;
+        if let Some(n) = self.per_address.get_mut(&share) {
+            *n -= 1;
+            if *n == 0 {
+                self.per_address.remove(&share);
+            }
+        }
+        Some(known)
+    }
 }
 
 /// What becomes known of a connection.
-#[derive(Default)]
 pub(super) struct Known {
+    open: std::sync::Weak<Open>,
+    id: u64,
     /// It showed a session that is valid.
     signed_in: std::sync::atomic::AtomicBool,
     /// It has to make room.
@@ -398,32 +549,29 @@ pub(super) struct Known {
 
 pub(super) struct Slot {
     open: Arc<Open>,
-    ip: IpAddr,
     id: u64,
     known: Arc<Known>,
 }
 
 impl Slot {
-    /// With every place taken, the oldest connection that is not signed in
+    /// With every place taken, or every one of its share (a neighbour on IPv6
+    /// is in the same one), the oldest connection there that is not signed in
     /// makes room: holding connections open keeps nobody else out.
     fn take(open: &Arc<Open>, ip: IpAddr) -> Option<Self> {
-        let ip = share(ip);
+        let (ip, real) = (share(ip), ip.to_canonical());
         let mut o = open.0.lock().unwrap_or_else(|p| p.into_inner());
-        if o.per_address.get(&ip).copied().unwrap_or(0) >= MAX_PER_ADDRESS {
+        if o.per_address.get(&ip).copied().unwrap_or(0) >= MAX_PER_ADDRESS && !o.make_room(Some(ip)) {
             return None;
         }
-        if o.list.len() >= MAX_CONNECTIONS {
-            let oldest = o.list.iter().find(|(_, k)| !k.signed_in.load(std::sync::atomic::Ordering::SeqCst)).map(|(id, _)| *id)?;
-            if let Some(known) = o.list.remove(&oldest) {
-                known.out.notify_one();
-            }
+        if o.list.len() >= MAX_CONNECTIONS && !o.make_room(None) {
+            return None;
         }
         let id = o.next;
         o.next += 1;
         *o.per_address.entry(ip).or_insert(0) += 1;
-        let known = Arc::new(Known::default());
-        o.list.insert(id, known.clone());
-        Some(Slot { open: open.clone(), ip, id, known })
+        let known = Arc::new(Known { open: Arc::downgrade(open), id, signed_in: Default::default(), out: Default::default() });
+        o.list.insert(id, Place { share: ip, ip: real, known: known.clone() });
+        Some(Slot { open: open.clone(), id, known })
     }
 
     pub(super) fn known(&self) -> Arc<Known> {
@@ -432,25 +580,43 @@ impl Slot {
 }
 
 impl Known {
-    fn signed_in(&self) {
-        self.signed_in.store(true, std::sync::atomic::Ordering::SeqCst);
+    /// It stays from here on: not told to make room any more. False when it
+    /// was told so already (its place is somebody else's: it has to end).
+    fn signed_in(&self) -> bool {
+        let Some(open) = self.open.upgrade() else { return false };
+        // Under the lock of those who look for one to go.
+        let o = open.0.lock().unwrap_or_else(|p| p.into_inner());
+        let stays = o.list.contains_key(&self.id);
+        if stays {
+            self.signed_in.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        stays
+    }
+
+    fn is_signed_in(&self) -> bool {
+        self.signed_in.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
         let mut o = self.open.0.lock().unwrap_or_else(|p| p.into_inner());
-        o.list.remove(&self.id);
-        if let Some(n) = o.per_address.get_mut(&self.ip) {
-            *n -= 1;
-            if *n == 0 {
-                o.per_address.remove(&self.ip);
-            }
-        }
+        o.gone(self.id);
     }
 }
 
 pub async fn serve(
+    listener: TcpListener,
+    tls: tokio_rustls::TlsAcceptor,
+    web: Arc<Web>,
+    hub: Arc<Hub>,
+    inbound: mpsc::UnboundedSender<SignalingMessage>,
+) {
+    serve_in(Arc::default(), listener, tls, web, hub, inbound).await
+}
+
+async fn serve_in(
+    open: Arc<Open>,
     listener: TcpListener,
     tls: tokio_rustls::TlsAcceptor,
     web: Arc<Web>,
@@ -462,7 +628,6 @@ pub async fn serve(
     let page = web.clone();
     let shared = Shared { web, hub, inbound, running };
     let app = router(shared.clone());
-    let open = Arc::new(Open::default());
     // Ended with this future.
     let mut connections = tokio::task::JoinSet::new();
     connections.spawn(async move {
@@ -756,7 +921,12 @@ async fn ws(State(s): State<Shared>, Extension(peer): Extension<Peer>, headers: 
             .max_frame_size(MAX_MESSAGE)
             .on_upgrade(move |socket| async move {
                 let (out, incoming) = socket.split();
-                run_session(Outgoing::Page(out), Incoming::Page(incoming), s, token, device.id, peer.ip, &peer.slot.known).await
+                // (The task of its TCP connection is over: nobody else ends it.)
+                tokio::select! {
+                    biased;
+                    _ = peer.slot.known.out.notified() => debug!("Web: a connection of {} made room for another", peer.ip),
+                    _ = run_session(Outgoing::Page(out), Incoming::Page(incoming), s, token, device.id, peer.ip, &peer.slot.known) => {}
+                }
             }),
         Err(_) => StatusCode::BAD_REQUEST.into_response(),
     }
@@ -799,6 +969,8 @@ fn sdp_of(sdp: &str) -> String {
             out.push_str("\r\n");
         }
     }
+    // (What was left out is not kept, nor counted.)
+    out.shrink_to_fit();
     out
 }
 
@@ -814,10 +986,25 @@ fn admitted(sig: SignalingMessage, conn: &str, peer: IpAddr) -> Option<Signaling
     let mut sig = sig.with_target(conn);
     match &mut sig {
         // (An empty one says there are no more.)
-        IceCandidate { candidate, .. } if !candidate.candidate.is_empty() => {
-            candidate.candidate = candidate_of(&candidate.candidate, peer)?;
+        IceCandidate { candidate, .. } => {
+            if !candidate.candidate.is_empty() {
+                candidate.candidate = candidate_of(&candidate.candidate, peer)?;
+            }
+            candidate.sdp_mid = named(candidate.sdp_mid.take(), 64);
+            candidate.username_fragment = named(candidate.username_fragment.take(), 256);
         }
         Sdp { sdp, .. } => sdp.sdp = sdp_of(&sdp.sdp),
+        RequestSession { request, .. } => {
+            request.codec = named(request.codec.take(), 32);
+            request.display_id = named(request.display_id.take(), 256);
+            // (A list of its own: one collected from what came may keep the
+            // memory of that.)
+            request.decode_codecs = request.decode_codecs.take().map(|all| {
+                let mut few = Vec::with_capacity(16);
+                few.extend(all.into_iter().take(16).filter_map(|c| named(Some(c), 32)));
+                few
+            });
+        }
         _ => {}
     }
     Some(sig)
@@ -834,7 +1021,9 @@ impl Drop for Gone {
         self.shared.hub.remove(&self.conn);
         self.shared.web.terminal.left(&self.conn);
         self.shared.web.controller.leave(&self.conn);
-        let _ = self.shared.inbound.send(SignalingMessage::EndSession { target_id: self.conn.clone() });
+        if self.shared.web.controller.forget(&self.conn) {
+            let _ = self.shared.inbound.send(SignalingMessage::EndSession { target_id: self.conn.clone() });
+        }
         info!("Web: connection {} closed", self.conn);
     }
 }
@@ -902,7 +1091,10 @@ pub(super) async fn run_session(mut out: Outgoing, incoming: Incoming, shared: S
         return;
     }
     // Only now, and as long as it runs: a session token alone holds no place.
-    known.signed_in();
+    if !known.signed_in() {
+        shared.web.controller.leave(&conn);
+        return;
+    }
     let (tx, rx) = mpsc::unbounded_channel::<SignalingMessage>();
     shared.hub.add(conn.clone(), tx.clone());
     let _gone = Gone { shared: shared.clone(), conn: conn.clone() };
@@ -982,7 +1174,11 @@ async fn pump(
                 let accepted = decision == crate::approval::Decision::Accepted;
                 shared.web.controller.asked(who.conn, accepted);
                 if accepted {
-                    if matches!(take(shared, who, &tx, sig, Some(&holder)), Taken::Ask(_)) {
+                    let taken = take(shared, who, &tx, sig, Some(&holder));
+                    if matches!(taken, Taken::TooMuch) {
+                        return;
+                    }
+                    if matches!(taken, Taken::Ask(_)) {
                         // Somebody else has control by now: the yes was not about them.
                         let _ = tx.send(SignalingMessage::Error { message: "busy".into() });
                     }
@@ -1054,6 +1250,7 @@ async fn pump(
                             asking = Some((sig, holder, Box::pin(async move { crate::approval::ask(&requester, crate::approval::Kind::Control).await })));
                         }
                         Taken::Dropped => {}
+                        Taken::TooMuch => return,
                     }
                     continue;
                 }
@@ -1062,6 +1259,10 @@ async fn pump(
                     if candidates > MAX_CANDIDATES {
                         continue;
                     }
+                }
+                if let SignalingMessage::Wake { .. } = &sig {
+                    wake(shared, who, &tx, heard);
+                    continue;
                 }
                 if let SignalingMessage::Chat { id, text, .. } = &sig {
                     // Only of the one in control: the person here sees who that is.
@@ -1092,10 +1293,33 @@ async fn pump(
                 if matches!(sig, SignalingMessage::EndSession { .. }) && asking.take().is_some() {
                     shared.web.controller.asked(who.conn, false);
                 }
-                take(shared, who, &tx, sig, None);
+                if matches!(take(shared, who, &tx, sig, None), Taken::TooMuch) {
+                    return;
+                }
             }
         }
     }
+}
+
+/// Lights up the screen here. Begins no control, and leaves nothing behind.
+fn wake(shared: &Shared, who: &Who<'_>, tx: &mpsc::UnboundedSender<SignalingMessage>, now: Instant) {
+    let (tx, web) = (tx.clone(), shared.web.clone());
+    let done = move |ok| {
+        let _ = tx.send(SignalingMessage::Woken { target_id: "this".into(), ok });
+    };
+    // (The session is in use, as by a key that is pressed; last, so that what
+    // is refused does not prolong it.)
+    let alone = if crate::bridge::input_held() { None } else { web.controller.wakes(who.conn, now) };
+    let Some(alone) = alone.filter(|_| web.access.session(who.token, now).is_some()) else { return done(false) };
+    let (conn, device, token, ip) = (who.conn.to_string(), who.device.to_string(), who.token.to_string(), who.peer.to_canonical());
+    if alone {
+        let (name, address) = web.who((device.clone(), Some(ip)));
+        info!("Web: {name:?} at {address} lights up the screen; nobody is in control");
+        web.notices.woke(&device, name, address, now);
+    }
+    // Looked at again when it happens: somebody may have taken control since.
+    let allowed = move || web.controller.may_wake(&conn).is_some() && !crate::bridge::input_held() && web.access.peek(&token, Instant::now()).is_some();
+    crate::wake::start(allowed, done);
 }
 
 /// Field order: the question is taken down before input passes again.
@@ -1127,6 +1351,8 @@ async fn send(out: &mut futures_util::stream::SplitSink<WebSocket, Message>, mes
 enum Taken {
     Passed,
     Dropped,
+    /// More waits for the session logic already than may: it is closed.
+    TooMuch,
     /// Another device controls this computer: to be asked for (it is
     /// admitted already).
     Ask(SignalingMessage),
@@ -1144,6 +1370,20 @@ fn take(shared: &Shared, who: &Who<'_>, tx: &mpsc::UnboundedSender<SignalingMess
         },
     };
     let controller = &shared.web.controller;
+    // (Before anything is taken over for it.)
+    match controller.queue(device, &sig) {
+        Queued::Yes => {}
+        Queued::Full => {
+            if matches!(sig, SignalingMessage::RequestSession { .. } | SignalingMessage::GetCapabilities { .. }) {
+                let _ = tx.send(SignalingMessage::Error { message: "busy".into() });
+            }
+            return Taken::Dropped;
+        }
+        Queued::TooMuch => {
+            warn!("Web: {conn} sends more than is looked at; closed");
+            return Taken::TooMuch;
+        }
+    }
     match &sig {
         SignalingMessage::GetCapabilities { .. } => {}
         SignalingMessage::RequestSession { .. } => match controller.claim(device, conn, tx, allowed) {
@@ -1151,11 +1391,20 @@ fn take(shared: &Shared, who: &Who<'_>, tx: &mpsc::UnboundedSender<SignalingMess
             Ok(Some(old)) => {
                 let _ = shared.inbound.send(SignalingMessage::EndSession { target_id: old });
             }
-            Err(()) => return Taken::Ask(sig),
+            Err(()) => {
+                controller.taken(&sig);
+                return Taken::Ask(sig);
+            }
         },
-        _ if !controller.holds(conn) => return Taken::Dropped,
+        _ if !controller.holds(conn) => {
+            controller.taken(&sig);
+            return Taken::Dropped;
+        }
         SignalingMessage::EndSession { .. } => controller.release(conn),
         _ => {}
+    }
+    if matches!(sig, SignalingMessage::RequestSession { .. }) {
+        controller.hears_of(conn);
     }
     let _ = shared.inbound.send(sig);
     Taken::Passed
@@ -1175,6 +1424,10 @@ mod tests {
     }
 
     async fn site() -> Site {
+        site_in(Arc::default()).await
+    }
+
+    async fn site_in(open: Arc<Open>) -> Site {
         let tls = crate::tls::make_tls_server().unwrap();
         let cert = tls.cert_hash.iter().map(|b| format!("{b:02x}")).collect();
         let access = Arc::new(Access::open(None, cert).unwrap());
@@ -1183,7 +1436,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, inbound) = mpsc::unbounded_channel();
-        let task = tokio::spawn(serve(listener, tls.acceptor, web.clone(), Hub::new(), tx));
+        let task = tokio::spawn(serve_in(open, listener, tls.acceptor, web.clone(), Hub::new(), tx));
         Site { web, addr, inbound, _task: task }
     }
 
@@ -1375,9 +1628,9 @@ mod tests {
             held.push(TcpStream::connect(s.addr).await.unwrap());
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let mut over = TcpStream::connect(s.addr).await.unwrap();
+        let _over = TcpStream::connect(s.addr).await.unwrap();
         let mut b = [0u8; 1];
-        assert!(matches!(tokio::time::timeout(Duration::from_secs(2), over.read(&mut b)).await, Ok(Ok(0)) | Ok(Err(_))));
+        assert!(matches!(tokio::time::timeout(Duration::from_secs(2), held[0].read(&mut b)).await, Ok(Ok(0)) | Ok(Err(_))));
     }
 
     #[tokio::test]
@@ -1780,20 +2033,20 @@ mod tests {
         let open = Arc::new(Open::default());
         let ip = |n: usize| IpAddr::from([10, 1, (n / 200) as u8, (n % 200) as u8]);
         let signed = Slot::take(&open, ip(0)).unwrap();
-        signed.known.signed_in();
+        assert!(signed.known.signed_in());
         let mut held: Vec<Slot> = (1..MAX_CONNECTIONS).map(|n| Slot::take(&open, ip(n)).unwrap()).collect();
         let newcomer = Slot::take(&open, ip(900)).unwrap();
         let told = |s: &Slot| !open.0.lock().unwrap().list.contains_key(&s.id);
         assert!(told(&held[0]) && !told(&held[1]) && !told(&signed) && !told(&newcomer));
         assert_eq!(open.0.lock().unwrap().list.len(), MAX_CONNECTIONS);
-        // The one told to go counts for its address until it is gone, once.
+        // The one told to go counts no more, and is not taken off twice.
         drop(held.remove(0));
         assert_eq!(open.0.lock().unwrap().list.len(), MAX_CONNECTIONS);
         // All signed in: the next one waits outside.
         for s in &held {
-            s.known.signed_in();
+            assert!(s.known.signed_in());
         }
-        newcomer.known.signed_in();
+        assert!(newcomer.known.signed_in());
         assert!(Slot::take(&open, ip(901)).is_none());
     }
 
@@ -1815,26 +2068,428 @@ mod tests {
         let no_upgrade: Result<WebSocketUpgrade, _> = <WebSocketUpgrade as axum::extract::FromRequestParts<()>>::from_request_parts(&mut Request::new(axum::body::Body::empty()).into_parts().0, &()).await;
         let answer = ws(State(shared), Extension(p.clone()), headers, no_upgrade).await;
         assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
-        assert!(!p.slot.known.signed_in.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!p.slot.known.is_signed_in());
     }
 
+    /// Whatever ends control, the input of the one who had it has ended when
+    /// that returns: no key of theirs comes after somebody else has control.
+    #[test]
+    fn audit_input_ends_with_control() {
+        use crate::queue::{closes, Input};
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let ip: IpAddr = "192.168.1.20".parse().unwrap();
+        for how in 0..4 {
+            let c = Controller::default();
+            assert!(c.enter("web-1", "a", ip) && c.enter("web-2", "a", ip) && c.enter("web-3", "b", ip));
+            c.claim("a", "web-1", &tx, None).unwrap();
+            let input = Arc::new(Input::default());
+            assert!(c.attach("web-1", closes(input.clone(), || {})) && input.alive());
+            match how {
+                0 => c.release("web-1"),
+                1 => c.leave("web-1"),
+                2 => drop(c.claim("a", "web-2", &tx, None).unwrap()),
+                _ => drop(c.claim("b", "web-3", &tx, Some("web-1")).unwrap()),
+            }
+            assert!(!input.alive(), "{how}");
+            // And what is ready only afterwards never begins.
+            let late = Arc::new(Input::default());
+            assert!(!c.attach("web-1", closes(late.clone(), || {})) && !late.alive());
+        }
+    }
+
+    /// What waits for the session logic is bounded, of a connection, of a
+    /// device that comes back again and again, and in all; and one device's
+    /// queue costs no other its connection, nor the one in control its room.
+    #[test]
+    fn audit_what_waits_for_the_session_logic_is_bounded() {
+        let c = Controller::default();
+        let big = |conn: &str| SignalingMessage::Sdp { target_id: conn.into(), sdp: common::RtcSessionDescription { ty: common::RtcSdpType::Answer, sdp: "x".repeat(60_000) } };
+        let small = |conn: &str| SignalingMessage::GetCapabilities { target_id: conn.into() };
+        let fill = |device: &str, conn: &str| (0..200).filter(|_| c.queue(device, &big(conn)) == Queued::Yes).count();
+        assert_eq!(fill("a", "web-1"), 8);
+        assert_eq!(c.queue("a", &big("web-1")), Queued::TooMuch);
+        c.taken(&big("web-1"));
+        assert_eq!((c.queue("a", &big("web-1")), c.queue("a", &big("web-1"))), (Queued::Yes, Queued::TooMuch));
+        // Of a device, whatever connections it uses up: those that come are
+        // not closed for it.
+        assert_eq!((0..50).map(|n| fill("a", &format!("web-again{n}"))).sum::<usize>(), 9);
+        assert_eq!(c.queue("a", &big("web-new")), Queued::Full);
+        // In all: many devices. Nobody is closed for what others sent.
+        assert_eq!(fill("b", "web-b"), 8);
+        for n in 0..40 {
+            fill(&format!("d{n}"), &format!("web-d{n}"));
+        }
+        assert_eq!(c.queue("e", &big("web-e")), Queued::Full);
+        let bytes = c.lock().queued.values().map(|q| q.2).sum::<usize>();
+        assert!(bytes <= MAX_QUEUED_IN_ALL.1 && bytes > MAX_QUEUED_IN_ALL.1 * 9 / 10, "{bytes}");
+        // Who is in control has its room all the same, and no more than that.
+        let (tx, _rx) = mpsc::unbounded_channel();
+        c.claim("e", "web-e", &tx, None).unwrap();
+        assert_eq!(fill("e", "web-e"), 8);
+        assert_eq!(c.queue("e", &big("web-e")), Queued::TooMuch);
+        assert_eq!(c.queue("f", &SignalingMessage::EndSession { target_id: "web-f".into() }), Queued::Yes, "an end gets through");
+        // Looked at, there is room again.
+        let left: Vec<(String, usize)> = c.lock().queued.iter().map(|(conn, q)| (conn.clone(), q.1)).collect();
+        for (conn, n) in left {
+            (0..n).for_each(|_| c.taken(&big(&conn)));
+        }
+        assert!(c.lock().queued.is_empty());
+        // Small ones are counted.
+        assert_eq!((0..500).filter(|_| c.queue("a", &small("web-1")) == Queued::Yes).count(), MAX_QUEUED.0);
+        assert_eq!((0..2000).filter(|n| c.queue("a", &small(&format!("web-x{n}"))) == Queued::Yes).count(), MAX_QUEUED_OF_DEVICE.0 - MAX_QUEUED.0);
+        assert_eq!((0..5000).filter(|n| c.queue(&format!("d{n}"), &small(&format!("web-y{n}"))) == Queued::Yes).count(), MAX_QUEUED_IN_ALL.0 - MAX_QUEUED_OF_DEVICE.0);
+    }
+
+    /// Refused and gone, again and again, leaves nothing behind; only who
+    /// asked and was heard has an end.
+    #[tokio::test]
+    async fn audit_a_refused_request_leaves_no_end() {
+        let _serial = crate::approval::TEST_SERIAL.lock().await;
+        crate::approval::detach();
+        let mut s = site().await;
+        let (one, two) = (paired(&s.web.access).await, paired(&s.web.access).await);
+        let mut first = s.socket(&s.cookie(&one).await).await;
+        say(&mut first, request_session()).await;
+        assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::RequestSession { .. })));
+        let cookie = s.cookie(&two).await;
+        for _ in 0..3 {
+            let mut other = s.socket(&cookie).await;
+            say(&mut other, request_session()).await;
+            let refused = tokio::time::timeout(Duration::from_secs(3), other.next()).await;
+            assert!(matches!(refused, Ok(Some(Ok(_)))), "{refused:?}");
+            drop(other);
+        }
+        while s.web.controller.connected(&two.id) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(hears(&mut s.inbound).await.is_none());
+        assert!(s.web.controller.lock().queued.len() == 1, "nor is it counted");
+        drop(first);
+        assert!(matches!(hears(&mut s.inbound).await, Some(SignalingMessage::EndSession { .. })));
+        assert!(s.web.controller.lock().heard.is_empty());
+    }
+
+    /// What is counted is what is held.
+    #[test]
+    fn audit_what_waits_holds_no_more_than_it_counts() {
+        let sdp = sdp_of(&"a=candidate:1\r\n".repeat(4000));
+        assert!(sdp.is_empty() && sdp.capacity() < 100, "{}", sdp.capacity());
+        let request = common::SessionRequest { decode_codecs: Some(vec!["a".into(); 16_000]), ..Default::default() };
+        let Some(SignalingMessage::RequestSession { request, .. }) = admitted(SignalingMessage::RequestSession { client_id: "x".into(), request }, "web-1", "10.0.0.1".parse().unwrap()) else { panic!() };
+        let codecs = request.decode_codecs.unwrap();
+        assert!(codecs.len() == 16 && codecs.capacity() <= 16, "{}", codecs.capacity());
+    }
+
+    /// With no room it takes nothing over, and its connection stays.
+    #[tokio::test]
+    async fn audit_one_devices_queue_closes_no_other() {
+        let mut s = site().await;
+        let (one, two) = (paired(&s.web.access).await, paired(&s.web.access).await);
+        let mut ws = s.socket(&s.cookie(&two).await).await;
+        for n in 0..MAX_QUEUED_IN_ALL.0 {
+            assert_eq!(s.web.controller.queue(&format!("{}{}", one.id, n % 5), &SignalingMessage::GetCapabilities { target_id: format!("web-{n}") }), Queued::Yes);
+        }
+        say(&mut ws, request_session()).await;
+        let mut heard = String::new();
+        while let Ok(Some(Ok(m))) = tokio::time::timeout(Duration::from_secs(2), ws.next()).await {
+            heard = m.into_text().unwrap().to_string();
+            if heard.contains("busy") {
+                break;
+            }
+        }
+        assert!(heard.contains("busy") && s.web.controller.device().is_none() && hears(&mut s.inbound).await.is_none(), "{heard}");
+        for n in 0..MAX_QUEUED_IN_ALL.0 {
+            s.web.controller.taken(&SignalingMessage::GetCapabilities { target_id: format!("web-{n}") });
+        }
+        // (Refused, it was not slow: asked again at once.)
+        say(&mut ws, request_session()).await;
+        assert!(hears(&mut s.inbound).await.is_some(), "the same connection, later");
+    }
+
+    /// A browser that sends faster than the session logic looks is closed.
+    #[tokio::test]
+    async fn audit_a_browser_that_sends_too_much_is_closed() {
+        let s = site().await;
+        let b = paired(&s.web.access).await;
+        let cookie = s.cookie(&b).await;
+        let mut ws = s.socket(&cookie).await;
+        say(&mut ws, request_session()).await;
+        for _ in 0..12 {
+            let sdp = SignalingMessage::Sdp { target_id: "x".into(), sdp: common::RtcSessionDescription { ty: common::RtcSdpType::Answer, sdp: "x".repeat(60_000) } };
+            let text = serde_json::to_string(&sdp).unwrap();
+            if ws.send(tokio_tungstenite::tungstenite::Message::Text(text.into())).await.is_err() {
+                break;
+            }
+        }
+        assert!(closed(&mut ws).await);
+        assert!(s.web.controller.device().is_none());
+        assert!(s.inbound.len() <= 12, "{}", s.inbound.len());
+    }
+
+    /// Codecs and displays reach logs (also of libraries that print them as
+    /// they are): nothing in them begins another line.
+    #[test]
+    fn audit_what_a_browser_names_forges_no_line() {
+        let bad = ["x\n2026-12-01 INFO revoked", "x\r", "\u{1b}[2J", "\u{2028}x", "\u{202e}x", "é"];
+        for bad in bad.into_iter().chain([&*"x".repeat(5000)]) {
+            let request = common::SessionRequest { codec: Some(bad.into()), display_id: Some(bad.into()), decode_codecs: Some(vec![bad.into(), "h264".into()]), ..Default::default() };
+            let Some(SignalingMessage::RequestSession { request, .. }) = admitted(SignalingMessage::RequestSession { client_id: "x".into(), request }, "web-1", "10.0.0.1".parse().unwrap()) else { panic!() };
+            assert_eq!((request.codec, request.display_id, request.decode_codecs), (None, None, Some(vec!["h264".to_string()])), "{bad:?}");
+            let candidate = common::RtcIceCandidate { candidate: String::new(), sdp_mid: Some(bad.into()), sdp_mline_index: None, username_fragment: Some(bad.into()) };
+            let Some(SignalingMessage::IceCandidate { candidate, .. }) = admitted(SignalingMessage::IceCandidate { target_id: "x".into(), candidate }, "web-1", "10.0.0.1".parse().unwrap()) else { panic!() };
+            assert_eq!((candidate.sdp_mid, candidate.username_fragment), (None, None));
+        }
+        let fine = common::SessionRequest { codec: Some("h264".into()), display_id: Some("\\\\.\\DISPLAY1".into()), decode_codecs: Some(vec!["av1".into(); 40]), ..Default::default() };
+        let Some(SignalingMessage::RequestSession { request, .. }) = admitted(SignalingMessage::RequestSession { client_id: "x".into(), request: fine.clone() }, "web-1", "10.0.0.1".parse().unwrap()) else { panic!() };
+        assert_eq!((request.codec, request.display_id, request.decode_codecs.unwrap().len()), (fine.codec, fine.display_id, 16));
+    }
+
+    async fn woken(ws: &mut tokio_tungstenite::WebSocketStream<Tls>) -> bool {
+        say(ws, SignalingMessage::Wake { target_id: "this".into() }).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(Ok(m)) = ws.next().await {
+                let Ok(text) = m.into_text() else { continue };
+                if let Ok(SignalingMessage::Woken { target_id, ok }) = serde_json::from_str(&text) {
+                    assert_eq!(target_id, "this");
+                    return ok;
+                }
+            }
+            panic!("closed");
+        })
+        .await
+        .expect("an answer")
+    }
+
+    /// Of the one in control, or while nobody is; once a second, and not while
+    /// the person here is asked something. It is no control.
+    #[tokio::test]
+    async fn the_screen_is_lit_up_for_who_is_in_control_or_for_anybody_while_nobody_is() {
+        let _serial = crate::approval::TEST_SERIAL.lock().await;
+        while crate::bridge::input_held() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut s = site().await;
+        let (one, two) = (paired(&s.web.access).await, paired(&s.web.access).await);
+        let (mut first, mut other) = (s.socket(&s.cookie(&one).await).await, s.socket(&s.cookie(&two).await).await);
+        let pause = || tokio::time::sleep(WAKE_EVERY + Duration::from_millis(50));
+        assert!(s.web.about(&one.id)["wake"] == true);
+        assert!(woken(&mut first).await, "nobody is in control");
+        assert!(!woken(&mut first).await && !woken(&mut other).await, "once a second, whoever asks");
+        assert!(s.web.controller.device().is_none() && hears(&mut s.inbound).await.is_none(), "no control");
+        assert!(s.web.controller.began().0.is_empty());
+        let told = s.web.notices.waiting(Instant::now());
+        assert!(told.len() == 1 && told[0].woke, "{told:?}");
+        pause().await;
+        let question = crate::bridge::InputHeld::new();
+        assert!(!woken(&mut first).await, "the person here is asked something");
+        drop(question);
+        while crate::bridge::input_held() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(woken(&mut other).await, "what was refused does not count");
+        assert_eq!(s.web.notices.waiting(Instant::now()).len(), 2);
+        say(&mut first, request_session()).await;
+        assert!(hears(&mut s.inbound).await.is_some());
+        pause().await;
+        assert!(!woken(&mut other).await, "another device is in control");
+        assert!(woken(&mut first).await);
+        assert_eq!(s.web.notices.waiting(Instant::now()).len(), 2, "the person here knows of that one");
+        // The same device's other window is not the one in control.
+        let mut second = s.socket(&s.cookie(&one).await).await;
+        pause().await;
+        assert!(!woken(&mut second).await);
+        // And who asked before somebody else took control does nothing afterwards.
+        assert!(s.web.controller.may_wake("web-gone").is_none());
+    }
+
+    /// A page that only lights up the screen now and then is in use.
+    #[tokio::test]
+    async fn waking_is_use_of_the_session_and_being_refused_is_not() {
+        let _serial = crate::approval::TEST_SERIAL.lock().await;
+        while crate::bridge::input_held() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let s = site().await;
+        let b = paired(&s.web.access).await;
+        let (refused, token) = (s.cookie(&b).await, s.cookie(&b).await);
+        let (refused, token) = (refused.split_once('=').unwrap().1, token.split_once('=').unwrap().1);
+        let a = &s.web.access;
+        let ip: IpAddr = "10.0.0.1".parse().unwrap();
+        let (inbound, _rx) = mpsc::unbounded_channel();
+        let (_running, running) = tokio::sync::watch::channel(());
+        let shared = Shared { web: s.web.clone(), hub: Hub::new(), inbound, running };
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        assert!(s.web.controller.enter("web-1", &b.id, ip) && s.web.controller.enter("web-2", &b.id, ip));
+        let late = Instant::now() + Duration::from_secs(20 * 60);
+        // (Later than a session lives that nobody uses.)
+        let end = Instant::now() + Duration::from_secs(31 * 60);
+        let who = |token| Who { conn: "web-1", device: &b.id, token, peer: ip };
+        s.web.controller.claim(&b.id, "web-2", &tx, None).unwrap();
+        wake(&shared, &who(refused), &tx, late);
+        assert!(matches!(rx.recv().await, Some(SignalingMessage::Woken { ok: false, .. })));
+        assert!(a.peek(refused, end).is_none(), "refused: not in use");
+        s.web.controller.release("web-2");
+        wake(&shared, &who(token), &tx, late);
+        assert!(matches!(rx.recv().await, Some(SignalingMessage::Woken { ok: true, .. })));
+        assert!(a.peek(token, end).is_some(), "in use");
+        // Without a session it does nothing.
+        a.logout(token);
+        wake(&shared, &who(token), &tx, late + Duration::from_secs(5));
+        assert!(matches!(rx.recv().await, Some(SignalingMessage::Woken { ok: false, .. })));
+        // Allowed when it was asked, and not any more when it is done.
+        let (told, hears) = std::sync::mpsc::channel();
+        crate::wake::start(|| false, move |ok| told.send(ok).unwrap());
+        assert_eq!(hears.recv_timeout(Duration::from_secs(5)), Ok(false));
+    }
+
+    /// One host of a /64 holds what it can: its neighbours still get in, as
+    /// often as they come, and nobody who is signed in makes room.
+    #[test]
+    fn audit_neighbour_v6() {
+        let open = Arc::new(Open::default());
+        let ip = |n: usize| -> IpAddr { format!("fe80::{n:x}").parse().unwrap() };
+        let signed = Slot::take(&open, ip(2)).unwrap();
+        assert!(signed.known.signed_in());
+        let elsewhere = Slot::take(&open, "fd00::1".parse().unwrap()).unwrap();
+        let mut held: Vec<_> = (1..MAX_PER_ADDRESS).map(|_| Slot::take(&open, ip(1)).unwrap()).collect();
+        let there = |s: &Slot| open.0.lock().unwrap().list.contains_key(&s.id);
+        let neighbour = Slot::take(&open, ip(3)).expect("one neighbour keeps another out");
+        assert!(there(&neighbour) && there(&signed) && there(&elsewhere) && !there(&held[0]) && there(&held[1]));
+        // The one that made room is counted off once.
+        drop(held.remove(0));
+        assert_eq!(open.0.lock().unwrap().per_address[&share(ip(1))], MAX_PER_ADDRESS);
+        for s in held.iter().chain([&neighbour]) {
+            assert!(s.known.signed_in());
+        }
+        assert!(Slot::take(&open, ip(3)).is_none(), "all of them signed in");
+        drop((held, neighbour, signed, elsewhere));
+        let o = open.0.lock().unwrap();
+        assert!(o.list.is_empty() && o.per_address.is_empty());
+    }
+
+    /// A browser with the six connections browsers open, and somebody of the
+    /// same /64 who opens without end: from one address, from many.
+    #[test]
+    fn audit_a_browser_beside_a_neighbour_that_opens_many() {
+        let ip = |n: usize| -> IpAddr { format!("fe80::{n:x}").parse().unwrap() };
+        let six = |open: &Arc<Open>| (0..6).map(|_| Slot::take(open, ip(0xb)).unwrap()).collect::<Vec<_>>();
+        for browser_first in [true, false] {
+            let open = Arc::new(Open::default());
+            let there = |s: &Slot| open.0.lock().unwrap().list.contains_key(&s.id);
+            let before: Vec<_> = (0..MAX_PER_ADDRESS * !browser_first as usize).map(|_| Slot::take(&open, ip(1)).unwrap()).collect();
+            let browser = six(&open);
+            let many: Vec<_> = (0..MAX_PER_ADDRESS * 3).map(|_| Slot::take(&open, ip(1)).unwrap()).collect();
+            assert!(browser.iter().all(there), "pushed out by one address's many");
+            assert_eq!(many.iter().filter(|s| there(s)).count(), MAX_PER_ADDRESS - 6);
+            assert!(there(&many[many.len() - 1]) && !before.iter().any(there), "its own oldest go");
+        }
+        // Many addresses, one each: the browser's six are not "most", the
+        // oldest go, and those are not the ones that just came.
+        let open = Arc::new(Open::default());
+        let there = |s: &Slot| open.0.lock().unwrap().list.contains_key(&s.id);
+        let one_each = |from: usize, n: usize| (from..from + n).map(|n| Slot::take(&open, ip(0x100 + n)).unwrap()).collect::<Vec<_>>();
+        let old = one_each(0, MAX_PER_ADDRESS);
+        let browser = six(&open);
+        assert!(browser.iter().all(there) && !old[..6].iter().any(there) && old[6..].iter().all(there));
+        let _more = one_each(1000, MAX_PER_ADDRESS - 6);
+        assert!(browser.iter().all(there), "steered onto the browser");
+        assert!(!old.iter().any(there));
+        // Eight is what a browser may have; more than that is not.
+        let open = Arc::new(Open::default());
+        let there = |s: &Slot| open.0.lock().unwrap().list.contains_key(&s.id);
+        let old = Slot::take(&open, ip(0x100)).unwrap();
+        let eight: Vec<_> = (0..BROWSER_OPENS).map(|_| Slot::take(&open, ip(0xb)).unwrap()).collect();
+        let _rest: Vec<_> = (0..MAX_PER_ADDRESS - BROWSER_OPENS).map(|n| Slot::take(&open, ip(0x200 + n)).unwrap()).collect();
+        assert!(!there(&old) && eight.iter().all(there));
+        // All places taken: the oldest of all, whoever has many.
+        let open = Arc::new(Open::default());
+        let first = Slot::take(&open, "10.1.1.1".parse().unwrap()).unwrap();
+        let _rest: Vec<_> = (1..=MAX_CONNECTIONS).map(|n| Slot::take(&open, IpAddr::from([10, 2, (n / 20) as u8, 1])).unwrap()).collect();
+        assert!(!open.0.lock().unwrap().list.contains_key(&first.id));
+    }
+
+    /// Told to make room and signing in at the same time: one of the two
+    /// happens, never both.
+    #[test]
+    fn audit_who_made_room_does_not_sign_in() {
+        let open = Arc::new(Open::default());
+        let ip: IpAddr = "10.1.1.1".parse().unwrap();
+        let first = Slot::take(&open, ip).unwrap();
+        let mut held: Vec<_> = (0..MAX_PER_ADDRESS).map(|_| Slot::take(&open, ip).unwrap()).collect();
+        assert!(!first.known.signed_in() && !first.known.is_signed_in(), "its place is somebody else's");
+        for _ in 0..500 {
+            let oldest = held.remove(0);
+            let newcomer = std::thread::scope(|s| {
+                let comes = s.spawn(|| Slot::take(&open, ip).unwrap());
+                let stays = oldest.known.signed_in();
+                let newcomer = comes.join().unwrap();
+                assert_eq!(stays, open.0.lock().unwrap().list.contains_key(&oldest.id));
+                newcomer
+            });
+            held.push(newcomer);
+            // (As many as before again.)
+            let now = open.0.lock().unwrap().per_address[&ip];
+            drop(oldest);
+            if now > open.0.lock().unwrap().per_address[&ip] {
+                held.push(Slot::take(&open, ip).unwrap());
+            }
+        }
+    }
+
+    /// The upgrade may come after it was told: the socket ends all the same,
+    /// and is nobody's session. And told while it is a socket, it ends too.
+    #[tokio::test]
+    async fn audit_a_socket_told_to_make_room_ends() {
+        let open = Arc::new(Open::default());
+        let mut s = site_in(open.clone()).await;
+        let b = paired(&s.web.access).await;
+        let cookie = s.cookie(&b).await;
+        for told_before in [true, false] {
+            while !open.held().is_empty() {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            let mut tls = s.tls().await;
+            tls.write_all(s.upgrade(&cookie, &format!("Origin: {}\r\n", s.origin())).as_bytes()[..10].as_ref()).await.unwrap();
+            while open.held().is_empty() {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            let known = open.held()[0].clone();
+            if told_before {
+                open.0.lock().unwrap().gone(known.id);
+            }
+            tls.write_all(s.upgrade(&cookie, &format!("Origin: {}\r\n", s.origin())).as_bytes()[10..].as_ref()).await.unwrap();
+            if !told_before {
+                while !s.web.controller.connected(&b.id) {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+                known.out.notify_one();
+            }
+            let mut rest = Vec::new();
+            let ended = tokio::time::timeout(Duration::from_secs(3), tls.read_to_end(&mut rest)).await;
+            assert!(ended.is_ok() && rest.starts_with(b"HTTP/1.1 101"), "{told_before}: {}", String::from_utf8_lossy(&rest));
+            assert!(!s.web.controller.connected(&b.id));
+            assert!(hears(&mut s.inbound).await.is_none(), "what was no session has no end");
+        }
+    }
+
+    /// Only the first connection is a real one: making one more may take as
+    /// long as a firewall of this computer likes to think about it (one here
+    /// took up to five seconds for each), which is not what is looked at.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_connection_told_to_make_room_closes() {
-        let s = site().await;
-        let mut held = Vec::new();
-        let start = Instant::now();
-        let first = {
-            let socket = tokio::net::TcpSocket::new_v4().unwrap();
-            socket.bind("127.0.1.1:0".parse().unwrap()).unwrap();
-            socket.connect(s.addr).await.unwrap()
-        };
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        for n in 0..MAX_CONNECTIONS {
-            let socket = tokio::net::TcpSocket::new_v4().unwrap();
-            socket.bind(format!("127.0.2.{}:0", 1 + n % 200).parse().unwrap()).unwrap();
-            held.push(socket.connect(s.addr).await.unwrap());
+        let (open, s) = (Arc::new(Open::default()), site().await);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let tls = crate::tls::make_tls_server().unwrap();
+        let (inbound, _rx) = mpsc::unbounded_channel();
+        let _task = tokio::spawn(serve_in(open.clone(), listener, tls.acceptor, s.web.clone(), Hub::new(), inbound));
+        let mut first = TcpStream::connect(addr).await.unwrap();
+        while open.held().is_empty() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
-        let mut first = first;
+        let start = Instant::now();
+        let others: Vec<_> = (0..MAX_CONNECTIONS).map(|n| admit(&open, IpAddr::from([10, 1, 0, n as u8])).unwrap()).collect();
+        assert_eq!(others.len(), MAX_CONNECTIONS);
         let mut b = [0u8; 1];
         assert!(matches!(tokio::time::timeout(Duration::from_secs(2), first.read(&mut b)).await, Ok(Ok(0)) | Ok(Err(_))));
         assert!(start.elapsed() < HANDSHAKE_TIMEOUT - Duration::from_millis(500), "told, not timed out: {:?}", start.elapsed());

@@ -107,6 +107,11 @@ pub enum SignalingMessage {
         #[serde(default)]
         rows: u16,
     },
+    /// Browser: light up the display, if it went dark. Of the one in control, or
+    /// while nobody is; at most once a second.
+    Wake { #[serde(default)] target_id: String },
+    /// Whether that was done.
+    Woken { target_id: String, ok: bool },
     /// "busy": another device controls this computer; "too fast".
     Error { message: String },
 }
@@ -127,6 +132,8 @@ impl SignalingMessage {
             | Chat { target_id, .. }
             | ChatSent { target_id, .. }
             | Terminal { target_id, .. }
+            | Wake { target_id }
+            | Woken { target_id, .. }
             | Failed { target_id, .. } => Some(target_id),
             Error { .. } => None,
         }
@@ -147,6 +154,8 @@ impl SignalingMessage {
             | Chat { target_id, .. }
             | ChatSent { target_id, .. }
             | Terminal { target_id, .. }
+            | Wake { target_id }
+            | Woken { target_id, .. }
             | Failed { target_id, .. } => *target_id = target.to_string(),
             Error { .. } => {}
         }
@@ -163,6 +172,14 @@ mod tests {
         let json = r#"{"type":"RequestSession","payload":{"width":1280,"height":720,"fps":60,"bitrate":8000,"codec":"h264","display_id":null,"more":1}}"#;
         let Ok(SignalingMessage::RequestSession { client_id, request }) = serde_json::from_str(json) else { panic!() };
         assert_eq!((client_id.as_str(), request.width, request.display_id), ("", Some(1280), None));
+    }
+
+    #[test]
+    fn waking_is_asked_and_answered() {
+        let asked = serde_json::from_str(r#"{"type":"Wake","payload":{"target_id":"this"}}"#);
+        assert!(matches!(asked, Ok(SignalingMessage::Wake { target_id }) if target_id == "this"));
+        let answer = SignalingMessage::Woken { target_id: "this".into(), ok: true };
+        assert_eq!(serde_json::to_string(&answer).unwrap(), r#"{"type":"Woken","payload":{"target_id":"this","ok":true}}"#);
     }
 
     #[test]

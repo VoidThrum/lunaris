@@ -146,7 +146,8 @@ ApplicationWindow {
         noticesDrawing = [];
     }
     function noticeText(n) { return noticeWho(n) + (n.minutes > 0 ? t(", for " + n.minutes + " minutes", ", đã " + n.minutes + " phút") : "")
-        + (n.terminal === true && terminals ? t(", with a terminal", ", có mở terminal") : "") }
+        + (n.terminal === true && terminals ? t(", with a terminal", ", có mở terminal") : "")
+        + (n.woke === true ? t(": only lit up the screen", ": chỉ bật sáng màn hình") : "") }
     ListModel { id: bannerLines }
     readonly property var warning: banner   // (not "alert": that is the window's own)
     property bool noticesTold: false

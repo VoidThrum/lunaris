@@ -18,6 +18,7 @@ mod input;
 pub mod keys;
 mod media_hub;
 pub mod pairing;
+mod queue;
 mod rtcp_forward;
 mod share;
 mod single;
@@ -25,6 +26,7 @@ mod status;
 mod stream_priority;
 mod tls;
 mod video;
+mod wake;
 pub mod web;
 #[cfg(target_os = "windows")]
 pub mod win_service;
@@ -514,6 +516,15 @@ fn clamp_stream_request(
     )
 }
 
+/// What a viewer had a hand in, for the log: one line, and not a long one.
+pub(crate) fn said(what: impl std::fmt::Debug) -> String {
+    let text = format!("{what:?}");
+    match text.char_indices().nth(300) {
+        Some((end, _)) => format!("{}...", &text[..end]),
+        None => text,
+    }
+}
+
 /// kbps, from a viewer.
 pub(crate) fn clamp_bitrate(kbps: u32) -> u32 {
     kbps.clamp(500, 500_000)
@@ -535,6 +546,7 @@ fn session_failed(agent_tx: &mpsc::UnboundedSender<SignalingMessage>, client: &s
 /// Ends client `client`'s stream session, if it has one.
 async fn close_stream(sessions: &mut std::collections::HashMap<String, Arc<BridgeSession>>, client: &str) -> bool {
     let Some(session) = sessions.remove(client) else { return false };
+    session.input().end();
     let _ = session.peer_connection.close().await;
     if sessions.is_empty() {
         // The encoder is let go when its last viewer leaves.
@@ -562,6 +574,9 @@ async fn run_session_logic(
     let mut displays_known: Option<(std::time::Instant, Vec<common::DisplayInfoMsg>)> = None;
 
     while let Some(sig) = inbound.recv().await {
+        if let Some(web) = &web {
+            web.controller.taken(&sig);
+        }
         if web.as_ref().is_some_and(|w| !w.controller.wants(&sig)) {
             continue;
         }
@@ -570,8 +585,8 @@ async fn run_session_logic(
                 let common::SessionRequest { width, height, fps, bitrate, codec, display_id, decode_codecs } = request;
                 let (width, height, fps, bitrate) = clamp_stream_request(width, height, fps, bitrate);
                 info!(
-                    "Session asked by {}: codec={:?} res={:?}x{:?} fps={:?} bitrate={:?} display={:?}",
-                    client_id, codec, width, height, fps, bitrate, display_id
+                    "Session asked by {}: codec={} res={:?}x{:?} fps={:?} bitrate={:?} display={}",
+                    client_id, said(&codec), width, height, fps, bitrate, said(&display_id)
                 );
 
                 // This client's previous session.
@@ -616,7 +631,7 @@ async fn run_session_logic(
                 {
                     Ok(s) => s,
                     Err(e) => {
-                        error!("Failed to setup WebRTC bridge session: {:?}", e);
+                        error!("Failed to setup WebRTC bridge session: {}", said(&e));
                         session_failed(&agent_tx, &client_id);
                         continue;
                     }
@@ -625,9 +640,9 @@ async fn run_session_logic(
                 // Not in control any more (revoked, replaced, gone) since it
                 // asked; from here on losing it closes the connection at once.
                 if let Some(web) = web.as_ref().filter(|_| client_id.starts_with(web::CONN_PREFIX)) {
-                    let pc = session.peer_connection.clone();
+                    let (pc, input) = (session.peer_connection.clone(), session.input());
                     let runtime = tokio::runtime::Handle::current();
-                    let close = Box::new(move || {
+                    let close = queue::closes(input, move || {
                         runtime.spawn(async move {
                             let _ = pc.close().await;
                         });
@@ -641,7 +656,7 @@ async fn run_session_logic(
                 let offer = match session.peer_connection.create_offer(None).await {
                     Ok(o) => o,
                     Err(e) => {
-                        error!("Failed to create SDP Offer: {:?}", e);
+                        error!("Failed to create SDP Offer: {}", said(&e));
                         session_failed(&agent_tx, &client_id);
                         continue;
                     }
@@ -652,7 +667,7 @@ async fn run_session_logic(
                     .set_local_description(offer.clone())
                     .await
                 {
-                    error!("Failed to set local description: {:?}", e);
+                    error!("Failed to set local description: {}", said(&e));
                     session_failed(&agent_tx, &client_id);
                     continue;
                 }
@@ -693,7 +708,7 @@ async fn run_session_logic(
                                 .set_remote_description(rtc_sdp)
                                 .await
                             {
-                                error!("[SIGNALING] Failed to set remote description: {:?}", e);
+                                error!("[SIGNALING] Failed to set remote description: {}", said(&e));
                             } else {
                                 warn!("[SIGNALING] SDP Answer set successfully! WebRTC negotiation in progress.");
                                 match bridge::flexfec_in_answer(&forced_sdp) {
@@ -703,7 +718,7 @@ async fn run_session_logic(
                             }
                         }
                         Err(e) => {
-                            error!("[SIGNALING] Failed to parse SDP Answer: {:?}", e);
+                            error!("[SIGNALING] Failed to parse SDP Answer: {}", said(&e));
                         }
                     }
                 }
@@ -726,7 +741,7 @@ async fn run_session_logic(
                     if let Err(e) =
                         session.peer_connection.add_ice_candidate(rtc_cand).await
                     {
-                        debug!("Failed to add ICE candidate: {:?}", e);
+                        debug!("Failed to add ICE candidate: {}", said(&e));
                     }
                 }
             }
@@ -785,6 +800,13 @@ async fn run_session_logic(
 #[cfg(test)]
 mod stream_limit_tests {
     use super::clamp_stream_request;
+
+    #[test]
+    fn audit_one_line_and_no_long_one() {
+        assert_eq!(super::said("a\nb\u{1b}\u{2028}"), r#""a\nb\u{1b}\u{2028}""#);
+        assert!(super::said("é".repeat(10_000)).len() < 700);
+        assert_eq!(super::said(Some("h264")), r#"Some("h264")"#);
+    }
 
     #[test]
     fn stream_parameters_are_bounded() {

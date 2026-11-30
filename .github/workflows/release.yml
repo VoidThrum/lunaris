@@ -177,10 +177,22 @@ jobs:
 
       - name: Install pkg-config
         run: |
-          # (Chocolatey's server does not always answer.)
+          # What Chocolatey's "pkgconfiglite" 0.28 downloads (over plain HTTP, with
+          # no checksum). The server does not always
+          # answer: what came must be this very file.
+          $url = "https://downloads.sourceforge.net/project/pkgconfiglite/0.28-1/pkg-config-lite-0.28-1_bin-win32.zip"
+          $sha256 = "2038c49d23b5ca19e2218ca89f06df18fe6d870b4c6b54c0498548ef88771f6f"
+          $zip = Join-Path $env:RUNNER_TEMP "pkg-config.zip"
           foreach ($try in 1..5) {
-            choco install pkgconfiglite -y
-            if ($LASTEXITCODE -eq 0) { exit 0 }
+            # (A failed request is no end of the script; -UserAgent: others get a page.)
+            try { Invoke-WebRequest -Uri $url -OutFile $zip -UserAgent "curl/8" -TimeoutSec 60 } catch { Write-Host $_ }
+            if ((Test-Path $zip) -and (Get-FileHash $zip -Algorithm SHA256).Hash -eq $sha256) {
+              Expand-Archive $zip -DestinationPath C:\pkg-config -Force
+              Add-Content -Path $env:GITHUB_PATH -Value "C:\pkg-config\pkg-config-lite-0.28-1\bin"
+              exit 0
+            }
+            Write-Host "Not the file that is expected (try $try)"
+            Remove-Item $zip -ErrorAction SilentlyContinue
             Start-Sleep -Seconds (30 * $try)
           }
           exit 1

@@ -46,6 +46,7 @@ use webrtc::peer_connection::{
 };
 
 use crate::input::{InboundPacket, KeyAction, MouseButton, MouseButtonAction, TransportChannel};
+use crate::queue::{Ends, Input, Item as InputQueueItem, Put};
 use crate::video::av1::LunarisAv1Payloader;
 use crate::video::h264::payloader::H264Payloader;
 use crate::video::h264::reader::H264Reader;
@@ -168,15 +169,13 @@ impl Drop for InputHeld {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn input_held() -> bool {
-    !input_passes(&InboundPacket::RequestVideoIdr)
+fn input_passes(packet: &InboundPacket) -> bool {
+    crate::queue::is_release(packet) || !input_held()
 }
 
-fn input_passes(packet: &InboundPacket) -> bool {
-    let release = matches!(packet, InboundPacket::MouseButton { action: MouseButtonAction::Release, .. } | InboundPacket::Key { action: KeyAction::Up, .. });
+pub(crate) fn input_held() -> bool {
     let held = INPUT_HELD.lock().unwrap_or_else(|p| p.into_inner());
-    release || (held.0 == 0 && held.1.is_none_or(|at| at.elapsed() >= HELD_AFTER))
+    held.0 > 0 || held.1.is_some_and(|at| at.elapsed() < HELD_AFTER)
 }
 
 /// UDP ports of the media (the firewall opens these and no others).
@@ -205,6 +204,7 @@ struct SessionEventHandler {
     ws_tx: mpsc::UnboundedSender<common::SignalingMessage>,
     client_id: String,
     webrtc_connected: Arc<AtomicBool>,
+    input: Arc<Input>,
     pipeline_cmd_tx:
         Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Sender<lunaris_media::pipeline::PipelineCommand>>>>,
 }
@@ -224,6 +224,13 @@ impl PeerConnectionEventHandler for SessionEventHandler {
             };
             let _ = self.ws_tx.send(msg);
         }
+    }
+
+    /// The page opens no channel, this side makes them all. (Their names alone
+    /// could fill the memory.)
+    async fn on_data_channel(&self, _: Arc<dyn DataChannel>) {
+        warn!("The viewer opened a data channel of its own: its session ends");
+        self.input.cut();
     }
 
     // ICE Gathering state change — helps diagnose ICE failures in production logs
@@ -252,6 +259,7 @@ impl PeerConnectionEventHandler for SessionEventHandler {
             self.webrtc_connected.store(false, Ordering::SeqCst);
         } else if state == RTCPeerConnectionState::Closed || state == RTCPeerConnectionState::Failed {
             self.webrtc_connected.store(false, Ordering::SeqCst);
+            self.input.end();
 
             // Stop MediaPipeline if it is active
             if let Some(ref cmd_tx) = *self.pipeline_cmd_tx.lock().unwrap() {
@@ -271,6 +279,15 @@ pub struct BridgeSession {
     /// last viewer.
     _media: Option<crate::media_hub::Membership>,
     _live: LiveSession,
+    /// What the viewer sent and was not done yet goes with the session.
+    input: Ends,
+}
+
+impl BridgeSession {
+    /// Its mouse and keyboard, which end before anything else does.
+    pub(crate) fn input(&self) -> Arc<Input> {
+        self.input.0.clone()
+    }
 }
 
 /// Sessions that exist now (several viewers at once).
@@ -330,6 +347,7 @@ impl Drop for BridgeSession {
             "BridgeSession is being dropped, cleaning up {} spawned tasks...",
             self.spawned_tasks.len()
         );
+        self.input.0.end();
         // Abort all spawned tasks first to release Arc references
         for handle in self.spawned_tasks.drain(..) {
             handle.abort();
@@ -454,12 +472,8 @@ pub async fn setup_bridge_session(
     // 2. Desktop browser users can see their cursor in the stream
     // Users can still toggle with Ctrl+Alt+Shift+N when needed (e.g. mobile trackpad mode)
 
-    let (input_tx, mut input_rx) =
-        tokio::sync::mpsc::unbounded_channel::<(InboundPacket, Arc<std::sync::atomic::AtomicU32>)>(
-        );
-    let (key_input_tx, mut key_input_rx) =
-        tokio::sync::mpsc::unbounded_channel::<(InboundPacket, Arc<std::sync::atomic::AtomicU32>)>(
-        );
+    let ends = Ends(Arc::new(Input::default()));
+    let input = ends.0.clone();
 
     let mut resolution_width = width.unwrap_or(1920);
     let mut resolution_height = height.unwrap_or(1080);
@@ -484,9 +498,9 @@ pub async fn setup_bridge_session(
         resolution_height,
         stream_fps,
         stream_bitrate,
-        requested_codec,
-        encoder.as_deref().unwrap_or("auto"),
-        display_id.as_deref().unwrap_or("default"),
+        crate::said(&requested_codec),
+        crate::said(encoder.as_deref().unwrap_or("auto")),
+        crate::said(display_id.as_deref().unwrap_or("default")),
         yuv444,
         media_colorspace.colorspace.label(),
         media_colorspace.full_range
@@ -526,7 +540,7 @@ pub async fn setup_bridge_session(
     // YUV 4:4:4 is offered as H.264 High 4:4:4 Predictive (browsers decode
     // profile-level-id f4…; HEVC/AV1 4:4:4 are not available here).
     if yuv444 && codec_str != "h264" {
-        info!("YUV 4:4:4 requested with {} — switching to H.264 High 4:4:4", codec_str);
+        info!("YUV 4:4:4 requested with {} — switching to H.264 High 4:4:4", crate::said(&codec_str));
         codec_str = "h264".to_string();
     }
     // This computer's screen: one capture and encoder per display, shared by
@@ -560,7 +574,7 @@ pub async fn setup_bridge_session(
             codec_str = codec_name_of(joined.config.codec).to_string();
             info!(
                 "Session joins the running stream of display {}: {}x{} {} fps {} kbps codec={} yuv444={}",
-                screen, resolution_width, resolution_height, stream_fps, stream_bitrate, codec_str, yuv444
+                crate::said(&screen), resolution_width, resolution_height, stream_fps, stream_bitrate, codec_str, yuv444
             );
         }
         joined
@@ -750,6 +764,7 @@ pub async fn setup_bridge_session(
         ws_tx: ws_tx.clone(),
         client_id: client_id.clone(),
         webrtc_connected: webrtc_connected.clone(),
+        input: input.clone(),
         pipeline_cmd_tx: pipeline_cmd_tx_shared.clone(),
     });
     let peer_connection: Arc<dyn PeerConnection> = Arc::new(
@@ -762,13 +777,25 @@ pub async fn setup_bridge_session(
             // The wildcard covers every interface but not loopback (allowed
             // by the setting above): list it, as 0.17 gathered it.
             .with_udp_addrs(media_addresses())
+            // A viewer that takes nothing fills no memory here.
+            .with_data_channel_send_buffer_limit(MAX_UNSENT)
             .build()
             .await?,
     );
+    {
+        let pc = Arc::downgrade(&peer_connection);
+        let runtime = tokio::runtime::Handle::current();
+        input.on_cut(Box::new(move || {
+            let Some(pc) = pc.upgrade() else { return };
+            runtime.spawn(async move {
+                let _ = pc.close().await;
+            });
+        }));
+    }
 
     info!(
         "Configured WebRTC video track codec: {} (requested={}, Mime: {}, PT: {}, host_h265={}, host_av1={})",
-        codec_str, requested_codec, mime_type, payload_type, hevc_supported, av1_supported
+        crate::said(&codec_str), crate::said(&requested_codec), mime_type, payload_type, hevc_supported, av1_supported
     );
 
     // Create video and audio tracks. The packets are written with the SSRC
@@ -986,7 +1013,7 @@ pub async fn setup_bridge_session(
         while let Some(event) = cursor_channel_on_open.poll().await {
             if let DataChannelEvent::OnOpen = event {
                 if let Some(payload) = latest_host_cursor_on_cursor_open.lock().await.clone() {
-                    if let Err(err) = cursor_channel_on_open.send_text(&payload).await {
+                    if let Err(err) = cursor_channel_on_open.try_send_text(&payload).await {
                         trace!(
                             "Failed to replay cached host cursor update on cursor channel: {:?}",
                             err
@@ -1028,7 +1055,7 @@ pub async fn setup_bridge_session(
         .await?;
 
     // Clipboard sharing (share.rs).
-    match crate::share::attach(&peer_connection).await {
+    match crate::share::attach(&peer_connection, &input).await {
         Ok(tasks) => spawned_tasks.extend(tasks),
         Err(e) => warn!("Clipboard channel unavailable: {}", e),
     }
@@ -1042,7 +1069,7 @@ pub async fn setup_bridge_session(
             general_channel,
             TransportChannel(TransportChannelId::GENERAL),
             Default::default(),
-            Some(input_tx.clone()),
+            Some((input.clone(), Device::Mouse)),
             Some(pipeline_cmd_tx_shared.clone()),
             Some(latest_host_cursor_payload.clone()),
         )
@@ -1053,7 +1080,7 @@ pub async fn setup_bridge_session(
             mouse_reliable_channel,
             TransportChannel(TransportChannelId::MOUSE_RELIABLE),
             pointer_sequence.clone(),
-            Some(input_tx.clone()),
+            Some((input.clone(), Device::Mouse)),
             None,
             None,
         )
@@ -1064,7 +1091,7 @@ pub async fn setup_bridge_session(
             mouse_absolute_channel,
             TransportChannel(TransportChannelId::MOUSE_ABSOLUTE),
             pointer_sequence.clone(),
-            Some(input_tx.clone()),
+            Some((input.clone(), Device::Mouse)),
             None,
             None,
         )
@@ -1075,7 +1102,7 @@ pub async fn setup_bridge_session(
             mouse_relative_channel,
             TransportChannel(TransportChannelId::MOUSE_RELATIVE),
             pointer_sequence.clone(),
-            Some(input_tx.clone()),
+            Some((input.clone(), Device::Mouse)),
             None,
             None,
         )
@@ -1086,7 +1113,7 @@ pub async fn setup_bridge_session(
             keyboard_channel,
             TransportChannel(TransportChannelId::KEYBOARD),
             Default::default(),
-            Some(key_input_tx.clone()),
+            Some((input.clone(), Device::Keyboard)),
             None,
             None,
         )
@@ -1136,23 +1163,14 @@ pub async fn setup_bridge_session(
         // starve the mouse task when the pipeline is CPU-heavy (e.g. encoding
         // 60 fps high-motion), causing progressive input lag. A dedicated thread
         // guarantees the OS scheduler gives mouse injection its own time slice.
-        // The input threads are detached: they end by themselves when every
-        // sender of their channel is gone (the session's data channel tasks
-        //), which aborting a task could not
-        // force anyway. Waiting for them in a task would hold a runtime
-        // worker for the whole session.
+        // The input threads are detached: they end by themselves as soon as
+        // the session's input does (queue.rs). Waiting for them in a task
+        // would hold a runtime worker for the whole session.
+        let (mouse, keys) = (input.clone(), input.clone());
         std::thread::Builder::new()
             .name("lunaris-mouse-input".into())
             .spawn(move || {
-                info!("InputInjector: started mouse input processing thread");
-                while let Some(first_packet) = input_rx.blocking_recv() {
-                    process_mouse_input_batch(first_packet, &mut input_rx, &injector, &held_keys);
-                    injector.flush();
-                }
-                for button in held_keys.take_buttons() {
-                    injector.mouse_button(button, false);
-                }
-                info!("InputInjector: stopped mouse input processing thread");
+                do_mouse(&mouse, &injector, &held_keys);
             })
             .expect("Failed to spawn mouse input thread");
 
@@ -1160,14 +1178,7 @@ pub async fn setup_bridge_session(
         std::thread::Builder::new()
             .name("lunaris-key-input".into())
             .spawn(move || {
-                info!("InputInjector: started keyboard input processing thread");
-                while let Some((packet, last_timestamp)) = key_input_rx.blocking_recv() {
-                    handle_inbound_packet(packet, &injector_clone, &last_timestamp, &held_keys_clone);
-                }
-                // The viewer is gone (closed, lost its connection): the
-                // releases of what it held will not come.
-                release_held_keys(&injector_clone, &held_keys_clone);
-                info!("InputInjector: stopped keyboard input processing thread");
+                do_keys(&keys, &injector_clone, &held_keys_clone);
             })
             .expect("Failed to spawn keyboard input thread");
     } else {
@@ -1210,7 +1221,7 @@ pub async fn setup_bridge_session(
                         encoder.name,
                         encoder.hw_type,
                         gpu_name.as_deref().unwrap_or("unknown GPU"),
-                        requested_encoder.as_deref().unwrap_or("auto")
+                        crate::said(requested_encoder.as_deref().unwrap_or("auto"))
                     );
                     let _ = ws_tx_for_media.send(common::SignalingMessage::EncoderStatus {
                         target_id: client_id_for_media.clone(),
@@ -1316,7 +1327,7 @@ pub async fn setup_bridge_session(
                             Ok(RTCDataChannelState::Open)
                         )
                     {
-                        if let Err(err) = general_channel_for_media.send_text(&cached_payload).await
+                        if let Err(err) = general_channel_for_media.try_send_text(&cached_payload).await
                         {
                             trace!(
                                 "Failed to send reliable host cursor image update: {:?}",
@@ -1329,7 +1340,7 @@ pub async fn setup_bridge_session(
                         cursor_channel_for_media.ready_state().await,
                         Ok(RTCDataChannelState::Open)
                     ) {
-                        if let Err(err) = cursor_channel_for_media.send_text(&realtime_payload).await
+                        if let Err(err) = cursor_channel_for_media.try_send_text(&realtime_payload).await
                         {
                             trace!("Failed to send host cursor update: {:?}", err);
                         }
@@ -1342,7 +1353,7 @@ pub async fn setup_bridge_session(
                     info!("Media pipeline stopped");
                 }
                 lunaris_media::pipeline::MediaEvent::Error(err_str) => {
-                    warn!("Media pipeline warning/error: {}", err_str);
+                    warn!("Media pipeline warning/error: {}", crate::said(&err_str));
                 }
             }
         }
@@ -1679,6 +1690,7 @@ pub async fn setup_bridge_session(
         spawned_tasks,
         _media: media_membership,
         _live: LiveSession::new(),
+        input: ends,
     }))
 }
 
@@ -1686,9 +1698,7 @@ async fn setup_data_channel_handler(
     data_channel: Arc<dyn DataChannel>,
     channel: TransportChannel,
     last_timestamp: Arc<std::sync::atomic::AtomicU32>,
-    input_tx: Option<
-        tokio::sync::mpsc::UnboundedSender<(InboundPacket, Arc<std::sync::atomic::AtomicU32>)>,
-    >,
+    input: Option<(Arc<Input>, Device)>,
     pipeline_cmd_tx: Option<
         Arc<
             std::sync::Mutex<
@@ -1701,10 +1711,10 @@ async fn setup_data_channel_handler(
 ) -> tokio::task::JoinHandle<()> {
     let label = data_channel.label().await.unwrap_or_default();
     info!(
-        "setup_data_channel_handler: label={}, channel_id={}, has_input_tx={}",
+        "setup_data_channel_handler: label={}, channel_id={}, has_input={}",
         label,
         channel.0,
-        input_tx.is_some()
+        input.is_some()
     );
     // Diagnosis of input stalls (debug log): a pause of 60 ms to 1 s between
     // two mouse messages that follows a run of closely spaced ones.
@@ -1718,7 +1728,7 @@ async fn setup_data_channel_handler(
                 DataChannelEvent::OnOpen => {
                     if let Some(cache) = replay_on_open.as_ref() {
                         if let Some(payload) = cache.lock().await.clone() {
-                            if let Err(err) = data_channel.send_text(&payload).await {
+                            if let Err(err) = data_channel.try_send_text(&payload).await {
                                 trace!(
                                     "Failed to replay cached host cursor update on {} channel: {:?}",
                                     mouse_gap_label,
@@ -1746,7 +1756,7 @@ async fn setup_data_channel_handler(
                 }
                 st.0 = Some(now);
             }
-            let input_tx = input_tx.clone();
+            let input = input.clone();
             let last_timestamp = last_timestamp.clone();
             let pipeline_cmd_tx = pipeline_cmd_tx.clone();
             // The body of the 0.17 `on_message` callback, unchanged.
@@ -1799,8 +1809,15 @@ async fn setup_data_channel_handler(
                     }
                 }
 
-                if let Some(ref tx) = input_tx {
-                    let _ = tx.send((packet, last_timestamp));
+                if let Some((input, device)) = &input {
+                    let queue = match device {
+                        Device::Mouse => &input.mouse,
+                        Device::Keyboard => &input.keys,
+                    };
+                    if input.put(queue, (packet, last_timestamp)) == Put::TooMuch {
+                        warn!("The viewer sends more input than this computer takes: its session ends");
+                        input.cut();
+                    }
                 }
             }
             .await;
@@ -1808,35 +1825,57 @@ async fn setup_data_channel_handler(
     })
 }
 
-type InputQueueItem = (InboundPacket, Arc<std::sync::atomic::AtomicU32>);
+/// Whose queue a channel fills.
+#[derive(Clone, Copy)]
+enum Device {
+    Mouse,
+    Keyboard,
+}
+
+/// Bytes of a data channel the viewer has not taken yet.
+const MAX_UNSENT: usize = 4 * 1024 * 1024;
+
+/// The mouse's thread, until the session's input ends.
+fn do_mouse(input: &Input, injector: &lunaris_media::input::InputInjector, held_keys: &HeldKeys) {
+    info!("InputInjector: started mouse input processing thread");
+    while let Some(first) = input.next(&input.mouse) {
+        process_mouse_input_batch(first, input, injector, held_keys);
+        injector.flush();
+    }
+    // The releases of what the viewer held will not come.
+    for button in held_keys.take_buttons() {
+        injector.mouse_button(button, false);
+    }
+    injector.flush();
+    info!("InputInjector: stopped mouse input processing thread");
+}
+
+/// The keyboard's.
+fn do_keys(input: &Input, injector: &lunaris_media::input::InputInjector, held_keys: &HeldKeys) {
+    info!("InputInjector: started keyboard input processing thread");
+    while let Some((packet, last_timestamp)) = input.next(&input.keys) {
+        handle_inbound_packet(packet, injector, &last_timestamp, held_keys, input);
+    }
+    // The viewer is gone (closed, lost its connection): the releases of what
+    // it held will not come.
+    release_held_keys(injector, held_keys);
+    info!("InputInjector: stopped keyboard input processing thread");
+}
 
 fn process_mouse_input_batch(
     first: InputQueueItem,
-    input_rx: &mut mpsc::UnboundedReceiver<InputQueueItem>,
+    input: &Input,
     injector: &lunaris_media::input::InputInjector,
     held_keys: &HeldKeys,
 ) {
-    let mut pending = Some(first);
-    while let Ok(next) = input_rx.try_recv() {
-        if let Some(current) = pending.take() {
-            match coalesce_mouse_input(current, next) {
-                Ok(coalesced) => pending = Some(coalesced),
-                Err((current, next)) => {
-                    handle_inbound_packet(current.0, injector, &current.1, held_keys);
-                    pending = Some(next);
-                }
-            }
-        } else {
-            pending = Some(next);
-        }
-    }
-
-    if let Some((packet, last_timestamp)) = pending {
-        handle_inbound_packet(packet, injector, &last_timestamp, held_keys);
+    let mut next = Some(first);
+    while let Some((packet, last_timestamp)) = next {
+        handle_inbound_packet(packet, injector, &last_timestamp, held_keys, input);
+        next = input.next_now(&input.mouse);
     }
 }
 
-fn coalesce_mouse_input(
+pub(crate) fn coalesce_mouse_input(
     current: InputQueueItem,
     next: InputQueueItem,
 ) -> Result<InputQueueItem, (InputQueueItem, InputQueueItem)> {
@@ -1979,10 +2018,21 @@ fn handle_inbound_packet(
     injector: &lunaris_media::input::InputInjector,
     last_timestamp: &std::sync::atomic::AtomicU32,
     held_keys: &HeldKeys,
+    input: &Input,
 ) {
-    if !input_passes(&packet) {
+    // (What it held is let go by the thread, whatever it was about to send.)
+    if !input.alive() || !input_passes(&packet) {
         return;
     }
+    let clicks = |button: u32, n: i32| {
+        for _ in 0..n {
+            if !input.alive() {
+                return;
+            }
+            injector.mouse_button(button, true);
+            injector.mouse_button(button, false);
+        }
+    };
     match packet {
         InboundPacket::MousePosition {
             x,
@@ -2023,28 +2073,9 @@ fn handle_inbound_packet(
             injector.mouse_button(x11_btn, is_press);
         }
         InboundPacket::Scroll { delta_y, delta_x } => {
-            if delta_y > 0 {
-                for _ in 0..delta_y {
-                    injector.mouse_button(4, true);
-                    injector.mouse_button(4, false);
-                }
-            } else if delta_y < 0 {
-                for _ in 0..-delta_y {
-                    injector.mouse_button(5, true);
-                    injector.mouse_button(5, false);
-                }
-            }
-            if delta_x > 0 {
-                for _ in 0..delta_x {
-                    injector.mouse_button(7, true);
-                    injector.mouse_button(7, false);
-                }
-            } else if delta_x < 0 {
-                for _ in 0..-delta_x {
-                    injector.mouse_button(6, true);
-                    injector.mouse_button(6, false);
-                }
-            }
+            let (delta_x, delta_y) = (delta_x as i32, delta_y as i32);
+            clicks(if delta_y > 0 { 4 } else { 5 }, delta_y.abs());
+            clicks(if delta_x > 0 { 7 } else { 6 }, delta_x.abs());
         }
         InboundPacket::HighResScroll { delta_y, delta_x } => {
             // (Wider than what is sent: the extremes do not overflow.)
@@ -2060,28 +2091,8 @@ fn handle_inbound_packet(
                 -((-delta_x + 119) / 120)
             };
 
-            if click_y > 0 {
-                for _ in 0..click_y {
-                    injector.mouse_button(4, true);
-                    injector.mouse_button(4, false);
-                }
-            } else if click_y < 0 {
-                for _ in 0..-click_y {
-                    injector.mouse_button(5, true);
-                    injector.mouse_button(5, false);
-                }
-            }
-            if click_x > 0 {
-                for _ in 0..click_x {
-                    injector.mouse_button(7, true);
-                    injector.mouse_button(7, false);
-                }
-            } else if click_x < 0 {
-                for _ in 0..-click_x {
-                    injector.mouse_button(6, true);
-                    injector.mouse_button(6, false);
-                }
-            }
+            clicks(if click_y > 0 { 4 } else { 5 }, click_y.abs());
+            clicks(if click_x > 0 { 7 } else { 6 }, click_x.abs());
         }
         InboundPacket::Key {
             action,
@@ -2097,7 +2108,10 @@ fn handle_inbound_packet(
             inject_key(injector, key, is_press);
         }
         InboundPacket::Text { text } => {
-            crate::share::type_text(injector, &text);
+            // (Nor the rest of a text that was begun, when the person here is
+            // asked something in the middle of it.)
+            let go = || input.alive() && !input_held();
+            crate::share::type_text(injector, &text, &go);
         }
         _ => {}
     }
@@ -2133,6 +2147,150 @@ fn host_cursor_message(
         "pointer_in_picture": in_picture,
     })
     .to_string()
+}
+
+/// On a screen of their own, by hand (as `agent/tests/session/run.sh` sets
+/// one up): `--ignored audit_x11`, one thread.
+#[cfg(all(test, target_os = "linux"))]
+mod audit_x11 {
+    use super::*;
+    use crate::input::{KeyFlags, KeyModifiers};
+    use x11::xlib;
+
+    /// A window that has the keyboard.
+    struct Screen(*mut xlib::Display, lunaris_media::input::InputInjector);
+
+    impl Screen {
+        fn new() -> Self {
+            assert!(std::env::var_os("LUNARIS_TEST_X11").is_some(), "only on a screen made for it");
+            let injector = lunaris_media::input::InputInjector::new().expect("an X server");
+            assert!(injector.types_unicode(), "X11, not uinput");
+            while input_held() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            unsafe {
+                let d = xlib::XOpenDisplay(std::ptr::null());
+                let w = xlib::XCreateSimpleWindow(d, xlib::XDefaultRootWindow(d), 0, 0, 2000, 2000, 0, 0, 0);
+                xlib::XSelectInput(d, w, xlib::KeyPressMask | xlib::ButtonPressMask | xlib::StructureNotifyMask);
+                xlib::XMapRaised(d, w);
+                let mut e = std::mem::zeroed();
+                xlib::XWindowEvent(d, w, xlib::StructureNotifyMask, &mut e);
+                xlib::XSetInputFocus(d, w, xlib::RevertToNone, xlib::CurrentTime);
+                xlib::XSync(d, 0);
+                Self(d, injector)
+            }
+        }
+
+        /// Keys and buttons pressed since it was asked last.
+        fn pressed(&self) -> usize {
+            let mut n = 0;
+            unsafe {
+                xlib::XSync(self.0, 0);
+                while xlib::XPending(self.0) > 0 {
+                    let mut e = std::mem::zeroed();
+                    xlib::XNextEvent(self.0, &mut e);
+                    n += matches!(e.get_type(), xlib::KeyPress | xlib::ButtonPress) as usize;
+                }
+            }
+            n
+        }
+
+        fn down(&self) -> (bool, u32) {
+            unsafe {
+                let mut keys = [0 as std::os::raw::c_char; 32];
+                xlib::XQueryKeymap(self.0, keys.as_mut_ptr());
+                let (mut r, mut c, mut x, mut y, mut wx, mut wy, mut mask) = (0, 0, 0, 0, 0, 0, 0);
+                xlib::XQueryPointer(self.0, xlib::XDefaultRootWindow(self.0), &mut r, &mut c, &mut x, &mut y, &mut wx, &mut wy, &mut mask);
+                (keys.iter().any(|k| *k != 0), mask & (xlib::Button1Mask | xlib::Button3Mask))
+            }
+        }
+    }
+
+    fn put_key(input: &Input, key: u16) {
+        input.put(&input.keys, (InboundPacket::Key { action: KeyAction::Down, modifiers: KeyModifiers::empty(), key, flags: KeyFlags::empty() }, Default::default()));
+    }
+
+    #[test]
+    #[ignore]
+    fn audit_x11_input_after_the_end() {
+        let screen = Screen::new();
+        for text in ["x".repeat(60_000), "\u{1ec7}".repeat(20_000)] {
+            let input = Input::default();
+            let held = HeldKeys::default();
+            for _ in 0..4 {
+                assert_eq!(input.put(&input.keys, (InboundPacket::Text { text: text.clone() }, Default::default())), Put::Waits);
+            }
+            std::thread::scope(|s| {
+                let thread = s.spawn(|| do_keys(&input, &screen.1, &held));
+                std::thread::sleep(Duration::from_millis(30));
+                let ended = Instant::now();
+                input.end();
+                let before = screen.pressed();
+                assert!(before > 0, "it had begun");
+                thread.join().unwrap();
+                let took = ended.elapsed();
+                std::thread::sleep(Duration::from_millis(300));
+                let after = screen.pressed();
+                println!("AUDIT typed {before}, ended in {took:?}, {after} more afterwards");
+                assert!(after <= 2 * 16 && took < Duration::from_millis(200), "{after} in {took:?}");
+            });
+        }
+    }
+
+    /// Also in the middle of a lot of scrolling; and what was held is let go.
+    #[test]
+    #[ignore]
+    fn audit_x11_what_is_held_is_let_go() {
+        let screen = Screen::new();
+        let (input, held) = (Input::default(), HeldKeys::default());
+        put_key(&input, 0xA2);
+        put_key(&input, 0x41);
+        for button in [MouseButton::Left, MouseButton::Right] {
+            input.put(&input.mouse, (InboundPacket::MouseButton { action: MouseButtonAction::Press, button }, Default::default()));
+        }
+        for _ in 0..900 {
+            input.put(&input.mouse, (InboundPacket::HighResScroll { delta_x: i16::MAX, delta_y: i16::MAX }, Default::default()));
+        }
+        std::thread::scope(|s| {
+            let threads = [s.spawn(|| do_keys(&input, &screen.1, &held)), s.spawn(|| do_mouse(&input, &screen.1, &held))];
+            let from = Instant::now();
+            while screen.down() != (true, xlib::Button1Mask | xlib::Button3Mask) {
+                assert!(from.elapsed() < Duration::from_secs(5), "{:?}", screen.down());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            input.end();
+            screen.pressed();
+            for t in threads {
+                t.join().unwrap();
+            }
+        });
+        assert_eq!(screen.down(), (false, 0));
+        let after = screen.pressed();
+        println!("AUDIT {after} clicks after the end");
+        assert!(after < 40, "{after}");
+    }
+
+    /// The text that is being typed stops when the person here is asked
+    /// something.
+    #[test]
+    #[ignore]
+    fn audit_x11_a_question_stops_a_text() {
+        let screen = Screen::new();
+        let (input, held) = (Input::default(), HeldKeys::default());
+        input.put(&input.keys, (InboundPacket::Text { text: "x".repeat(60_000) }, Default::default()));
+        std::thread::scope(|s| {
+            s.spawn(|| do_keys(&input, &screen.1, &held));
+            std::thread::sleep(Duration::from_millis(20));
+            let question = InputHeld::new();
+            assert!(screen.pressed() > 0);
+            std::thread::sleep(Duration::from_millis(100));
+            screen.pressed();
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(screen.pressed(), 0);
+            input.end();
+            drop(question);
+        });
+    }
 }
 
 #[cfg(test)]
