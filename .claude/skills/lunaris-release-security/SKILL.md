@@ -19,8 +19,14 @@ Nobody gets in by knowing the address, or by knowing the password. A device pair
 | `direct.rs`: only `PAGE_ORIGIN`; a connection ends with its place (`Held`); small windows, few streams; no wtransport in the program (it panics on socket errors) | `connection`, `Certs::server` |
 | A link without a secret changes only where a paired computer is, after the browser reached it there with a certificate it knew | `newAddress`, `Request::Address` |
 | The chat: only the browser in control writes and is written to; text only, shown as text, bounded and rate limited, in memory only | `chat.rs`, `Controller::tell` |
+| Pairing by a link of PhoLink's page: this computer commits to its number, hears the browser's, tells its own; digits and `bind` are of key, secret, certificates named and both numbers. All that is signed later has `bind` in it | `pair_begin`, `pair_reveal`, `bind.js` |
+| A token of PhoLink's page is no cookie | `Access::served` |
+| What was taken back ends at once, and is written again until it is | `forget`, `save_again` |
+| Input ends with control: queues are closed by the controller, not by the stream's end; all queues are bounded | `queue.rs` |
+| Wake: only who is in control, or anybody signed in while nobody is; Shift and one pixel, once a second, told to the person here | `wake.rs`, `Controller` |
+| What programs print cannot hold the page up | `guard.js` |
 | Nobody is controlled without knowing: told at the start and every 15 minutes, with the address of the connection in control; by a banner of our own that counts once it was drawn (desktops drop notifications without a word) and a blinking tray icon, or on Linux by the agent where no window runs | `remind.rs`, `remind` in `Main.qml` |
-| The terminal: off per device, raised here only while nobody is in control; only the connection in control opens, types and sees; while the person here is asked, the viewer presses nothing (`InputHeld`); its end kills what it started (session id and `PHOLINK_TERMINAL`), never blocking; never root; nothing logged; what programs print is hostile to the window | `terminal.rs`, `shell.rs` |
+| The terminal: off per device, raised here only while nobody is in control; only the connection in control opens, types and sees; while the person here is asked, the viewer presses nothing (`InputHeld`); its end kills what it started (a cgroup of its own where the system lets us; else session id and a random `PHOLINK_TERMINAL`, noted in `terminal.json`), never blocking, and nothing else; never root; nothing logged; what programs print is hostile to the window | `terminal.rs`, `shell.rs` |
 | A certificate file that cannot be read is not replaced | `Certs::open` |
 | The administrator's window loads nothing the user's environment names | `manage::prepare` |
 | The VPN is what Tailscale says: an own, untagged, unshared device that routes for nobody. Addresses prove nothing | `over_vpn`, `same_person` |

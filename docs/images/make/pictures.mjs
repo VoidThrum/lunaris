@@ -79,4 +79,7 @@ for (const line of ['clear', 'uname -s', 'for n in 1 2 3; do echo "line $n"; don
   await c('Input.insertText', { text: line }); for (const type of ['keyDown', 'keyUp']) await c('Input.dispatchKeyEvent', { type, code: 'Enter', key: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' && { text: '\r' }) }); await sleep(400);
 }
 await sleep(600); await shot('phone-terminal'); click('428,44,1'); await win('w-terminal');
+await ev(`document.getElementById('termHide').click()`); await ev(`document.getElementById('phoneLeave').click()`); await until(on('in')); await ev(`document.getElementById('go').click()`); check('once more', await until(PICTURE)); await sleep(500);
+const night = spawn('python3', ['-I', `${process.env.D}/../../../agent/tests/session/blank.py`], { env: { PATH: process.env.PATH, DISPLAY: ':99' }, stdio: 'ignore' });
+check('dark', await until(on('offer'), 15)); await sleep(300); await shot('phone-dark'); await ev(`document.getElementById('more').click()`); await ev(`document.getElementById('sheetSend').click()`); await sleep(400); await shot('phone-keys'); night.kill();
 await ctl({cmd:'disconnect'}); process.exit(bad);

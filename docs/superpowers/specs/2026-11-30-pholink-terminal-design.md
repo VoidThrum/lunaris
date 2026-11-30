@@ -8,7 +8,7 @@ Approved by the user on 2026-11-30: a general shell of this computer, as text, i
 2. `ask`: the person here accepts each new shell. While that question is shown, the remote mouse and keyboard do nothing (releases still pass), and the question takes no keyboard answer. `always`: also while nobody is here.
 3. One shell at a time. Only the connection in control opens it, types into it and sees it.
 4. Banner, tray and the 15-minute notice say that a terminal is open. The window here shows its screen and can close it.
-5. Disconnect, revoking, `off`, the session's end, another device taking over, the page leaving on purpose: the shell and what it started are killed at once. A lost connection: after 2 minutes. What it started is found by its session id and by `PHOLINK_TERMINAL=<tag>` in its environment (a program that clears both, or is started by a service such as docker, escapes: say so in SECURITY.md).
+5. Disconnect, revoking, `off`, the session's end, another device taking over, the page leaving on purpose: the shell and what it started are killed at once. A lost connection: after 2 minutes. What it started is found by a cgroup of its own where the system gives one, else by its session id and a random `PHOLINK_TERMINAL=<tag>` in its environment (what escapes is in SECURITY.md).
 6. Never as root. Not on Windows yet. Contents are in memory only, never in a file or log.
 7. Nothing a browser or a program in the shell sends may panic (release builds abort).
 

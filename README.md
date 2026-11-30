@@ -84,9 +84,25 @@ It is an ordinary shell of the user PhoLink runs as. You can run any program in 
 
 While a terminal is open, the window says so and shows what is on it, and you can close it there. "Disconnect", removing the device, the end of the session and another device taking over kill the shell and what it started. After a lost connection the shell waits two minutes. The session ends after 30 minutes without input, also while a program in the terminal is still busy.
 
-Some programs can outlive it: those started through a service such as Docker or `systemd-run`, those that hide their environment and leave the session, and those that run as root through `sudo`.
+With the packaged service the shell runs in a cgroup of its own, and closing it kills everything in it at once, also what was started with `sudo`. So do not run a long upgrade in it without zellij or tmux (below): a lost connection would cut it off after two minutes.
+
+Programs that were started through a service such as Docker or `systemd-run`, or moved to another cgroup, outlive it. Where there is no cgroup, so do programs that hide their environment and leave the session, and those that run as root.
+
+A terminal is offered only where your login shell is listed in `/etc/shells`, and never to the account of `pholink-system`.
 
 A zellij or tmux session that was started elsewhere outlives it, too. For long work, start the session in a terminal on the computer itself and attach to it here (`zellij attach <name>`): what runs in it goes on when the phone is gone. A session that is started inside this terminal ends with it. This also means that "Disconnect", removing the device and a new password do not stop what was typed into such a session. If you suspect somebody else used it, end it as well (`zellij kill-session <name>`, `tmux kill-session -t <name>`).
+
+### The screen is black
+
+A computer that switched its screen off often shows a black picture, or none, until somebody presses a key there and the picture is fetched again. "Wake the screen", at the top of the "Send keys" menu and offered over a black picture, does both: it presses Shift, moves the pointer by one pixel, and gets the picture anew without reloading the page. It tries three times. You can also send any key from the menu and then press F5.
+
+It does not unlock the computer, and it cannot wake one that is asleep.
+
+<img src="docs/images/15-wake.png" width="220" alt="A black picture, with the button that wakes the screen"> <img src="docs/images/16-keys.png" width="220" alt="The menu that sends keys">
+
+### Sending keys
+
+The "Send keys" menu has the keys and combinations that a browser keeps for itself or a phone does not have, such as Ctrl+Alt+Del, Alt+Tab, the Windows key, F1 to F12 and the Linux consoles. You can put your own together and save them in the browser. Those that close or lock something ask for a second press. On Windows, Ctrl+Alt+Del from here does not reach the security screen.
 
 ### If something does not work
 
@@ -194,6 +210,8 @@ PhoLink accepts connections from LAN and VPN addresses only and encrypts all of 
 Whoever has an unused link can ask to be let in for ten minutes. Send it only to your own device, and click "Allow" only if both screens show the same six digits.
 
 The link opens a page on GitHub Pages. Anyone who takes over GitHub or the account that owns this repository could change that page and misuse the session of a person who opens it. "Other ways" avoids GitHub.
+
+Both the digits and everything the browser signs later rest on one pairing: the link's certificates, the browser's key, and a random number from each side, of which the computer commits to its own first. Somebody who can change the link on its way has one guess in a million. Devices that were paired before 0.9.6 do not have this. Pair them again: the old link could be relayed, and both screens would have shown the same digits.
 
 A passkey does not protect against a changed page: that page can wait until you touch the sensor and then use your session, or register a key of its own in place of yours when you type the password. It keeps out somebody who has your device but not your finger or screen lock.
 

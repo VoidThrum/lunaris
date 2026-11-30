@@ -45,9 +45,10 @@ Examples of what to report:
 These are known limits, described in the [README](README.md):
 
 - whoever controls the computer has its mouse and keyboard, and can do what its user can, including closing the warning or PhoLink itself
-- a device that is allowed a terminal can run any command as the computer's user, and start programs that outlive the terminal: through a service (Docker, `systemd-run`), by leaving the session and hiding their environment, as root through `sudo`, or inside a zellij or tmux session that was started elsewhere
+- a device that is allowed a terminal can run any command as the computer's user, and start programs that outlive the terminal: through a service (Docker, `systemd-run`), in another cgroup, inside a zellij or tmux session that was started elsewhere, or, where the shell has no cgroup of its own, as root or by leaving the session and hiding their environment
 - whoever can publish to this repository can change the page on GitHub; "Other ways" in the window avoids it
 - a changed page can use the session of a person who signs in there, and register a passkey of its own when the password is typed
+- a device that was paired before 0.9.6 keeps that pairing until it is paired again: somebody who could change its link on the way, and was on the same network, may stand in between
 - on a LAN, the self-signed page is only safe if the fingerprint is compared
 - the warning does not appear on Windows, or with the system service on Linux, while the PhoLink icon is closed
 - there is no release signing key yet; releases have checksums and GitHub attestations

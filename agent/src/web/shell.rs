@@ -1581,7 +1581,9 @@ mod procs {
             let verdict = match seen {
                 Ok(Seen { found, spared: false, unreadable, quiet }) if found.is_empty() && empty => {
                     looks += 1;
-                    known = if quiet && !unreadable { known + 1 } else { 0 };
+                    // (An empty cgroup is the kernel's word: nobody was missed in it,
+                    // however many are born elsewhere meanwhile.)
+                    known = if (quiet || target.group.is_some()) && !unreadable { known + 1 } else { 0 };
                     let since = *clean.get_or_insert_with(Instant::now);
                     if known == 2 {
                         target.remove_group();
