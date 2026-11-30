@@ -160,6 +160,17 @@ test('long strings: cut, and what follows is shown', async () => {
   x.term.dispose();
 });
 
+test('a few colours at once are set, a great many are not', async () => {
+  const x = made({ cols: 80, rows: 24 });
+  let set = 0;
+  x.term._core._inputHandler.onColor((all) => { set += all.length; });
+  await x.write(`\x1b]4;${'1;#fff;'.repeat(255)}1;#fff\x07`);
+  assert.equal(set, 256);
+  await x.write(`\x1b]4;${'1;#fff;'.repeat(256)}1;#fff\x07`);
+  assert.equal(set, 256);
+  x.term.dispose();
+});
+
 test('a string that is not too long passes as it came, cut anywhere', () => {
   const all = utf8('ế\x1b]8;;http://x\x07link\x1b]8;;\x1b\\ \x1bPabc\x1b\\ \u009dtitle\u009c \x1b[31m漢\xc2');
   for (let cut = 0; cut <= all.length; cut++) {

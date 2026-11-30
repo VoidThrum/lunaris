@@ -10,12 +10,10 @@ export const black = (pixels) => {
   return pixels.length > 0;
 };
 
-/** The same number for the same picture. */
-export const print = (pixels) => {
-  let n = 2166136261;
-  for (let i = 0; i < pixels.length; i++) n = Math.imul(n ^ pixels[i], 16777619);
-  return n >>> 0;
-};
+/** Differences below this are the encoder's, which goes on refining a picture
+ *  nothing moves in. */
+const NOISE = 6;
+export const same = (a, b) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) <= NOISE);
 
 /** Black, and the same black, for so long: the screen may be off. */
 export const STILL = 5000;
@@ -31,8 +29,7 @@ export class Watch {
       if (pixels) this.dismissed = false;
       return false;
     }
-    const picture = print(pixels);
-    if (this.since === null || picture !== this.picture) { this.since = now; this.picture = picture; }
+    if (this.since === null || !same(pixels, this.picture)) { this.since = now; this.picture = pixels.slice(); }
     return !this.dismissed && now - this.since >= STILL;
   }
 

@@ -22,7 +22,11 @@ test('a word when it stays black, not for a dark picture that moves', () => {
   assert.ok(w.look(picture(0), STILL));
   // Something in it moves.
   const m = new Watch();
-  for (let i = 0; i < 60; i++) assert.ok(!m.look(picture(i % 2 ? 3 : 4), i * 1000));
+  for (let i = 0; i < 60; i++) assert.ok(!m.look(picture(i % 2 ? 3 : 20), i * 1000));
+  // The encoder's own noise is no movement.
+  const e = new Watch();
+  for (let i = 0; i < 5; i++) e.look(picture(i % 2 ? 1 : 4), i * 1000);
+  assert.ok(e.look(picture(2), STILL));
   // Put away: not again, until something was seen.
   w.dismiss();
   assert.ok(!w.look(picture(0), 1e6));

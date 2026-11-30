@@ -9,7 +9,8 @@ const $ = (id) => document.getElementById(id);
 const setting = (name, otherwise) => { try { return localStorage.getItem(`lm_${name}`) ?? otherwise; } catch { return otherwise; } };
 const keep = (name, value) => { try { localStorage.setItem(`lm_${name}`, value); } catch { /* private window */ } };
 
-const LOOK = 1000;
+/** (Not in step with a cursor that blinks once a second.) */
+const LOOK = 730;
 /** No picture for so long: something is offered. */
 const LATE = 6000;
 const SURE = 4000;
@@ -286,6 +287,7 @@ export class KeysMenu {
   dismiss() {
     this.wake.stop();
     this.watch.dismiss();
+    this.black = false;
     this.away = true;
     this.offer();
     this.viewer.video.focus();
