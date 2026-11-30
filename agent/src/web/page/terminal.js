@@ -1,5 +1,6 @@
 // The terminal: a shell of the computer, as text, over the picture. What runs
 // in it can draw characters in this panel and nothing else.
+import { guard, Strings } from './guard.js';
 import { Shell, RESIZE_PAUSE, clean, fitting, modified, sequence } from './shell.js';
 import { t } from './text.js';
 
@@ -82,7 +83,7 @@ export class Terminal {
     this.shell = new Shell({
       send: (action, fields) => viewer.send('Terminal', { target_id: 'this', action, ...fields }),
       begin: () => this.make(),
-      draw: (data, done) => { this.used = true; this.term.write(data, done); },
+      draw: (data, done) => { this.used = true; this.term.write(this.strings.take(data), done); },
       changed: () => this.look(),
     });
     for (const id of ['terminalButton', 'phoneTerminal']) {
@@ -164,6 +165,7 @@ export class Terminal {
     if (!this.shown) {
       viewer.menu(false);
       viewer.chat.open(false);
+      viewer.keys.under();
       viewer.phone.sheet(false);
       viewer.phone.closeKeyboard();
       viewer.phone.reset();
@@ -284,6 +286,8 @@ export class Terminal {
     term.loadAddon(new Unicode());
     term.unicode.activeVersion = '11';
     for (const id of UNHEARD) term.parser.registerOscHandler(id, () => true);
+    this.strings = new Strings();
+    this.unguard = guard(term);
     this.away = opened(term, $('termHost'));
     for (const [name, value] of Object.entries({ autocomplete: 'off', autocapitalize: 'none', autocorrect: 'off', spellcheck: 'false' })) term.textarea.setAttribute(name, value);
     term.textarea.setAttribute('aria-label', 'Terminal');
@@ -297,6 +301,7 @@ export class Terminal {
   drop() {
     const { term } = this;
     this.term = null;
+    this.unguard?.();
     term?.dispose();
     this.away?.();
     this.away = null;
@@ -449,10 +454,10 @@ export class Terminal {
   connected() { this.shell.connected(); }
   lost() { this.shell.lost(); }
 
-  /** The session is over. `own`: the person ended it here. Whether something
-   *  was sent that has to get there before the connection is closed. */
+  /** The session is over. `own`: the person ended it here. What became of
+   *  the shell, as `Shell.leave` says it. */
   end(own) {
-    const told = own && this.shell.leave();
+    const told = own ? this.shell.leave() : '';
     if (!own) this.shell.lost();
     clearTimeout(this.fitting);
     clearTimeout(this.saying);

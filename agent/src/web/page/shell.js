@@ -242,14 +242,17 @@ export class Shell {
     } else if (this.in('connecting')) this.set('idle');
   }
 
-  /** The person leaves. Whether something was sent that has to get there. */
+  /** The person leaves. 'told': something was sent that has to get there;
+   *  'owed': it is to be closed, and this connection cannot say so (`Owed`). */
   leave() {
     const told = this.control && this.in('opening', 'waiting', 'open', 'closing');
+    const owed = this.in('lost') || !!this.kill;
     if (told && !this.in('closing')) this.send('close', {});
     this.clock.never(this.timer);
     this.state = 'idle';
+    this.kill = false;
     this.fresh();
-    return told;
+    return owed ? 'owed' : told ? 'told' : '';
   }
 
   resize(size) {
@@ -295,5 +298,49 @@ export class Shell {
       if (replay) this.replaying--;
       this.acks.upTo(n);
     });
+  }
+}
+
+/** A shell that is to be closed, with no connection to say it over. The agent
+ *  takes `close` from the connection in control only, and would let it run for
+ *  two more minutes: one more connection takes control, says it and gives the
+ *  control back. Nobody signs out for it. */
+export class Owed {
+  /** `connect()`: a connection, {send(type, payload), close}. */
+  constructor(connect, clock = CLOCK) {
+    this.clock = clock;
+    this.done = false;
+    this.until = clock.later(() => this.over(), 10000);
+    this.run(connect);
+  }
+
+  async run(connect) {
+    while (!this.done) {
+      let line = null;
+      try { line = await connect(); } catch { /* not there yet */ }
+      if (this.done) { line?.close(); return; }
+      if (line) {
+        const target_id = 'this';
+        line.send('RequestSession', { width: 640, height: 480, fps: 30, bitrate: 3000, codec: 'h264', display_id: null, decode_codecs: ['h264'] });
+        line.send('Terminal', { target_id, action: 'close' });
+        line.send('EndSession', { target_id });
+        // (Closed at once, it may not get there.)
+        this.clock.later(() => { this.over(); line.close(); }, 300);
+        return;
+      }
+      await new Promise((go) => this.clock.later(go, 500));
+    }
+  }
+
+  over() {
+    this.clock.never(this.until);
+    this.done = true;
+  }
+
+  /** Whether it still was owed: who stops it sees to it. */
+  stop() {
+    const was = !this.done;
+    this.over();
+    return was;
   }
 }

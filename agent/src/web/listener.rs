@@ -545,6 +545,10 @@ fn router(shared: Shared) -> Router {
         .route("/xterm.css", file(include_str!("page/xterm.css"), "text/css; charset=utf-8"))
         .route("/xterm-license.txt", file(include_str!("page/xterm-license.txt"), "text/plain; charset=utf-8"))
         .route("/bind.js", file(include_str!("page/bind.js"), "text/javascript; charset=utf-8"))
+        .route("/guard.js", file(include_str!("page/guard.js"), "text/javascript; charset=utf-8"))
+        .route("/sendkeys.js", file(include_str!("page/sendkeys.js"), "text/javascript; charset=utf-8"))
+        .route("/wake.js", file(include_str!("page/wake.js"), "text/javascript; charset=utf-8"))
+        .route("/keysmenu.js", file(include_str!("page/keysmenu.js"), "text/javascript; charset=utf-8"))
         .route("/passkey.js", file(include_str!("page/passkey.js"), "text/javascript; charset=utf-8"))
         .route("/way.js", file(include_str!("page/way.js"), "text/javascript; charset=utf-8"))
         .route("/style.css", file(include_str!("page/style.css"), "text/css; charset=utf-8"))
@@ -1275,7 +1279,7 @@ mod tests {
     #[tokio::test]
     async fn without_a_session_there_is_only_the_page_pairing_and_sign_in() {
         let s = site().await;
-        for path in ["/", "/app.js", "/input.js", "/viewer.js", "/terminal.js", "/shell.js", "/passkey.js", "/bind.js", "/xterm.js", "/xterm-unicode11.js", "/xterm.css", "/xterm-license.txt", "/style.css", "/api/state", "/api/nonce"] {
+        for path in ["/", "/app.js", "/input.js", "/viewer.js", "/terminal.js", "/shell.js", "/passkey.js", "/bind.js", "/guard.js", "/sendkeys.js", "/wake.js", "/keysmenu.js", "/xterm.js", "/xterm-unicode11.js", "/xterm.css", "/xterm-license.txt", "/style.css", "/api/state", "/api/nonce"] {
             let (status, text) = s.get(path, "").await;
             assert_eq!(status, 200, "{path}");
             // Nothing about this computer.

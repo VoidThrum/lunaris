@@ -1,7 +1,9 @@
 // The picture, sound and input of a session.
 import * as input from './input.js';
 import { Chat } from './chat.js';
+import { KeysMenu } from './keysmenu.js';
 import { Phone } from './phone.js';
+import { Owed } from './shell.js';
 import { Terminal } from './terminal.js';
 import { t } from './text.js';
 
@@ -40,6 +42,23 @@ const codecs = async (size) => {
   return [...found, 'h264'];
 };
 
+/** Shells still to be closed, by the computer they run on. */
+const owed = new Map();
+const lockName = (way) => `pholink ${way.computer?.id ?? ''}`;
+
+/** The shell this page left there without a connection to say so is closed
+ *  over another one. (A copy of `way`: what the page does with its own goes
+ *  its way meanwhile.) Not while another window has that computer. */
+const closeLater = (way) => {
+  const name = lockName(way);
+  const mine = Object.assign(Object.create(Object.getPrototypeOf(way)), way, { open: null, ready: false, over: false });
+  owed.set(name, new Owed(async () => {
+    if ((await navigator.locks?.query())?.held.some((l) => l.name === name)) throw new Error('another window');
+    const line = await mine.connect(() => {}, () => {});
+    return { send: (type, payload) => line.send(signal(type, payload)), close: () => line.close() };
+  }));
+};
+
 export class Viewer {
   /** `ended(reason)`: the session is over and will not come back by itself. */
   constructor(way, about, ended) {
@@ -62,6 +81,11 @@ export class Viewer {
     this.phone = new Phone(this, on);
     this.chat = new Chat(this, on, about.chat === true);
     this.terminal = new Terminal(this, on, about.terminal);
+    // (Back before it was closed: this connection says it.)
+    if (owed.get(lockName(way))?.stop()) this.terminal.shell.kill = true;
+    owed.delete(lockName(way));
+    navigator.locks?.request(lockName(way), { mode: 'shared' }, () => new Promise((go) => { if (this.stop.signal.aborted) go(); else on(this.stop.signal, 'abort', go, { signal: undefined }); })).catch(() => {});
+    this.keys = new KeysMenu(this, on, about.wake === true);
     this.connect();
     this.hint();
   }
@@ -84,6 +108,7 @@ export class Viewer {
   /** What came could not be used (a codec this browser refuses, say). */
   unusable(e) {
     console.error(e);
+    this.failed = true;
     this.closePeer();
     this.terminal.lost();
     this.send('EndSession', { target_id: HERE });
@@ -93,6 +118,10 @@ export class Viewer {
   /** The way to the computer is gone: back when there still is a session. */
   async lost() {
     this.line = null;
+    this.losing = true;
+    this.started = performance.now();
+    this.failed = false;
+    this.asked = false;
     this.closePeer();
     this.terminal.lost();
     this.status(t('Mất kết nối, đang nối lại…'));
@@ -101,7 +130,7 @@ export class Viewer {
       await new Promise((done) => setTimeout(done, 1000));
       const about = await this.way.resume().catch(() => undefined);
       if (this.stop.signal.aborted) return;
-      if (about) { this.connect(); return; }
+      if (about) { this.losing = false; this.connect(); return; }
       if (about === null) break;
     }
     this.end(t('Phiên đã kết thúc.'));
@@ -135,6 +164,7 @@ export class Viewer {
       this.encoder = p.encoder;
       this.fit();
     } else if (m.type === 'Failed') {
+      this.failed = true;
       this.closePeer();
       this.terminal.lost();
       this.send('EndSession', { target_id: HERE });
@@ -142,9 +172,13 @@ export class Viewer {
     } else if (m.type === 'EndSession') {
       this.end(t('Phiên đã chuyển sang cửa sổ khác hoặc bị ngắt ở máy kia.'));
     } else if (m.type === 'AccessRequest') {
+      this.asked = true;
+      this.keys.asked();
       this.status(p.status === 'waiting' ? t('Chờ người ở máy kia cho phép…') : t('Người ở máy kia không cho phép.'));
     } else if (m.type === 'Error' && p.message === 'busy') {
       this.end(t('Thiết bị khác đang điều khiển máy này.'));
+    } else if (m.type === 'Woken') {
+      this.keys.answered(p);
     } else if (m.type === 'Chat') {
       this.chat.received(p.text);
     } else if (m.type === 'ChatSent') {
@@ -169,6 +203,8 @@ export class Viewer {
     const size = input.wanted(this.quality, display, this.refresh);
     const decode = await codecs(size);
     this.started = performance.now();
+    this.failed = false;
+    this.asked = false;
     this.send('RequestSession', {
       ...size, codec: decode[0], display_id: this.display || null, decode_codecs: decode,
     });
@@ -176,8 +212,12 @@ export class Viewer {
 
   async answer(sdp) {
     this.closePeer();
+    this.asked = false;
     const pc = new RTCPeerConnection();
     this.pc = pc;
+    // (Firefox before 132 has no such callback.)
+    const came = () => { if (this.pc === pc) this.fresh = true; };
+    if (!this.video.requestVideoFrameCallback) this.video.addEventListener('loadeddata', came, { once: true, signal: this.stop.signal });
     const stream = new MediaStream();
     this.video.srcObject = stream;
     pc.ontrack = (e) => {
@@ -207,6 +247,11 @@ export class Viewer {
       if (pc.connectionState === 'connected') this.status('');
       if (pc.connectionState === 'failed') this.request();
     };
+    // (Another picture was asked for meanwhile: this one is nobody's.)
+    try { await this.agree(pc, sdp, came); } catch (e) { if (this.pc === pc) throw e; }
+  }
+
+  async agree(pc, sdp, came) {
     await pc.setRemoteDescription({ type: 'offer', sdp });
     for (const c of this.early.splice(0)) pc.addIceCandidate(c).catch(() => {});
     // The computer opens DTLS: it knows when its side is ready. Opened from
@@ -215,16 +260,39 @@ export class Viewer {
     await pc.setLocalDescription({ type: 'answer', sdp: answer.sdp.replace(/a=setup:active/g, 'a=setup:passive') });
     if (this.pc !== pc) return;
     this.send('Sdp', { target_id: HERE, sdp: { ty: 'answer', sdp: pc.localDescription.sdp } });
-    this.video.requestVideoFrameCallback?.(() => { this.firstFrame = Math.round(performance.now() - this.started); this.status(''); this.fit(); });
+    this.video.requestVideoFrameCallback?.(() => { came(); if (this.pc !== pc) return; this.firstFrame = Math.round(performance.now() - this.started); this.status(''); this.fit(); });
   }
 
   closePeer() {
     this.letGo();
     const pc = this.pc;
     this.pc = null;
+    this.fresh = false;
     this.channels = {};
     this.cursorSeq = 0;
     pc?.close();
+  }
+
+  /** The picture anew, without a password and without the page: asked for
+   *  again, and from the second try over a new connection. */
+  anew(n) {
+    if (n > 1 || !this.ready()) this.reconnect();
+    else this.request();
+  }
+
+  /** What F5 is for, in place. */
+  reconnect() {
+    if (this.stop.signal.aborted || this.losing) return;
+    const { line } = this;
+    this.line = null;
+    clearTimeout(this.again);
+    this.closePeer();
+    this.started = performance.now();
+    this.failed = false;
+    this.asked = false;
+    this.terminal.lost();
+    line?.close?.();
+    this.connect();
   }
 
   /** `own`: the person ended it, here. */
@@ -232,13 +300,15 @@ export class Viewer {
     if (this.stop.signal.aborted) return;
     this.stop.abort();
     clearTimeout(this.again);
+    this.keys.end();
     this.closePeer();
     const told = this.terminal.end(own);
     const line = this.line;
     this.line = null;
     // (Closed at once, what was just sent may not get there.)
-    if (told) setTimeout(() => line?.close?.(), 300);
+    if (told === 'told') setTimeout(() => line?.close?.(), 300);
     else line?.close?.();
+    if (told === 'owed') closeLater(this.way);
     this.menu(false);
     this.zoom = { scale: 1, x: 0, y: 0 };
     this.place();
@@ -338,6 +408,18 @@ export class Viewer {
     const c = this.channels[channel];
     // Positions that wait are old positions.
     if (c?.readyState === 'open' && !(droppable && c.bufferedAmount > 4096)) c.send(packet);
+  }
+
+  /** Whether what is pressed here gets there. */
+  canPress() { return !this.stop.signal.aborted && !this.terminal.shown && this.channels.keyboard?.readyState === 'open'; }
+
+  /** The mouse, a pixel to the side and back. */
+  stir() {
+    const size = this.displays.find((d) => d.id === this.display) ?? { width: this.video.videoWidth || 1920 };
+    const { x, y } = this.phone.at;
+    const step = 1 / Math.max(2, size.width);
+    this.out('mouse_reliable', this.position([x + (x > 0.5 ? -step : step), y]));
+    this.out('mouse_reliable', this.position([x, y]));
   }
 
   key(vk, down, modifiers = 0) {
@@ -461,9 +543,9 @@ export class Viewer {
 
     // ---- Toolbar ----
     const bar = $('bar');
-    for (const id of ['menuButton', 'full']) on($(id), 'pointerdown', (e) => e.preventDefault());
+    for (const id of ['menuButton', 'keysButton', 'full']) on($(id), 'pointerdown', (e) => e.preventDefault());
     on($('menuButton'), 'click', () => this.menu($('menu').hidden));
-    on(v, 'pointerdown', () => this.menu(false));
+    on(v, 'pointerdown', () => { this.menu(false); this.keys.open(false); });
     // Held by the name it goes aside: it must not cover what is needed there.
     on($('name'), 'pointerdown', (e) => {
       const from = e.clientX - (bar.offsetLeft - bar.offsetWidth / 2);
@@ -503,11 +585,6 @@ export class Viewer {
     };
     on(v, 'mousedown', this.heard);
     sound();
-    on($('cad'), 'click', () => {
-      for (const vk of [0xA2, 0xA4, 0x2E]) this.key(vk, true);
-      for (const vk of [0x2E, 0xA4, 0xA2]) this.key(vk, false);
-      v.focus();
-    });
     $('quality').value = this.quality;
     on($('quality'), 'change', (e) => { this.quality = e.target.value; keep('quality', this.quality); v.focus(); this.request(); });
     on($('display'), 'change', (e) => { this.display = e.target.value; keep('display', this.display); v.focus(); this.request(); });

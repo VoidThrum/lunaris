@@ -49,8 +49,14 @@ export class Served {
 
 const bytes = (hex) => new Uint8Array(hex.match(/../g).map((b) => parseInt(b, 16)));
 
+/** What a computer may say in one line, and how much may wait to be taken,
+ *  before the browser is signed in there; and in one line after that. */
+const LINE = 256 * 1024;
+const LONG_LINE = 2 * 1024 * 1024;
+const WAITING = 64;
+
 /** One WebTransport connection: lines of JSON both ways. */
-class Wire {
+export class Wire {
   /** To whichever address answers first. The browser refuses a computer whose
    *  certificate is none of `hashes`, before anything is sent. */
   static async open({ addresses, port, hashes }, wait) {
@@ -97,14 +103,23 @@ class Wire {
         if (done) break;
         const parts = (rest + text.decode(value, { stream: true })).split('\n');
         rest = parts.pop();
-        for (const line of parts) this.line(line);
+        for (const line of parts) this.line(this.fits(line));
+        this.fits(rest);
       }
     } catch { /* gone */ }
     this.gone = true;
+    reader.cancel().catch(() => {});
+    this.lines = [];
     for (const { fail } of this.asked.values()) fail(new Unreachable());
     this.asked.clear();
     this.transport.close();
     this.closed?.();
+  }
+
+  /** (Only a connection that is signed in has somebody who takes messages.) */
+  fits(line) {
+    if (line.length > (this.message ? LONG_LINE : LINE)) throw new Error('too long');
+    return line;
   }
 
   line(line) {
@@ -115,7 +130,10 @@ class Wire {
       this.asked.delete(m.id);
     } else if (m.type) {
       if (this.message) this.message(line);
-      else this.lines.push(line);
+      else {
+        this.lines.push(line);
+        if (this.lines.length > WAITING || this.lines.reduce((n, l) => n + l.length, 0) > LINE) throw new Error('too much');
+      }
     }
   }
 
