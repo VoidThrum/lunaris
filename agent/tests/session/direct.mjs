@@ -63,6 +63,7 @@ check('the same number on both', await text('number') === pending?.check);
 await ctl({ cmd: 'answer', check: pending.check, accept: true });
 check('in, without a password', await until(PICTURE), await text('state'));
 check('nothing of it is over the picture', await ev(`[[10,10],[640,700],[1270,400]].every(([x,y])=>!!document.elementFromPoint(x,y).closest('#session'))&&document.documentElement.scrollHeight<=innerHeight`)); await sleep(500); await shot('session');
+const told = (await ctl({ cmd: 'status' })).notices; check('the person there is told, with the address', told.length >= 1 && told.at(-1).minutes === 0 && told.at(-1).address === pending.address, JSON.stringify(told));
 await ev(`document.getElementById('menuButton').click()`); await sleep(300); await shot('menu');
 await ev(`document.getElementById('menuButton').click()`);
 console.log(await ev('lunaris.stats().then(JSON.stringify)'));

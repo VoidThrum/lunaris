@@ -22,7 +22,6 @@ ApplicationWindow {
     function t(en, viet) { return vi ? viet : en }
 
     property var state: ({})
-    property string wasControlledBy: ""
     /// "", "invite", "added", "confirm", "other", "fingerprint", "code", "password"
     property string step: ""
     property string link: ""
@@ -65,26 +64,22 @@ ApplicationWindow {
         var who = state.controlled_by || "";
         return who !== "" && state.controlled_from ? who + ", IP " + state.controlled_from : who;
     }
-    /// Said when control begins, and every quarter of an hour while it lasts:
-    /// nobody is controlled without knowing. (The agent does it where no window
-    /// runs, remind.rs.)
-    property int remindEvery: 15 * 60 * 1000
-    property double controlledSince: 0
-    property double remindedAt: 0
-    function remind(now) {
-        var who = managing ? "" : controlling();
-        if (who !== "" && who !== wasControlledBy) {
-            controlledSince = remindedAt = now;
-            bridge.notify(t("PhoLink: this computer is being controlled", "PhoLink: máy này đang bị điều khiển"), who, 10000);
-        } else if (who !== "" && (now - remindedAt >= remindEvery || now < remindedAt)) {
-            // (A clock that was set back must not keep it quiet.)
-            if (now < remindedAt) controlledSince = now;
-            remindedAt = now;
-            var minutes = Math.round((now - controlledSince) / 60000);
-            bridge.notify(t("PhoLink: this computer is still being controlled", "PhoLink: máy này vẫn đang bị điều khiển"),
-                          who + "\n" + t("For " + minutes + " minutes. Open PhoLink to disconnect.", "Đã " + minutes + " phút. Mở PhoLink để ngắt."), 15000);
-        }
-        wasControlledBy = who;
+    /// What the agent has to say of who is in control (remind.rs): when it
+    /// begins, also when it is over again, and every quarter of an hour. Shown
+    /// once each. A window just started shows only what is so now.
+    property string noticesOf: ""
+    property int noticeSeen: 0
+    function remind(s) {
+        if (managing || !s.notices_of) return;
+        var first = noticesOf === "";
+        if (s.notices_of !== noticesOf) { noticesOf = s.notices_of; noticeSeen = 0 }
+        var list = (s.notices || []).filter(n => n.seq > noticeSeen);
+        if (list.length > 0) noticeSeen = list[list.length - 1].seq;
+        if (first) list = s.controlled_by ? list.slice(-1) : [];
+        for (var n of list)
+            if (n.minutes === 0) bridge.notify(t("PhoLink: this computer is being controlled", "PhoLink: máy này đang bị điều khiển"), n.name + ", IP " + n.address, 10000);
+            else bridge.notify(t("PhoLink: this computer is still being controlled", "PhoLink: máy này vẫn đang bị điều khiển"),
+                               n.name + ", IP " + n.address + "\n" + t("For " + n.minutes + " minutes. Open PhoLink to disconnect.", "Đã " + n.minutes + " phút. Mở PhoLink để ngắt."), 15000);
     }
     /// The addresses other devices reach this computer at, IPv4 first.
     function here() {
@@ -137,7 +132,7 @@ ApplicationWindow {
             var s = window.parse(bridge.status());
             if (s) {
                 window.state = s;
-                window.remind(Date.now());
+                window.remind(s);
                 // (A number lower than before: the agent started again.)
                 if ((s.chat || 0) < window.chatSeen) { window.chatSeen = 0; chatLines.clear() }
                 if ((s.chat || 0) > window.chatSeen && !window.chatAsked && !window.managing) { window.chatAsked = true; bridge.control(JSON.stringify({ cmd: "chat_lines", after: window.chatSeen })) }
@@ -150,7 +145,6 @@ ApplicationWindow {
                 // The agent went away: nothing of it is true any more, and
                 // what it was asked is not answered.
                 window.state = ({});
-                window.wasControlledBy = "";
                 window.waitingFor = "";
                 window.inviteNext = false;
                 // (Its lines are asked for anew: the numbers may begin again.)

@@ -178,7 +178,7 @@ pub fn answer(web: &Web, request: Request) -> Value {
             let controlled_by = holder.clone().map(|id| known.iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or(id));
             let devices: Vec<Value> = known.iter().map(|d| of_device(web, d, holder.as_deref())).collect();
             let addresses = web.addresses.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            json!({ "password": web.access.has_password(), "chat": web.chat.last(), "chat_with": web.controller.turn(), "clipboard": web.clipboard.load(std::sync::atomic::Ordering::Relaxed), "controlled_by": controlled_by, "controlled_from": web.controller.from().map(|ip| ip.to_string()), "addresses": addresses, "devices": devices, "pending": web.access.pending(now), "open": web.access.pairing_open(now) || web.access.link_open(now) })
+            json!({ "password": web.access.has_password(), "chat": web.chat.last(), "chat_with": web.controller.turn(), "clipboard": web.clipboard.load(std::sync::atomic::Ordering::Relaxed), "controlled_by": controlled_by, "notices": web.notices.all(), "notices_of": web.notices.run, "controlled_from": web.controller.from().map(|ip| ip.to_string()), "addresses": addresses, "devices": devices, "pending": web.access.pending(now), "open": web.access.pairing_open(now) || web.access.link_open(now) })
         },
     }
 }
@@ -308,7 +308,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lm-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(SOCKET);
-        let web = Arc::new(Web { access: Arc::new(Access::open(None, "ab01cd23ef456789".repeat(4)).unwrap()), controller: Controller::default(), computer: "x".into(), addresses: Default::default(), clipboard: Default::default(), certs: None, direct_port: Default::default(), config: Default::default(), chat: Default::default() });
+        let web = Arc::new(Web { access: Arc::new(Access::open(None, "ab01cd23ef456789".repeat(4)).unwrap()), controller: Controller::default(), computer: "x".into(), addresses: Default::default(), clipboard: Default::default(), certs: None, direct_port: Default::default(), config: Default::default(), chat: Default::default(), notices: Default::default() });
         let task = tokio::spawn(serve(path.clone(), web.clone()));
         while !path.exists() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;

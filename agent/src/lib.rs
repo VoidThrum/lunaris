@@ -384,7 +384,6 @@ pub async fn run_agent(config: AgentConfig) -> Result<(), Box<dyn std::error::Er
             let _ = site.web.config.set(crate::pairing::config_path().to_string());
         }
         approval::set_web(&site.web);
-        #[cfg(target_os = "linux")]
         tasks.0.push(tokio::spawn(web::remind::run(site.web.clone())));
     }
     if let (Some(site), Some(dir)) = (&site, &dir) {

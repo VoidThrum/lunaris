@@ -120,29 +120,27 @@ TestCase {
     }
 
     function test_nobodyIsControlledWithoutKnowing() {
-        ready({ controlled_by: "Chrome (Android)", controlled_from: "100.64.0.9" });
-        tryVerify(() => bridge.notified.indexOf("PhoLink") === 0 && bridge.notified.indexOf("Chrome (Android), IP 100.64.0.9") > 0);
-        const began = window.remindedAt, min = 60000;
-        compare(window.remindEvery, 15 * min);
+        const one = { seq: 1, name: "Chrome (Android)", address: "100.64.0.9", minutes: 0 };
+        const two = { seq: 2, name: "Chrome (Linux)", address: "10.0.0.7", minutes: 15 };
+        const old = { seq: 0, name: "gone", address: "x", minutes: 0 };
+        // Just started: what is so now, not what was.
+        ready({ notices: [one], notices_of: "r1" });
+        tryCompare(window, "noticeSeen", 1);
+        compare(bridge.notified, "");
+        // One that is over already when this looks.
+        ready({ notices: [one, two], notices_of: "r1" });
+        tryVerify(() => bridge.notified.indexOf("PhoLink") === 0 && bridge.notified.indexOf("Chrome (Linux), IP 10.0.0.7") > 0);
+        verify(bridge.notified.indexOf("15") > 0);
+        // Once.
         bridge.notified = "";
-        window.remind(began + 14 * min); compare(bridge.notified, "");
-        window.remind(began + 15 * min);
-        verify(bridge.notified.indexOf("100.64.0.9") > 0 && bridge.notified.indexOf("15") > 0);
-        // (The window's own clock is behind what the test says: put right.)
-        window.remindedAt = window.controlledSince = began;
-        bridge.notified = "";
-        // A clock set back does not keep it quiet.
-        window.remind(began - 60 * min);
-        verify(bridge.notified !== "");
-        window.remindedAt = window.controlledSince = began;
-        bridge.notified = "";
-        // From somewhere else: at once.
-        ready({ controlled_by: "Chrome (Android)", controlled_from: "100.64.0.10" });
-        tryVerify(() => bridge.notified.indexOf("100.64.0.10") > 0);
-        // Over, and nothing more is said.
-        ready(); tryCompare(window, "wasControlledBy", "");
-        bridge.notified = "";
-        window.remind(began + 90 * min); compare(bridge.notified, "");
+        wait(1200); compare(bridge.notified, "");
+        // The agent started again: its numbers begin anew.
+        ready({ notices: [one], notices_of: "r2" });
+        tryVerify(() => bridge.notified.indexOf("100.64.0.9") > 0);
+        // A window that starts in the middle says so.
+        window.noticesOf = ""; bridge.notified = "";
+        ready({ controlled_by: "Chrome (Android)", controlled_from: "100.64.0.9", notices: [one], notices_of: "r2" });
+        tryVerify(() => bridge.notified.indexOf("100.64.0.9") > 0);
     }
 
     function test_whereItIsReached() {

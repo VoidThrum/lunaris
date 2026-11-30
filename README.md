@@ -49,7 +49,7 @@ After that, open [voidthrum.github.io/pholink](https://voidthrum.github.io/pholi
 
 PhoLink shows a notification on the controlled computer when a device takes control, and again every 15 minutes for as long as it lasts. Each one gives the name and the IP address of the device. The window shows the same, with a "Disconnect" button, and lists every device that may connect, with its last address and time.
 
-On Linux the agent sends the notifications itself when the tray icon is closed, if `notify-send` is installed (package `libnotify-bin`). On Windows there are none while the tray icon is closed. Do Not Disturb and similar desktop settings can hide them.
+On Linux the agent sends the notifications itself when the tray icon is closed, if `notify-send` is installed (package `libnotify-bin`). On Windows there are none while the tray icon is closed. With the system service on Linux there are none either unless the icon runs. Do Not Disturb and similar desktop settings can hide them.
 
 ### On a phone
 

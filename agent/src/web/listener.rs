@@ -65,6 +65,8 @@ struct Control {
     /// program started again. And the device that had control last.
     turn: u64,
     last_device: String,
+    /// Each taking of control, until it was told (remind.rs).
+    began: std::collections::VecDeque<(String, Option<IpAddr>)>,
     /// Open connection -> its device, and where it comes from.
     open: HashMap<String, (String, IpAddr)>,
     /// The connection the person here is being asked about.
@@ -193,6 +195,11 @@ impl Controller {
             control.last_device = device.into();
             control.turn = another_turn(control.turn);
         }
+        let from = control.open.get(conn).map(|(_, from)| *from);
+        control.began.push_back((device.into(), from));
+        while control.began.len() > 64 {
+            control.began.pop_front();
+        }
         control.holder = Some(Holder { device: device.into(), conn: conn.into(), tx: tx.clone(), close: None });
         Ok(replaced)
     }
@@ -231,12 +238,21 @@ impl Controller {
         self.lock().holder.as_ref().map(|h| h.device.clone())
     }
 
+    /// Who took control since the last time.
+    pub fn began(&self) -> Vec<(String, Option<IpAddr>)> {
+        self.lock().began.drain(..).collect()
+    }
+
     /// And where the connection in control comes from: of that very one, a
     /// device may have another open elsewhere.
     pub fn from(&self) -> Option<IpAddr> {
+        self.holder()?.1
+    }
+
+    fn holder(&self) -> Option<(String, Option<IpAddr>)> {
         let control = self.lock();
         let holder = control.holder.as_ref()?;
-        control.open.get(&holder.conn).map(|(_, from)| *from)
+        Some((holder.device.clone(), control.open.get(&holder.conn).map(|(_, from)| *from)))
     }
 }
 
@@ -267,6 +283,7 @@ pub struct Web {
     pub certs: Option<Arc<super::direct::Certs>>,
     pub direct_port: std::sync::atomic::AtomicU16,
     pub chat: super::chat::Chat,
+    pub notices: super::remind::Notices,
     /// Where settings are kept (nowhere in tests).
     pub config: std::sync::OnceLock<String>,
 }
@@ -282,10 +299,13 @@ impl Web {
 
     /// Who is in control, by name, and from where.
     pub fn in_control(&self) -> Option<(String, String)> {
-        let id = self.controller.device()?;
-        let from = self.controller.from().map(|ip| ip.to_string()).unwrap_or_default();
+        let (id, from) = self.controller.holder()?;
+        Some(self.who(id, from))
+    }
+
+    pub(super) fn who(&self, id: String, from: Option<IpAddr>) -> (String, String) {
         let name = self.access.devices().into_iter().find(|d| d.id == id).map(|d| d.name).unwrap_or(id);
-        Some((name, from))
+        (name, from.map(|ip| ip.to_string()).unwrap_or_default())
     }
 
     /// Where this computer is reached (`https://<ip>:<port>`, as the listener
@@ -1083,7 +1103,7 @@ mod tests {
         let cert = tls.cert_hash.iter().map(|b| format!("{b:02x}")).collect();
         let access = Arc::new(Access::open(None, cert).unwrap());
         access.set_password(PW).unwrap();
-        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into(), addresses: Default::default(), clipboard: Default::default(), certs: None, direct_port: Default::default(), config: Default::default(), chat: Default::default() });
+        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into(), addresses: Default::default(), clipboard: Default::default(), certs: None, direct_port: Default::default(), config: Default::default(), chat: Default::default(), notices: Default::default() });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, inbound) = mpsc::unbounded_channel();
@@ -1459,6 +1479,9 @@ mod tests {
         assert_eq!(answer(&s.web, Request::Status)["controlled_from"], "127.0.0.1");
         assert_eq!(s.web.in_control().unwrap().1, "127.0.0.1");
         s.web.controller.leave("elsewhere");
+        // Written down when it happened, whatever came after.
+        assert_eq!(s.web.controller.began(), [(a.id.clone(), Some(IpAddr::from([127, 0, 0, 1])))]);
+        assert!(s.web.controller.began().is_empty());
         // Back: to the one in control only.
         assert_eq!(answer(&s.web, Request::Chat { text: " hello there ".into(), to: s.web.controller.turn() })["ok"], true);
         assert!(matches!(told(&mut wa).await, Some(SignalingMessage::Chat { text, id, .. }) if text == "hello there" && id.is_empty()));

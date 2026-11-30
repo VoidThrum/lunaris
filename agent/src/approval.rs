@@ -193,7 +193,7 @@ fn allowed_at_screen(request: &crate::web::control::Request, as_system: bool) ->
 /// there are, nor a device waiting to be paired (its number).
 fn at_screen(mut answer: serde_json::Value, as_system: bool) -> serde_json::Value {
     if let Some(fields) = answer.as_object_mut().filter(|_| as_system) {
-        fields.retain(|name, _| ["ok", "error", "password", "controlled_by", "controlled_from", "addresses", "chat", "chat_with", "lines"].contains(&name.as_str()));
+        fields.retain(|name, _| ["ok", "error", "password", "controlled_by", "controlled_from", "notices", "notices_of", "addresses", "chat", "chat_with", "lines"].contains(&name.as_str()));
     }
     answer
 }
@@ -361,8 +361,8 @@ mod tests {
             assert!(!allowed_at_screen(&r, true), "{r:?}");
             assert!(allowed_at_screen(&r, false), "{r:?}");
         }
-        let status = serde_json::json!({ "password": true, "controlled_by": "x", "controlled_from": "10.0.0.1", "addresses": [], "devices": [1], "pending": { "check": "1" }, "open": true });
-        assert_eq!(at_screen(status.clone(), true), serde_json::json!({ "password": true, "controlled_by": "x", "controlled_from": "10.0.0.1", "addresses": [] }));
+        let status = serde_json::json!({ "password": true, "controlled_by": "x", "controlled_from": "10.0.0.1", "notices": [], "notices_of": "r", "addresses": [], "devices": [1], "pending": { "check": "1" }, "open": true });
+        assert_eq!(at_screen(status.clone(), true), serde_json::json!({ "password": true, "controlled_by": "x", "controlled_from": "10.0.0.1", "notices": [], "notices_of": "r", "addresses": [] }));
         assert_eq!(at_screen(status.clone(), false), status);
         assert!(allowed_at_screen(&Status, true) && allowed_at_screen(&Disconnect, true));
     }
