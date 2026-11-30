@@ -118,7 +118,10 @@ ApplicationWindow {
                 window.wasControlledBy = "";
                 window.waitingFor = "";
                 window.inviteNext = false;
+                // (Its lines are asked for anew: the numbers may begin again.)
                 window.chatAsked = false;
+                window.chatSeen = 0;
+                chatLines.clear();
                 window.leave();
             }
             var r = window.parse(bridge.takeReply());

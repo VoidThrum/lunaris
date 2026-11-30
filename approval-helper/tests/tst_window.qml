@@ -127,6 +127,18 @@ TestCase {
         compare(last().to, 8);
         bridge.answer("chat", { ok: true });
         tryCompare(button("chatText"), "text", "");
+        // As wide as a number gets.
+        ready({ controlled_by: "x", chat: 1, chat_with: 2147483647 });
+        tryVerify(() => window.state.chat_with === 2147483647);
+        button("chatText").text = "wide"; button("chatSend").clicked();
+        compare(last().to, 2147483647);
+        // The agent went away and came back: its lines are asked for anew.
+        bridge.state = "";
+        tryCompare(window, "chatCount", 0);
+        ready({ controlled_by: "x", chat: 5, chat_with: 9 });
+        tryVerify(() => last().cmd === "chat_lines" && last().after === 0);
+        bridge.answer("chat_lines", { lines: [{ seq: 5, here: false, from: "x", text: "new" }] });
+        tryCompare(window, "chatCount", 1);
         // The agent started again: its numbers begin anew.
         ready({ controlled_by: "x", chat: 0 });
         tryCompare(window, "chatCount", 0);

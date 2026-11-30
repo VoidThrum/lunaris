@@ -61,8 +61,8 @@ pub struct Controller(Mutex<Control>);
 #[derive(Default)]
 struct Control {
     holder: Option<Holder>,
-    /// Whose turn it is: another number for another device. And the device
-    /// that had control last.
+    /// Whose turn it is: another number for another device, also after this
+    /// program started again. And the device that had control last.
     turn: u64,
     last_device: String,
     /// Open connection -> its device.
@@ -191,7 +191,7 @@ impl Controller {
         };
         if control.last_device != device {
             control.last_device = device.into();
-            control.turn += 1;
+            control.turn = another_turn(control.turn);
         }
         control.holder = Some(Holder { device: device.into(), conn: conn.into(), tx: tx.clone(), close: None });
         Ok(replaced)
@@ -224,6 +224,19 @@ impl Controller {
     /// The device in control, for the person at this computer.
     pub fn device(&self) -> Option<String> {
         self.lock().holder.as_ref().map(|h| h.device.clone())
+    }
+}
+
+/// A number nobody was told before: one that was counted would be the same
+/// for somebody else after a start. (31 bits: the window's numbers are so
+/// wide. Never 0, which is nobody.)
+fn another_turn(old: u64) -> u64 {
+    loop {
+        let bytes = crate::pairing::random_bytes(4);
+        let new = u64::from(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) >> 1);
+        if new != 0 && new != old {
+            return new;
+        }
     }
 }
 
@@ -1362,6 +1375,25 @@ mod tests {
             if message.is_text() {
                 return serde_json::from_str(&message.into_text().ok()?).ok();
             }
+        }
+    }
+
+    /// What the window held on to from before a start is nobody's after it.
+    #[test]
+    fn a_turn_is_not_the_same_after_a_start() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..50 {
+            let c = Controller::default();
+            assert_eq!(c.turn(), 0);
+            c.claim("one", "a", &tx, None).unwrap();
+            let first = c.turn();
+            assert!(first > 0 && first <= i32::MAX as u64 && seen.insert(first), "{first}");
+            // The same device again keeps its turn.
+            c.release("a");
+            assert_eq!(c.turn(), 0);
+            c.claim("one", "b", &tx, None).unwrap();
+            assert_eq!(c.turn(), first);
         }
     }
 
