@@ -146,6 +146,39 @@ pub(crate) fn input_within(time: Duration) -> bool {
     LAST_INPUT.lock().unwrap_or_else(|p| p.into_inner()).is_some_and(|at| at.elapsed() < time)
 }
 
+/// While one of these lives (and a moment after), viewers press and move
+/// nothing here: the person at this computer is asked something that the
+/// viewer must not answer. What is held can still be let go.
+pub(crate) struct InputHeld;
+
+static INPUT_HELD: std::sync::Mutex<(u32, Option<Instant>)> = std::sync::Mutex::new((0, None));
+const HELD_AFTER: Duration = Duration::from_millis(500);
+
+impl InputHeld {
+    pub(crate) fn new() -> Self {
+        INPUT_HELD.lock().unwrap_or_else(|p| p.into_inner()).0 += 1;
+        Self
+    }
+}
+
+impl Drop for InputHeld {
+    fn drop(&mut self) {
+        let mut held = INPUT_HELD.lock().unwrap_or_else(|p| p.into_inner());
+        *held = (held.0 - 1, Some(Instant::now()));
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn input_held() -> bool {
+    !input_passes(&InboundPacket::RequestVideoIdr)
+}
+
+fn input_passes(packet: &InboundPacket) -> bool {
+    let release = matches!(packet, InboundPacket::MouseButton { action: MouseButtonAction::Release, .. } | InboundPacket::Key { action: KeyAction::Up, .. });
+    let held = INPUT_HELD.lock().unwrap_or_else(|p| p.into_inner());
+    release || (held.0 == 0 && held.1.is_none_or(|at| at.elapsed() >= HELD_AFTER))
+}
+
 /// UDP ports of the media (the firewall opens these and no others).
 pub const MEDIA_PORTS: std::ops::RangeInclusive<u16> = 6869..=6888;
 
@@ -1947,6 +1980,9 @@ fn handle_inbound_packet(
     last_timestamp: &std::sync::atomic::AtomicU32,
     held_keys: &HeldKeys,
 ) {
+    if !input_passes(&packet) {
+        return;
+    }
     match packet {
         InboundPacket::MousePosition {
             x,
@@ -2102,6 +2138,25 @@ fn host_cursor_message(
 #[cfg(test)]
 mod held_keys_tests {
     use super::{linux_position_of_unmapped_vk, HeldKeys};
+
+    #[test]
+    fn while_a_question_is_up_viewers_press_nothing() {
+        use super::*;
+        // (The tests that ask use the same switch.)
+        let _serial = crate::approval::TEST_SERIAL.blocking_lock();
+        while input_held() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let press = InboundPacket::MouseButton { action: MouseButtonAction::Press, button: MouseButton::Left };
+        let release = InboundPacket::MouseButton { action: MouseButtonAction::Release, button: MouseButton::Left };
+        let text = InboundPacket::Text { text: "x".into() };
+        let held = InputHeld::new();
+        assert!(!input_passes(&press) && !input_passes(&text) && input_passes(&release));
+        drop(held);
+        assert!(!input_passes(&press), "not what was pressed just then either");
+        std::thread::sleep(HELD_AFTER);
+        assert!(input_passes(&press) && input_passes(&text));
+    }
 
     #[test]
     fn buttons_still_down_are_let_go_too() {

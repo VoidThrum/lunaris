@@ -42,6 +42,8 @@ pub enum Kind {
     Control,
     /// Transfer files.
     Files,
+    /// A shell of this computer.
+    Terminal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -315,6 +317,7 @@ async fn ask_within(
         kind: match kind {
             Kind::Control => "control",
             Kind::Files => "files",
+            Kind::Terminal => "terminal",
         },
         timeout_s: timeout.as_secs(),
     };
@@ -360,6 +363,10 @@ mod tests {
             NewPassword,
             Clipboard { on: true },
             ClosePairing,
+            TerminalAllow { id: String::new(), mode: crate::web::access::Allowed::Ask },
+            PasskeyAllow { id: String::new(), on: true },
+            TerminalScreen,
+            TerminalClose,
             Pending,
         ];
         for r in managing {

@@ -43,11 +43,65 @@ ApplicationWindow {
     /// Windows: the service is managed by an administrator, in a window of its own.
     readonly property bool onlyLooks: answered && !state.devices
 
+    /// Terminals (agent web/terminal.rs): only where the agent has them.
+    readonly property bool terminals: answered && !onlyLooks && state.terminal_supported === true
+    readonly property var terminal: terminals && state.terminal ? state.terminal : null
+    onTerminalChanged: if (!terminal) screenView.close()
+    /// What a device is about to be allowed, until that is confirmed. (Not in
+    /// its row: the rows are made anew when the agent says something new.)
+    property string raising: ""
+    property string raisingTo: ""
+    property string problemAt: ""      // the device the problem is of
+    readonly property var terminalView: screenView
+    property bool screenAsked: false
+    property string screenText: ""
+    property bool screenEmpty: false
+    readonly property var approval: dialog
+    function terminalOf(d) { return d.terminal === "ask" || d.terminal === "always" ? d.terminal : "off" }
+    function allowTerminal(id, mode) { raising = ""; ask({ cmd: "terminal_allow", id: id, mode: mode }); problemAt = id }
+    /// Less than before is done at once, more is confirmed first.
+    function chooseTerminal(d, mode) {
+        var rank = ["off", "ask", "always"];
+        raising = ""; problemAt = "";
+        if (mode === terminalOf(d)) return;
+        if (rank.indexOf(mode) < rank.indexOf(terminalOf(d))) allowTerminal(d.id, mode);
+        else { raisingTo = mode; raising = d.id }
+    }
+    /// The device about to be allowed a passkey, until that is confirmed.
+    property string allowingPasskey: ""
+    function passkeyOf(d) { return d.passkey && ["allowed", "ready", "expired"].indexOf(d.passkey.state) >= 0 ? d.passkey : { state: "off", until: 0 } }
+    function allowPasskey(id, on) { allowingPasskey = ""; ask({ cmd: "passkey_allow", id: id, on: on }); problemAt = "passkey " + id }
+    function choosePasskey(d, on) {
+        allowingPasskey = ""; problemAt = "";
+        if (on === (passkeyOf(d).state !== "off")) return;
+        if (on) allowingPasskey = d.id;
+        else allowPasskey(d.id, false);
+    }
+    function terminalWho() { return terminal ? terminal.name + " (" + terminal.address + ")" : "" }
+    function minutesOpen() { var n = terminal ? terminal.minutes || 0 : 0; return t("Open for " + n + " min.", "Đã mở " + n + " phút.") }
+    /// The terminal's screen is asked for past waitingFor, one answer at a time.
+    function askScreen() {
+        if (screenAsked) return;
+        screenAsked = true;
+        bridge.control(JSON.stringify({ cmd: "terminal_screen" }));
+    }
+    function gotScreen(r) {
+        screenAsked = false;
+        if (!screenView.shown) return;
+        screenProblem = r.error ? window.said(String(r.error)) : "";
+        screenEmpty = !r.error && !r.open;
+        // (Hostile text: no control characters, none that turn its order around.)
+        screenText = r.open && typeof r.text === "string"
+            ? r.text.slice(0, 100000).replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, " ") : "";
+    }
+    property string screenProblem: ""
+
     ApprovalBridge { id: bridge }
     readonly property var agent: bridge
 
     function ask(request) {
         problem = "";
+        problemAt = "";
         waitingFor = request.cmd;
         bridge.control(JSON.stringify(request));
     }
@@ -78,6 +132,7 @@ ApplicationWindow {
         if (list.length === 0) { noticesSeen = ({}); noticesTold = false; return }
         var fresh = list.filter(n => !noticesSeen[n.seq] && noticesDrawing.indexOf(n.seq) < 0);
         for (var n of fresh) bannerLines.append({ line: noticeText(n) });
+        if (fresh.some(n => n.terminal === true && terminals)) banner.terminal = true;
         if (fresh.length > 0) {
             noticesDrawing = noticesDrawing.concat(fresh.map(n => n.seq));
             banner.say();
@@ -90,9 +145,10 @@ ApplicationWindow {
         if (noticesDrawing.length > 0) noticesTold = false;
         noticesDrawing = [];
     }
-    function noticeText(n) { return noticeWho(n) + (n.minutes > 0 ? t(", for " + n.minutes + " minutes", ", đã " + n.minutes + " phút") : "") }
+    function noticeText(n) { return noticeWho(n) + (n.minutes > 0 ? t(", for " + n.minutes + " minutes", ", đã " + n.minutes + " phút") : "")
+        + (n.terminal === true && terminals ? t(", with a terminal", ", có mở terminal") : "") }
     ListModel { id: bannerLines }
-    readonly property var alert: banner
+    readonly property var warning: banner   // (not "alert": that is the window's own)
     property bool noticesTold: false
     function noticeWho(n) { return n.name + ", IP " + n.address + (n.more > 0 ? t(", and " + n.more + " more times", ", và " + n.more + " lần nữa") : "")
         // (Shown late: it may be over.)
@@ -117,7 +173,7 @@ ApplicationWindow {
     }
     /// Nothing is under way here that starting again would lose.
     function idle() {
-        return step === "" && secret === "" && waitingFor === "" && !state.pending && !banner.visible && !dialog.opened && chatText.text === "" && own.text === "";
+        return step === "" && secret === "" && waitingFor === "" && !state.pending && !banner.visible && !dialog.opened && !screenView.opened && raising === "" && allowingPasskey === "" && chatText.text === "" && own.text === "";
     }
     function bringUp() { show(); raise(); requestActivate() }
     function copy(text, what) { clipText.text = text; clipText.selectAll(); clipText.copy(); clipText.text = ""; copied = what }
@@ -137,6 +193,7 @@ ApplicationWindow {
         if (error === "not connected any more") return "Chưa gửi: thiết bị đó không còn điều khiển nữa. Bấm Gửi lần nữa nếu muốn nhắn cho thiết bị đang điều khiển.";
         if (error.indexOf("nothing to send") === 0) return "Tin nhắn trống hoặc dài quá.";
         if (error.indexOf("links do not work") === 0) return "Link chưa dùng được trên máy này. Dùng \"Cách khác\".";
+        if (error.indexOf("somebody is in control now") === 0) return "Đang có người điều khiển: bấm Ngắt trước.";
         if (error === "not running" || error === "not served") return "PhoLink chưa chạy trên máy này.";
         return error;
     }
@@ -167,6 +224,8 @@ ApplicationWindow {
                 // what it was asked is not answered.
                 window.state = ({});
                 window.waitingFor = "";
+                window.screenAsked = false;
+                window.raising = ""; window.allowingPasskey = "";
                 window.inviteNext = false;
                 // (Its lines are asked for anew: the numbers may begin again.)
                 window.chatAsked = false;
@@ -175,6 +234,8 @@ ApplicationWindow {
                 window.leave();
             }
             var r = window.parse(bridge.takeReply());
+            // (Looked for again at once: nothing else has to wait behind it.)
+            if (r && r.asked === "terminal_screen") { window.gotScreen(r.answer || {}); r = window.parse(bridge.takeReply()) }
             if (r) {
                 var asked = r.asked;
                 r = r.answer;
@@ -203,7 +264,8 @@ ApplicationWindow {
         if (managing) { Qt.quit(); return }
         close.accepted = false;
         if (step === "invite" || step === "code" || step === "other") ask({ cmd: "close_pairing" });
-        leave(); secret = ""; problem = ""; own.text = "";
+        leave(); secret = ""; problem = ""; own.text = ""; raising = ""; allowingPasskey = "";
+        screenView.close();
         window.hide();
     }
 
@@ -242,6 +304,28 @@ ApplicationWindow {
         leftPadding: sure ? 12 : 4; rightPadding: sure ? 12 : 4
         background: Rectangle { radius: Theme.radius; color: quiet.sure ? Theme.chili : "transparent"; border.width: quiet.visualFocus ? 2 : 0; border.color: Theme.accentFg }
         contentItem: Text { text: quiet.text; color: quiet.sure ? "#ffffff" : Theme.dark ? "#ff8a7d" : "#b5372b"; font.pixelSize: 13; font.underline: quiet.hovered && !quiet.sure; verticalAlignment: Text.AlignVCenter }
+    }
+
+    /// One of a few, of which one is so.
+    component Choice: Button {
+        id: choice
+        property bool on: false
+        property bool last: false
+        property bool bad: false
+        Layout.fillWidth: true
+        implicitHeight: 30
+        leftPadding: 6; rightPadding: 6
+        Accessible.role: Accessible.RadioButton
+        Accessible.name: text
+        Accessible.checked: on
+        background: Rectangle {
+            radius: Theme.radiusSm
+            color: choice.on ? (choice.bad ? Theme.chili : Theme.accent) : choice.hovered ? Theme.surface3 : Theme.surface
+            border.width: choice.visualFocus ? 2 : 1
+            border.color: choice.visualFocus ? Theme.accentFg : choice.on ? "transparent" : Theme.borderStrong
+            opacity: choice.enabled ? 1 : 0.6
+        }
+        contentItem: Text { text: choice.text; color: choice.on ? "#ffffff" : Theme.text; font.pixelSize: 13; font.weight: choice.on ? Font.DemiBold : Font.Normal; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
     }
 
     component Card: Rectangle {
@@ -354,6 +438,27 @@ ApplicationWindow {
         ColumnLayout {
             width: parent.width
             spacing: 12
+
+            Card {
+                objectName: "terminalStrip"
+                visible: window.terminal !== null
+                tint: Theme.chili
+                Label { objectName: "terminalWho"; color: "#ffffff"; font.pixelSize: 15; font.weight: Font.Bold; wrapMode: Text.Wrap; text: window.t("A terminal is open: ", "Đang có terminal mở: ") + window.terminalWho() }
+                Label {
+                    objectName: "terminalHow"
+                    color: "#ffffff"
+                    font.weight: Font.DemiBold
+                    text: (!window.terminal ? "" : window.terminal.attached ? window.t("Connected. ", "Đang kết nối. ")
+                        : window.t("Connection lost, ends in at most 2 minutes. ", "Mất kết nối, tự đóng sau tối đa 2 phút. ")) + window.minutesOpen()
+                }
+                RowLayout {
+                    spacing: 8
+                    Press { objectName: "terminalSee"; on: Theme.ink; text: window.t("See it", "Xem"); onClicked: { window.problem = ""; screenView.open() }
+                        background: Rectangle { radius: Theme.radius; color: parent.hovered ? "#f3e6cc" : Theme.cream; border.width: parent.visualFocus ? 2 : 0; border.color: Theme.ink } }
+                    Press { objectName: "terminalClose"; on: "#ffffff"; text: window.t("Close it", "Đóng terminal"); onClicked: window.ask({ cmd: "terminal_close" })
+                        background: Rectangle { radius: Theme.radius; color: parent.hovered ? Theme.danger : "transparent"; border.width: parent.visualFocus ? 2 : 1; border.color: Theme.cream } }
+                }
+            }
 
             Card {
                 visible: !!window.state.controlled_by
@@ -578,6 +683,79 @@ ApplicationWindow {
                                 onClicked: { if (device.sure) window.ask({ cmd: "revoke", id: device.modelData.id }); device.sure = !device.sure }
                             }
                         }
+                        ColumnLayout {
+                            id: finger
+                            objectName: "passkeyChoice"
+                            // (An agent before 0.9.6 says nothing of it.)
+                            readonly property var now: window.passkeyOf(device.modelData)
+                            readonly property bool sure: window.allowingPasskey === device.modelData.id && now.state === "off"
+                            visible: !!device.modelData.passkey && !window.onlyLooks
+                            Layout.fillWidth: true
+                            spacing: 6
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Label { text: window.t("Fingerprint:", "Vân tay:"); color: Theme.textStrong; font.pixelSize: 13; Layout.rightMargin: 6 }
+                                Choice { objectName: "passkeyOff"; on: finger.now.state === "off"; text: window.t("off", "tắt"); onClicked: window.choosePasskey(device.modelData, false) }
+                                Choice { objectName: "passkeyOn"; on: finger.now.state !== "off"; text: window.t("in place of the password", "thay mật khẩu"); onClicked: window.choosePasskey(device.modelData, true) }
+                            }
+                            Label {
+                                objectName: "passkeyState"
+                                visible: finger.now.state !== "off"
+                                Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.textMuted; font.pixelSize: 12
+                                text: finger.now.state === "ready" ? window.t("Until ", "Đến ") + window.date(finger.now.until)
+                                    : finger.now.state === "expired" ? window.t("The password is asked for next time.", "Lần tới phải nhập mật khẩu.")
+                                    : window.t("On that device, type the password and tick \"Remember this device\".", "Ở thiết bị đó, nhập mật khẩu và chọn “Nhớ thiết bị này”.")
+                            }
+                            Label {
+                                objectName: "passkeyWarning"
+                                visible: finger.sure
+                                Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.textStrong; font.pixelSize: 13
+                                text: window.t("After the password was typed once, the fingerprint, face or screen lock of that device is enough for 30 days. Whoever knows its screen lock gets in, too.",
+                                               "Sau một lần nhập mật khẩu, vân tay, khuôn mặt hoặc khóa màn hình của thiết bị đó là đủ để vào trong 30 ngày. Ai biết khóa màn hình của nó cũng vào được.")
+                            }
+                            RowLayout {
+                                visible: finger.sure
+                                spacing: 8
+                                Press { objectName: "passkeySure"; enabled: window.waitingFor === ""; text: window.t("Allow", "Cho phép"); onClicked: window.allowPasskey(device.modelData.id, true) }
+                                Press { objectName: "passkeyNot"; text: window.t("Cancel", "Thôi"); onClicked: window.allowingPasskey = "" }
+                            }
+                            Label { objectName: "passkeyProblem"; visible: window.problem !== "" && window.problemAt === "passkey " + device.modelData.id; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.dark ? "#ff8a7d" : "#b5372b"; text: window.problem }
+                        }
+                        ColumnLayout {
+                            id: allows
+                            objectName: "terminalChoice"
+                            readonly property string now: window.terminalOf(device.modelData)
+                            readonly property bool raising: window.raising === device.modelData.id && window.raisingTo !== now
+                            visible: window.terminals
+                            Layout.fillWidth: true
+                            spacing: 6
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 4
+                                Label { Layout.fillWidth: false; Layout.rightMargin: 6; text: "Terminal:" }
+                                Choice { objectName: "terminalOff"; on: allows.now === "off"; text: window.t("off", "tắt"); onClicked: window.chooseTerminal(device.modelData, "off") }
+                                Choice { objectName: "terminalAsk"; on: allows.now === "ask"; text: window.t("ask each time", "hỏi mỗi lần"); onClicked: window.chooseTerminal(device.modelData, "ask") }
+                                Choice { objectName: "terminalAlways"; on: allows.now === "always"; bad: true; text: window.t("always", "luôn cho"); onClicked: window.chooseTerminal(device.modelData, "always") }
+                            }
+                            Label {
+                                objectName: "terminalWarning"
+                                visible: allows.raising
+                                color: Theme.textStrong
+                                text: window.raisingTo === "always"
+                                    ? window.t("This device may then run any command as you on this computer, also when nobody is here. You will not be asked. What it runs there does not show on this computer's screen.",
+                                               "Thiết bị này sẽ chạy được mọi lệnh trên máy này với quyền của bạn, kể cả khi không có ai ở đây, và không hỏi lại. Lệnh chạy trong terminal không hiện trên màn hình máy này.")
+                                    : window.t("This device may then run any command as you, each time after you accept it here.",
+                                               "Thiết bị này sẽ chạy được mọi lệnh với quyền của bạn, sau khi bạn chấp nhận từng lần ở đây.")
+                            }
+                            RowLayout {
+                                visible: allows.raising
+                                spacing: 8
+                                Press { objectName: "terminalSure"; bad: true; enabled: window.waitingFor === ""; text: window.raisingTo === "always" ? window.t("Always allow it", "Luôn cho phép") : window.t("Allow, asking each time", "Cho phép, hỏi mỗi lần"); onClicked: window.allowTerminal(device.modelData.id, window.raisingTo) }
+                                Press { objectName: "terminalNot"; text: window.t("Cancel", "Thôi"); onClicked: window.raising = "" }
+                            }
+                            Label { objectName: "terminalProblem"; visible: window.problem !== "" && window.problemAt === device.modelData.id; color: Theme.dark ? "#ff8a7d" : "#b5372b"; text: window.problem }
+                        }
                     }
                 }
             }
@@ -626,6 +804,7 @@ ApplicationWindow {
         property int lasts: 15000
         property int frames: 0
         property bool counting: true
+        property bool terminal: false      // one of its notices is of a terminal
         // (Not hidden with the window, which mostly is. Not as a binding: Qt puts
         // the window around it there afterwards.)
         Component.onCompleted: transientParent = null
@@ -641,7 +820,7 @@ ApplicationWindow {
         function say() { frames = 0; show(); raise(); hideTimer.restart(); left.restart() }
         // (The second one: the first may be of before.)
         onFrameSwapped: if (visible && counting && window.noticesDrawing.length > 0) { if (++frames >= 2) window.bannerDrawn() }
-        onVisibleChanged: if (!visible) bannerLines.clear()
+        onVisibleChanged: if (!visible) { bannerLines.clear(); terminal = false }
         Timer { id: hideTimer; interval: banner.lasts; onTriggered: banner.hide() }
         Rectangle { width: 8; height: parent.height; color: Theme.chili }
         // What is left of its time.
@@ -658,7 +837,8 @@ ApplicationWindow {
             spacing: 8
             RowLayout {
                 Layout.fillWidth: true
-                Label { objectName: "bannerTitle"; text: window.state.controlled_by ? window.t("PhoLink: this computer is being controlled", "PhoLink: máy này đang bị điều khiển") : window.t("PhoLink: this computer was controlled", "PhoLink: máy này vừa bị điều khiển"); color: Theme.ink; font.pixelSize: 15; font.weight: Font.Bold }
+                Label { objectName: "bannerTitle"; text: window.terminal ? window.t("PhoLink: a terminal is open on this computer", "PhoLink: đang có terminal mở trên máy này")
+                    : banner.terminal ? window.t("PhoLink: a terminal was opened on this computer", "PhoLink: vừa có terminal mở trên máy này") : window.state.controlled_by ? window.t("PhoLink: this computer is being controlled", "PhoLink: máy này đang bị điều khiển") : window.t("PhoLink: this computer was controlled", "PhoLink: máy này vừa bị điều khiển"); color: Theme.ink; font.pixelSize: 15; font.weight: Font.Bold }
                 Button {
                     objectName: "bannerClose"
                     implicitWidth: 30; implicitHeight: 28
@@ -673,14 +853,76 @@ ApplicationWindow {
             }
             Label { visible: bannerLines.count > 4; text: window.t("and " + (bannerLines.count - 4) + " more", "và " + (bannerLines.count - 4) + " lần nữa"); color: Theme.ink }
             RowLayout {
-                Press { objectName: "bannerCut"; visible: !!window.state.controlled_by; bad: true; text: window.t("Disconnect", "Ngắt"); onClicked: window.ask({ cmd: "disconnect" }) }
-                Label { visible: !window.state.controlled_by; text: window.t("It is over now.", "Hiện đã ngắt."); color: Theme.ink }
+                Press { objectName: "bannerCut"; visible: !!window.state.controlled_by || window.terminal !== null; bad: true; text: window.t("Disconnect", "Ngắt")
+                    // (Its connection may be lost: then only the terminal is left.)
+                    onClicked: window.ask({ cmd: window.state.controlled_by ? "disconnect" : "terminal_close" }) }
+                Label { visible: !window.state.controlled_by && window.terminal === null; text: window.t("It is over now.", "Hiện đã ngắt."); color: Theme.ink }
+            }
+        }
+    }
+
+    // What is on the terminal's screen: to be looked at only, and asked for
+    // only while it is.
+    Popup {
+        id: screenView
+        readonly property bool shown: opened && window.visible && window.visibility !== Window.Minimized
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: parent ? parent.width - 24 : 0
+        height: parent ? parent.height - 24 : 0
+        modal: true
+        focus: true
+        padding: 12
+        closePolicy: Popup.CloseOnEscape
+        onClosed: { window.screenText = ""; window.screenProblem = ""; window.screenEmpty = false; lookedAt.end = true }
+        background: Rectangle { color: Theme.surface; radius: Theme.radiusLg; border.width: 1; border.color: Theme.chili }
+        Timer { interval: 1000; repeat: true; triggeredOnStart: true; running: screenView.shown; onTriggered: window.askScreen() }
+        // (What has to be answered is not hidden behind it.)
+        Connections { target: window; function onStateChanged() { if (window.state.pending) screenView.close() } }
+        contentItem: ColumnLayout {
+            spacing: 8
+            Label { color: Theme.textStrong; font.weight: Font.DemiBold; wrapMode: Text.Wrap; text: "Terminal: " + window.terminalWho() }
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                radius: Theme.radiusSm
+                color: "#0c1613"
+                border.width: 1
+                border.color: Theme.borderStrong
+                Flickable {
+                    id: lookedAt
+                    objectName: "screenScroll"
+                    // It stays at the end, unless it was scrolled.
+                    property bool end: true
+                    anchors { fill: parent; margins: 8 }
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    contentWidth: screenLines.implicitWidth
+                    contentHeight: screenLines.implicitHeight
+                    onMovementEnded: end = contentY >= contentHeight - height - 4
+                    onContentHeightChanged: if (end) contentY = Math.max(0, contentHeight - height); else returnToBounds()
+                    onHeightChanged: if (end) contentY = Math.max(0, contentHeight - height)
+                    onContentWidthChanged: contentX = Math.max(0, Math.min(contentX, contentWidth - width))
+                    ScrollBar.vertical: ScrollBar { onPressedChanged: if (!pressed) lookedAt.end = lookedAt.contentY >= lookedAt.contentHeight - lookedAt.height - 4 }
+                    ScrollBar.horizontal: ScrollBar {}
+                    Text { id: screenLines; objectName: "screenText"; textFormat: Text.PlainText; wrapMode: Text.NoWrap; font.family: "monospace"; font.pixelSize: 12; color: "#f0e9dc"; text: window.screenText }
+                }
+                Label { objectName: "screenNothing"; visible: window.screenEmpty || window.screenProblem !== ""; anchors.centerIn: parent; width: parent.width - 24; horizontalAlignment: Text.AlignHCenter; color: "#dcebe5"; text: window.screenProblem !== "" ? window.screenProblem : window.t("No terminal is open now.", "Hiện không có terminal nào mở.") }
+            }
+            Label { visible: window.problem !== ""; color: Theme.dark ? "#ff8a7d" : "#b5372b"; text: window.problem }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Label { color: Theme.textMuted; text: window.minutesOpen() }
+                Press { objectName: "screenCut"; bad: true; text: window.t("Close it", "Đóng terminal"); onClicked: window.ask({ cmd: "terminal_close" }) }
+                Press { objectName: "screenBack"; text: window.t("Back", "Quay lại"); onClicked: screenView.close() }
             }
         }
     }
 
     ApprovalDialog {
         id: dialog
+        z: 10
         agentBridge: bridge
         hostWindow: window
     }

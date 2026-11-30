@@ -17,7 +17,21 @@ pub extern "C" fn lunaris_helper_connected() -> bool {
 /// `text` points to `room` bytes.
 #[no_mangle]
 pub unsafe extern "C" fn lunaris_helper_controller(text: *mut u8, room: usize) -> bool {
-    let who = crate::pending::controller();
+    put(&crate::pending::controller(), text, room)
+}
+
+/// Whether a terminal is open, and whose: the same way.
+///
+/// # Safety
+/// `text` points to `room` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lunaris_helper_terminal(text: *mut u8, room: usize) -> bool {
+    put(&crate::pending::terminal(), text, room)
+}
+
+/// # Safety
+/// `text` points to `room` bytes.
+unsafe fn put(who: &str, text: *mut u8, room: usize) -> bool {
     if room > 0 {
         let mut n = who.len().min(room - 1);
         while !who.is_char_boundary(n) {

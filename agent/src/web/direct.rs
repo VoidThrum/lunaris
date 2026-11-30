@@ -436,7 +436,16 @@ enum Ask {
     Known { id: u32, device: String },
     Nonce { id: u32 },
     /// After the network was gone: the token this page signed in with.
-    Resume { id: u32, token: String },
+    /// (and its key: a page of before signs nothing, and is asked for the
+    /// password).
+    Resume {
+        id: u32,
+        token: String,
+        #[serde(default)]
+        nonce: String,
+        #[serde(default)]
+        signature: String,
+    },
     Logout { id: u32, token: String },
     Login {
         id: u32,
@@ -447,6 +456,10 @@ enum Ask {
         password: String,
         #[serde(default)]
         ticket: Option<String>,
+        #[serde(default)]
+        passkey: Option<super::passkey::Assertion>,
+        #[serde(default)]
+        remember: Option<super::passkey::Key>,
     },
 }
 
@@ -466,27 +479,33 @@ async fn respond(shared: &Shared, ip: std::net::IpAddr, line: &str) -> (String, 
             PairStatus::Refused => (json!({ "id": id, "state": "refused" }), None),
             PairStatus::Accepted { device, cert, ticket } => (json!({ "id": id, "state": "accepted", "device": device, "cert": cert, "ticket": ticket }), None),
         },
-        Ask::Known { id, device } => (json!({ "id": id, "known": access.known(&device) }), None),
+        Ask::Known { id, device } => (json!({ "id": id, "known": access.known(&device), "passkey": access.passkey(&device, unix_now()) }), None),
         Ask::Nonce { id } => (json!({ "id": id, "nonce": access.nonce(unix_now()) }), None),
-        Ask::Resume { id, token } => match access.session(&token, now) {
-            Some(device) => {
-                let mut answer = shared.web.about();
+        Ask::Resume { id, token, nonce, signature } => match access.resume(&token, &nonce, &signature, PAGE_ORIGIN, unix_now(), now) {
+            Ok(device) => {
+                let mut answer = shared.web.about(&device.id);
                 answer["id"] = json!(id);
+                answer["bound"] = json!(true);
                 (answer, Some((token, device.id)))
             }
-            None => (refused(id), None),
+            Err(_) => (refused(id), None),
         },
         Ask::Logout { id, token } => {
             access.logout(&token);
             (json!({ "id": id }), None)
         }
-        Ask::Login { id, device, nonce, signature, password, ticket } => {
-            let login = Login { device: &device, nonce: &nonce, signature: &signature, password: &password, ticket: ticket.as_deref() };
+        Ask::Login { id, device, nonce, signature, password, ticket, passkey, remember } => {
+            let login = Login { device: &device, nonce: &nonce, signature: &signature, password: &password, ticket: ticket.as_deref(), passkey: passkey.as_ref(), remember: remember.as_ref() };
             match access.login(login, PAGE_ORIGIN, ip, unix_now(), now).await {
                 Ok(token) => {
-                    let mut answer = shared.web.about();
+                    let mut answer = shared.web.about(&device);
                     answer["id"] = json!(id);
                     answer["token"] = json!(token);
+                    if let Some(key) = &remember {
+                        answer["remembered"] = json!(access.remembers(&device, key, unix_now()));
+                    }
+                    // Coming back takes a signature (way.js).
+                    answer["bound"] = json!(true);
                     (answer, Some((token, device)))
                 }
                 Err(_) => (refused(id), None),
@@ -517,7 +536,7 @@ mod tests {
         let access = Arc::new(Access::open(None, "ab".repeat(32)).unwrap());
         access.set_password(PW).unwrap();
         let certs = Arc::new(Certs::open(None, unix_now()).unwrap());
-        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into(), addresses: Default::default(), clipboard: Default::default(), certs: Some(certs), direct_port: Default::default(), config: Default::default(), chat: Default::default(), notices: Default::default() });
+        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into(), addresses: Default::default(), clipboard: Default::default(), certs: Some(certs), direct_port: Default::default(), config: Default::default(), chat: Default::default(), notices: Default::default(), terminal: Default::default() });
         let (tx, inbound) = mpsc::unbounded_channel();
         let (running_tx, running) = tokio::sync::watch::channel(());
         let shared = Shared::new(web.clone(), crate::hub::Hub::new(), tx, running);
@@ -631,14 +650,20 @@ mod tests {
         let mut page = s.page().await;
         let token = page.login(&s.web, &b, PW, None).await["token"].as_str().unwrap().to_string();
         drop(page);
-        let resume = json!({ "op": "resume", "id": 1, "token": token });
+        let resume = |by: &Browser, token: &str| {
+            let nonce = s.web.access.nonce(unix_now());
+            json!({ "op": "resume", "id": 1, "token": token, "nonce": nonce, "signature": by.sign_resume(PAGE_ORIGIN, &s.web.access.cert, &nonce, token) })
+        };
         let mut page = s.page().await;
-        assert_eq!(page.ask(json!({ "op": "resume", "id": 1, "token": "00".repeat(32) })).await["error"], "denied");
-        assert_eq!(page.ask(resume.clone()).await["computer"], "den-pc");
+        assert_eq!(page.ask(resume(&b, &"00".repeat(32))).await["error"], "denied");
+        assert_eq!(page.ask(json!({ "op": "resume", "id": 1, "token": token })).await["error"], "denied", "the token alone");
+        let other = paired(&s.web.access).await;
+        assert_eq!(page.ask(resume(&other, &token)).await["error"], "denied", "another device's");
+        assert_eq!(page.ask(resume(&b, &token)).await["computer"], "den-pc");
         s.web.access.sign_out(&b.id);
         page.gone().await;
         let mut page = s.page().await;
-        assert_eq!(page.ask(resume).await["error"], "denied");
+        assert_eq!(page.ask(resume(&b, &token)).await["error"], "denied");
         let again = page.login(&s.web, &b, PW, None).await["token"].as_str().unwrap().to_string();
         let mut page = s.page().await;
         page.ask(json!({ "op": "logout", "id": 1, "token": again })).await;

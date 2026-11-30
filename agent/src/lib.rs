@@ -383,6 +383,11 @@ pub async fn run_agent(config: AgentConfig) -> Result<(), Box<dyn std::error::Er
         if dir.is_some() {
             let _ = site.web.config.set(crate::pairing::config_path().to_string());
         }
+        if let Some(dir) = &dir {
+            site.web.terminal.set_tag(&dir.canonicalize().unwrap_or(dir.clone()).to_string_lossy());
+            web::terminal::sweep(&site.web).await;
+        }
+        tasks.0.push(tokio::spawn(web::terminal::watch(site.web.clone())));
         approval::set_web(&site.web);
         tasks.0.push(tokio::spawn(web::remind::run(site.web.clone())));
     }
@@ -394,8 +399,11 @@ pub async fn run_agent(config: AgentConfig) -> Result<(), Box<dyn std::error::Er
     let local = start_local_services(&config, site.as_ref(), &hub, &inbound_tx);
     // `inbound_tx` stays alive here, so the session logic runs on when
     // nothing is connected.
-    run_session_logic(agent_tx, &mut inbound_rx, site.map(|s| s.web)).await;
+    run_session_logic(agent_tx, &mut inbound_rx, site.as_ref().map(|s| s.web.clone())).await;
     local.stop().await;
+    if let Some(site) = &site {
+        site.web.terminal.close_now();
+    }
     drop(tasks);
     Ok(())
 }

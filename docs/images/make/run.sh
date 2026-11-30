@@ -19,7 +19,7 @@ if [ "${1:-}" = --phone ]; then
     dev-chrome stop >/dev/null; exit $R
 fi
 if [ "${1:-}" != --computer ]; then
-    rm -rf "$H"; mkdir -p "$H/run" "$H/cfg"; chmod 700 "$H/run"; cp "$1" "$H/lm"; cp "$2" "$H/hp"
+    rm -rf "$H"; mkdir -p "$H/run" "$H/cfg"; chmod 700 "$H/run"; cp "$1" "$H/lm"; cp "$2" "$H/hp"; echo "PS1='$ '" > "$H/.zshrc"
     exec unshare --map-current-user --keep-caps -n "${BASH_SOURCE[0]}" --computer
 fi
 low() { setpriv --ambient-caps=-all --inh-caps=-all "$@"; }

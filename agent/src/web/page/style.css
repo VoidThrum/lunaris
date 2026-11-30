@@ -76,6 +76,9 @@ td:last-child, th:last-child { width: 11rem; padding-right: 0; }
   #direct span { padding: 0 0 .6rem; }
 }
 form, label { display: grid; gap: .5rem; }
+#byPasskey:not([hidden]) { display: grid; gap: .75rem; }
+#byPasskey .note { margin: 0; }
+label.line input { flex: none; }
 form { gap: 1rem; }
 #about { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--edge); font-size: .875rem; }
 #about p { margin: 0 0 .6rem; }
@@ -175,4 +178,32 @@ main button.quiet, button.quiet { background: #8883; color: inherit; }
 #chatForm { display: flex; gap: 8px; }
 #chatText { flex: 1; min-width: 0; font: inherit; font-size: 16px; padding: .5rem .7rem; border: 1px solid #8888; border-radius: 4px; resize: none; background: inherit; color: inherit; }
 #chatForm button { padding: .5rem .8rem; }
+#hint { z-index: 9; }
+#bar button.active { color: #ffd166; }
+#term { position: absolute; inset: 0; z-index: 7; display: flex; flex-direction: column; background: #0b1a16; color: #e6f0ec; }
+#term header { display: flex; align-items: center; gap: 6px; padding: 5px 8px; background: #0f5c4c; }
+#termState { flex: 1; min-width: 0; padding-left: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #ffd166; font-size: .85rem; }
+#term button { flex: none; min-height: 36px; padding: 0 10px; border-radius: 4px; background: #ffffff26; color: #fff; font-size: .875rem; touch-action: manipulation; }
+@media (hover: hover) { #term button:hover { background: #ffffff40; } #term button:disabled:hover { background: #ffffff26; } }
+#term button:disabled { opacity: .45; cursor: default; }
+#term button[aria-pressed="true"] { background: #ffd166; color: #14231f; }
+#termEnd:not(:disabled):hover { background: #c53a2e; }
+#termNotice { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 10px 12px; background: #fff7e8; color: #14231f; border-bottom: 3px solid #d9483b; }
+#termNotice p { margin: 0; flex: 1 1 16rem; max-width: 46rem; overflow-wrap: anywhere; }
+#term #termAgain { background: #0f6b57; }
+#termHost { flex: 1; min-height: 0; margin: 4px 0 4px 8px; overflow: hidden; touch-action: none; }
+#termHost .xterm-helper-textarea { font-size: 16px; border-radius: 0; }
+#term:not(.live) #termHost { opacity: .6; }
+#termNote { margin: 0; padding: 6px 12px; background: #c53a2e; color: #fff; font-size: .875rem; }
+#termNote:empty { display: none; }
+#termForm { display: flex; align-items: stretch; gap: 6px; padding: 6px 8px; background: #122721; }
+#termText { flex: 1; min-width: 0; font: inherit; font-size: 16px; padding: .4rem .6rem; border: 1px solid #ffffff4d; border-radius: 4px; resize: none; background: #0b1a16; color: inherit; }
+#term #termForm button:last-child { background: #0f6b57; }
+#termKeys { display: none; }
+.phone #termKeys { display: flex; gap: 4px; padding: 5px 4px max(env(safe-area-inset-bottom), 5px); background: #122721; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+.phone #termKeys button { min-width: 38px; height: 42px; padding: 0 8px; font-size: 13px; font-weight: 600; touch-action: pan-x; }
+.phone #term header { gap: 4px; padding: 4px 6px; }
+.phone #term header button { padding: 0 8px; }
+@media (max-width: 26rem) { .phone #termState { display: none; } .phone #term h2 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; } }
+@media (max-width: 22rem) { .phone #term header button { padding: 0 6px; font-size: .8rem; } }
 @media (prefers-reduced-motion: reduce) { #bar { transition: none; } .spin::before { animation: none; } }

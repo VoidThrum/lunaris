@@ -74,6 +74,18 @@ pub fn controller() -> String {
     }
 }
 
+/// Whose terminal is open, by the agent's last word ("": none). Only of an
+/// agent that has terminals and lets this window manage it, like Main.qml's.
+pub fn terminal() -> String {
+    let status: serde_json::Value = serde_json::from_str(&STATUS.lock().unwrap_or_else(|e| e.into_inner())).unwrap_or_default();
+    if status["terminal_supported"] != true || !status["devices"].is_array() || !status["terminal"].is_object() {
+        return String::new();
+    }
+    let of = |key: &str| status["terminal"][key].as_str().filter(|s| !s.is_empty()).unwrap_or("?").to_string();
+    // (Tooltips may take it for markup.)
+    format!("{} ({})", of("name"), of("address")).replace(['<', '>', '&'], "")
+}
+
 /// The next answer to something the person asked for ("": none yet).
 pub fn take_reply() -> String {
     let mut replies = REPLIES.lock().unwrap_or_else(|e| e.into_inner());
@@ -151,6 +163,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn whose_terminal_is_read_from_the_state() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let said = |status: &str| {
+            *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = status.into();
+            terminal()
+        };
+        assert_eq!(said(r#"{"devices":[],"terminal_supported":true,"terminal":{"name":"Chrome <b>x","address":"10.0.0.9","attached":false}}"#), "Chrome bx (10.0.0.9)");
+        assert_eq!(said(r#"{"devices":[],"terminal_supported":true,"terminal":{}}"#), "? (?)");
+        for none in [
+            r#"{"devices":[],"terminal_supported":true,"terminal":null}"#,
+            r#"{"devices":[],"terminal_supported":true}"#,
+            r#"{"devices":[],"terminal":{"name":"x","address":"y"}}"#,
+            r#"{"devices":[],"terminal_supported":false,"terminal":{"name":"x","address":"y"}}"#,
+            r#"{"terminal_supported":true,"terminal":{"name":"x","address":"y"}}"#,
+            "",
+            "not JSON",
+            "[]",
+        ] {
+            assert_eq!(said(none), "", "{none}");
+        }
+    }
+
     /// (What is asked and answered is the whole program's.)
     static SERIAL: Mutex<()> = Mutex::new(());
 
@@ -166,6 +201,10 @@ mod tests {
         let list = listed();
         assert_eq!(list.len(), 1);
         assert_eq!((list[0]["id"].as_u64(), list[0]["kind"].as_str()), (Some(5), Some("control")));
+        // A terminal's stays one: the dialog asks differently for it.
+        on_event(Event::Ask(q(8, "terminal")));
+        assert_eq!(listed()[1]["kind"], "terminal");
+        on_event(Event::Cancel(8));
         answer(5, true);
         assert_eq!(rx.recv().await, Some(HelperRequest::Answer { id: 5, accept: true }));
         assert!(listed().is_empty());

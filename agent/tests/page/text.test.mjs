@@ -8,7 +8,7 @@ const page = (name) => readFileSync(new URL(`../../src/web/page/${name}`, import
 
 test('everything the page says is in both languages', () => {
   const said = new Set();
-  for (const name of ['app.js', 'viewer.js', 'phone.js', 'chat.js']) for (const m of page(name).matchAll(/\bt\('([^']+)'/g)) said.add(m[1]);
+  for (const name of ['app.js', 'viewer.js', 'phone.js', 'chat.js', 'terminal.js', 'passkey.js']) for (const m of page(name).matchAll(/\bt\('([^']+)'/g)) said.add(m[1]);
   for (const m of page('index.html').matchAll(/data-t(?: hidden)?>([^<]+)</g)) said.add(m[1]);
   for (const m of page('index.html').matchAll(/data-label="([^"]+)"/g)) said.add(m[1]);
   assert.ok(said.size > 40);
@@ -23,7 +23,7 @@ test('the page does what it says of itself', () => {
   const html = page('index.html');
   assert.match(html, /default-src 'none'; script-src 'self'; style-src 'self';/);
   assert.deepEqual([...html.matchAll(/(?:src|href)="(https?:[^"]+)"/g)].map((m) => m[1]).filter((u) => !u.startsWith('https://github.com/VoidThrum/pholink') && u !== 'https://github.com/collyn/lunaris'), []);
-  for (const name of ['app.js', 'viewer.js', 'phone.js', 'chat.js', 'way.js', 'input.js', 'touch.js']) {
+  for (const name of ['app.js', 'viewer.js', 'phone.js', 'chat.js', 'way.js', 'input.js', 'touch.js', 'terminal.js', 'shell.js', 'passkey.js']) {
     assert.doesNotMatch(page(name), /sendBeacon|XMLHttpRequest|getUserMedia|geolocation|document\.cookie|iceServers|(?:setItem|\.put)\([^)]*assword/, name);
     assert.doesNotMatch(page(name), /fetch\(['"`]https?:/, name);
   }

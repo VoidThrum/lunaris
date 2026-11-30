@@ -79,6 +79,8 @@ pub struct Notice {
     pub minutes: u64,
     /// Times that are not listed on their own, for want of room.
     pub more: u64,
+    /// A terminal is open.
+    pub terminal: bool,
     /// Seconds since it was made.
     pub age: u64,
     #[serde(skip)]
@@ -136,6 +138,7 @@ impl Listed {
         let Some(at) = self.list.iter().rposition(|n| n.device == most) else { return };
         let Some(mut newest) = self.list.remove(at) else { return };
         newest.more += old.more + 1;
+        newest.terminal |= old.terminal;
         if newest.seq == self.last {
             // Just made: nobody was told of it yet.
             self.list.insert(at, newest);
@@ -160,10 +163,20 @@ impl Notices {
         self.list.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    #[cfg(test)]
     fn add(&self, device: &str, name: String, address: String, minutes: u64, now: Instant) {
+        self.put(device, name, address, minutes, false, now);
+    }
+
+    /// A terminal was opened.
+    pub fn terminal(&self, device: &str, name: String, address: String, now: Instant) {
+        self.put(device, name, address, 0, true, now);
+    }
+
+    fn put(&self, device: &str, name: String, address: String, minutes: u64, terminal: bool, now: Instant) {
         let mut listed = self.lock();
         listed.last += 1;
-        let notice = Notice { seq: listed.last, name, address, minutes, more: 0, age: 0, device: device.into(), made: now, shown: false };
+        let notice = Notice { seq: listed.last, name, address, minutes, more: 0, terminal, age: 0, device: device.into(), made: now, shown: false };
         listed.list.push_back(notice);
         while listed.list.len() > KEPT {
             listed.make_room();
@@ -240,11 +253,11 @@ async fn watch(web: &super::listener::Web) {
             let device = who.0.clone();
             let (name, address) = web.who(who);
             tracing::info!("Web: telling the person here that {name} at {address} is in control ({minutes} min)");
-            web.notices.add(&device, name, address, minutes, now);
+            web.notices.put(&device, name, address, minutes, web.terminal.is_open(), now);
         }
         if lost > 0 {
             tracing::warn!("Web: control was taken from {lost} more addresses than can be listed");
-            web.notices.add("", format!("{lost} more"), "?".into(), 0, now);
+            web.notices.put("", format!("{lost} more"), "?".into(), 0, false, now);
         }
     }
 }
@@ -270,7 +283,7 @@ async fn show(web: &super::listener::Web) {
 
 #[cfg(target_os = "linux")]
 async fn send(notice: &Notice) -> bool {
-    let Notice { name, address, minutes, more, age, .. } = notice;
+    let Notice { name, address, minutes, more, age, terminal, .. } = notice;
     let mut text = if *minutes == 0 { format!("{name}, IP {address}") } else { format!("{name}, IP {address}, for {minutes} minutes") };
     if *more > 0 {
         text += &format!(", and {more} more times");
@@ -279,9 +292,10 @@ async fn send(notice: &Notice) -> bool {
     if *age >= 120 {
         text += &format!(" ({} minutes ago)", age / 60);
     }
+    let title = if *terminal { "PhoLink: a terminal of this computer is open" } else { "PhoLink: this computer is being controlled" };
     // As arguments, no shell. A name has no markup in it (clean_name).
     let sent = tokio::process::Command::new("/usr/bin/notify-send")
-        .args(["--app-name=PhoLink", "--icon=pholink", "--urgency=critical", "--", "PhoLink: this computer is being controlled", &text])
+        .args(["--app-name=PhoLink", "--icon=pholink", "--urgency=critical", "--", title, &text])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())

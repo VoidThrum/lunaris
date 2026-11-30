@@ -31,6 +31,8 @@ Popup {
         "Someone wants to control this computer": "Có người muốn điều khiển máy này",
         "They will be able to see, download and upload files on this computer.": "Họ sẽ xem, tải xuống và tải lên file trên máy này.",
         "They will see your screen and can use the keyboard and mouse. Only accept people you know.": "Họ sẽ thấy màn hình và dùng được bàn phím, chuột của bạn. Chỉ chấp nhận người bạn biết.",
+        "Someone wants to open a terminal": "Có người muốn mở terminal",
+        "They want to open a terminal: run any command as you on this computer. Only accept when you expect it.": "Họ muốn mở terminal: chạy mọi lệnh trên máy này với quyền của bạn. Chỉ chấp nhận khi bạn biết trước việc này.",
         "Declined automatically in %1 s": "Tự động từ chối sau %1 giây",
         "Decline": "Từ chối",
         "Accept": "Chấp nhận"
@@ -41,8 +43,31 @@ Popup {
     }
 
     readonly property bool files: question !== null && question.kind === "files"
+    readonly property bool terminal: question !== null && question.kind === "terminal"
+    readonly property string heading: terminal ? t("Someone wants to open a terminal")
+        : files ? t("Someone wants to transfer files") : t("Someone wants to control this computer")
+
+    // A terminal is accepted with the mouse only, and only after the question
+    // could be read: 1.5 s after it was drawn (the second frame: the first may
+    // be of before). Anew for each question, and when the window was hidden.
+    readonly property bool onScreen: opened && question !== null && hostWindow.visible && hostWindow.visibility !== Window.Minimized
+    property bool counting: true
+    property int frames: 0
+    property bool read: false
+    readonly property bool mayAccept: question !== null && (!terminal || read)
+    function unread() { frames = 0; read = false; reading.stop() }
+    onOnScreenChanged: unread()
+    onQuestionChanged: { unread(); if (opened) decline.forceActiveFocus() }
+    onOpened: decline.forceActiveFocus()
+    Connections {
+        target: dialog.hostWindow
+        enabled: dialog.onScreen && dialog.terminal && dialog.counting && dialog.frames < 2
+        function onFrameSwapped() { if (++dialog.frames === 2) reading.start(); }
+    }
+    Timer { id: reading; interval: 1500; onTriggered: dialog.read = dialog.onScreen }
 
     function answer(accept) {
+        if (accept && !mayAccept) return;
         if (question) agentBridge.answerApproval(question.id, accept);
         question = null;
         close();
@@ -71,9 +96,7 @@ Popup {
                 w.raise();
                 w.requestActivate();
                 w.alert(0);
-                dialog.agentBridge.notify(dialog.files ? dialog.t("Someone wants to transfer files")
-                                                       : dialog.t("Someone wants to control this computer"),
-                                          q.requester, (q.timeout_s || 30) * 1000);
+                dialog.agentBridge.notify(dialog.heading, q.requester, (q.timeout_s || 30) * 1000);
                 dialog.open();
             }
         }
@@ -107,8 +130,8 @@ Popup {
                 spacing: 2
                 Text {
                     Layout.fillWidth: true
-                    text: dialog.files ? dialog.t("Someone wants to transfer files")
-                                       : dialog.t("Someone wants to control this computer")
+                    objectName: "approvalTitle"
+                    text: dialog.heading
                     color: Theme.textStrong
                     font.pixelSize: 16
                     font.weight: Font.DemiBold
@@ -128,11 +151,14 @@ Popup {
         }
         Text {
             Layout.fillWidth: true
-            text: dialog.files
+            objectName: "approvalWarning"
+            text: dialog.terminal
+                ? dialog.t("They want to open a terminal: run any command as you on this computer. Only accept when you expect it.")
+                : dialog.files
                 ? dialog.t("They will be able to see, download and upload files on this computer.")
                 : dialog.t("They will see your screen and can use the keyboard and mouse. Only accept people you know.")
-            color: Theme.textMuted
-            font.pixelSize: 12
+            color: dialog.terminal ? Theme.textStrong : Theme.textMuted
+            font.pixelSize: dialog.terminal ? 13 : 12
             wrapMode: Text.WordWrap
         }
         RowLayout {
@@ -146,19 +172,31 @@ Popup {
                 wrapMode: Text.WordWrap
             }
             Rectangle {
+                id: decline
+                objectName: "approvalDecline"
+                // A terminal's question: keys reach this one only, and decline.
+                activeFocusOnTab: false
+                Keys.onPressed: (e) => {
+                    if (!dialog.terminal) return;
+                    e.accepted = true;
+                    if (!e.isAutoRepeat && [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space, Qt.Key_Escape].indexOf(e.key) >= 0) dialog.answer(false);
+                }
                 implicitHeight: 34
                 implicitWidth: declineLabel.implicitWidth + 28
                 radius: Theme.radius
                 color: declineMa.containsMouse ? Theme.surface2 : Theme.surface
-                border.width: 1
-                border.color: Theme.borderStrong
+                border.width: dialog.terminal && activeFocus ? 2 : 1
+                border.color: dialog.terminal && activeFocus ? Theme.accentFg : Theme.borderStrong
                 Text { id: declineLabel; anchors.centerIn: parent; text: dialog.t("Decline"); color: Theme.textStrong; font.pixelSize: 13; font.weight: Font.DemiBold }
                 MouseArea { id: declineMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: dialog.answer(false) }
             }
             Rectangle {
+                objectName: "approvalAccept"
                 implicitHeight: 34
                 implicitWidth: acceptLabel.implicitWidth + 28
                 radius: Theme.radius
+                enabled: dialog.mayAccept
+                opacity: enabled ? 1 : 0.5
                 color: acceptMa.containsMouse ? Theme.brothDeep : Theme.broth
                 Text { id: acceptLabel; anchors.centerIn: parent; text: dialog.t("Accept"); color: Theme.ink; font.pixelSize: 13; font.weight: Font.DemiBold }
                 MouseArea { id: acceptMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: dialog.answer(true) }

@@ -19,6 +19,7 @@
 extern "C" {
 bool lunaris_helper_connected();
 bool lunaris_helper_controller(unsigned char *text, size_t room);
+bool lunaris_helper_terminal(unsigned char *text, size_t room);
 void lunaris_helper_restart();
 void lunaris_helper_renew();
 void lunaris_helper_show();
@@ -128,18 +129,25 @@ void create_tray() {
         if (g_tray->isVisible() != connected)
             g_tray->setVisible(connected);
     };
-    // It blinks as long as somebody is in control, whatever the desktop does
-    // with notifications.
+    // It blinks as long as somebody is in control or a terminal is open,
+    // whatever the desktop does with notifications.
     const QIcon calm = g_tray->icon(), alarm = alarm_icon();
     auto blink = [calm, alarm, on = false]() mutable {
         unsigned char who[256];
         const bool controlled = lunaris_helper_connected() && lunaris_helper_controller(who, sizeof who);
-        if (!controlled && !on)
+        unsigned char whose[256];
+        const bool terminal = lunaris_helper_connected() && lunaris_helper_terminal(whose, sizeof whose);
+        // (Not only after a blink: the first one may have gone already.)
+        if (!controlled && !terminal && !on && g_tray->toolTip() == QLatin1String("PhoLink"))
             return;
-        on = controlled && !on;
+        on = (controlled || terminal) && !on;
         g_tray->setIcon(on ? alarm : calm);
-        const QString tip = controlled ? text("PhoLink: controlled by ", "PhoLink: đang bị điều khiển bởi ") + QString::fromUtf8(reinterpret_cast<const char *>(who))
+        QString tip = controlled ? text("PhoLink: controlled by ", "PhoLink: đang bị điều khiển bởi ") + QString::fromUtf8(reinterpret_cast<const char *>(who))
                                        : QStringLiteral("PhoLink");
+        if (terminal) {
+            const QString open = text("A terminal is open: ", "Đang có terminal mở: ") + QString::fromUtf8(reinterpret_cast<const char *>(whose));
+            tip = controlled ? tip + QLatin1Char('\n') + open : QStringLiteral("PhoLink: ") + open;
+        }
         if (g_tray->toolTip() != tip)
             g_tray->setToolTip(tip);
     };

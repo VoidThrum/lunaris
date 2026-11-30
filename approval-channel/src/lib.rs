@@ -70,7 +70,7 @@ pub struct Question {
     pub id: u64,
     /// Who asks, as the other side says of itself.
     pub requester: String,
-    /// "control" or "files".
+    /// "control", "files" or "terminal" (run any command).
     pub kind: &'static str,
     /// Seconds until it counts as declined.
     pub timeout_s: u64,
@@ -118,7 +118,11 @@ pub fn parse_event_line(line: &str) -> Option<Event> {
         Some(Event::Ask(Question {
             id: q.id,
             requester: q.requester,
-            kind: if q.kind == "files" { "files" } else { "control" },
+            kind: match q.kind.as_str() {
+                "files" => "files",
+                "terminal" => "terminal",
+                _ => "control",
+            },
             timeout_s: q.timeout_s,
         }))
     } else if let Some(json) = line.strip_prefix("@lunaris-approval-cancel ") {
@@ -1169,6 +1173,12 @@ mod tests {
         assert!(!line.contains('\n'));
         assert_eq!(line, r#"@lunaris-approval {"id":4,"requester":"a \"b\"\n","kind":"files","timeout_s":30}"#);
         assert_eq!(parse_event_line(&line), Some(Event::Ask(q)));
+        // A terminal's is asked for in its own way: never taken for another.
+        for (said, kind) in [("terminal", "terminal"), ("control", "control"), ("Terminal", "control"), ("", "control")] {
+            let line = format!(r#"@lunaris-approval {{"id":5,"requester":"x","kind":"{said}","timeout_s":30}}"#);
+            let Some(Event::Ask(q)) = parse_event_line(&line) else { panic!("{line}") };
+            assert_eq!(q.kind, kind);
+        }
         assert_eq!(event_line(&Event::Cancel(4)), r#"@lunaris-approval-cancel {"id":4}"#);
         assert_eq!(parse_event_line(r#"@lunaris-approval-cancel {"id":4}"#), Some(Event::Cancel(4)));
         assert_eq!(parse_event_line("hello"), None);

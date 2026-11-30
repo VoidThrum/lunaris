@@ -29,9 +29,12 @@ Test only on computers that belong to you, or whose owner agreed. Do not test ag
 
 Examples of what to report:
 
-- getting in without a device approved at the computer, or without the password (the first sign-in right after pairing by a link is meant to need none)
+- getting in without a device approved at the computer, or without the password (the first sign-in right after pairing by a link is meant to need none, and a passkey allowed at the computer stands in for it for 30 days)
+- using a passkey without its person being verified, after it ended, or at a computer that did not allow it; using a session's token without the browser's key
 - controlling, seeing or listening after the device was removed, the password was changed, or "Disconnect" was clicked
 - reading the password, a link's secret or the session, or sending them to another computer
+- opening a terminal, typing into one or reading one without being the device in control, or without it being allowed at the computer
+- a terminal that goes on after "Disconnect", after the device was removed or after its session ended
 - taking control without the warning on the controlled computer while the PhoLink icon is running
 - a connection from outside the LAN or VPN being accepted
 - crashing PhoLink, or locking its owner out, from the network
@@ -42,7 +45,9 @@ Examples of what to report:
 These are known limits, described in the [README](README.md):
 
 - whoever controls the computer has its mouse and keyboard, and can do what its user can, including closing the warning or PhoLink itself
+- a device that is allowed a terminal can run any command as the computer's user, and start programs that outlive the terminal: through a service (Docker, `systemd-run`), by leaving the session and hiding their environment, or as root through `sudo`
 - whoever can publish to this repository can change the page on GitHub; "Other ways" in the window avoids it
+- a changed page can use the session of a person who signs in there, and register a passkey of its own when the password is typed
 - on a LAN, the self-signed page is only safe if the fingerprint is compared
 - the warning does not appear on Windows, or with the system service on Linux, while the PhoLink icon is closed
 - there is no release signing key yet; releases have checksums and GitHub attestations

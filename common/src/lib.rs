@@ -91,6 +91,22 @@ pub enum SignalingMessage {
     Chat { target_id: String, id: String, text: String },
     /// What became of a browser's line: "shown", "unattended" or "refused".
     ChatSent { target_id: String, id: String, status: String },
+    /// The terminal, both ways; `data` is base64, `n` counts bytes
+    /// (docs/superpowers/specs/2026-11-30-pholink-terminal-design.md).
+    Terminal {
+        target_id: String,
+        action: String,
+        #[serde(default)]
+        status: String,
+        #[serde(default)]
+        data: String,
+        #[serde(default)]
+        n: u64,
+        #[serde(default)]
+        cols: u16,
+        #[serde(default)]
+        rows: u16,
+    },
     /// "busy": another device controls this computer; "too fast".
     Error { message: String },
 }
@@ -110,6 +126,7 @@ impl SignalingMessage {
             | AccessRequest { target_id, .. }
             | Chat { target_id, .. }
             | ChatSent { target_id, .. }
+            | Terminal { target_id, .. }
             | Failed { target_id, .. } => Some(target_id),
             Error { .. } => None,
         }
@@ -129,6 +146,7 @@ impl SignalingMessage {
             | AccessRequest { target_id, .. }
             | Chat { target_id, .. }
             | ChatSent { target_id, .. }
+            | Terminal { target_id, .. }
             | Failed { target_id, .. } => *target_id = target.to_string(),
             Error { .. } => {}
         }

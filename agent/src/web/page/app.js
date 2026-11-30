@@ -3,6 +3,7 @@
 import { t, language } from './text.js';
 import { DIRECT, Direct, Served, Unreachable, localNetwork, readLink, readPlace } from './way.js';
 import { Viewer } from './viewer.js';
+import * as passkey from './passkey.js';
 
 const $ = (id) => document.getElementById(id);
 const hex = (buffer) => [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -34,6 +35,8 @@ let me = null;
  *  `me` are read once, before the first wait. */
 let turn = 0;
 class Stopped extends Error {}
+/** Ends the browser's question for a finger, when the person goes elsewhere. */
+let touch = new AbortController();
 const still = (mine) => { if (mine !== turn) throw new Stopped(); };
 
 const db = () => new Promise((done, fail) => {
@@ -98,8 +101,8 @@ const accepted = async (w, request, publicKey, code, mine) => {
 };
 
 /** Signs in with the password, or once with the ticket of a link. */
-const signIn = async (w, who, proof, mine) => {
-  const nonce = await w.nonce();
+const signIn = async (w, who, proof, mine, made) => {
+  const nonce = made ?? await w.nonce();
   still(mine);
   if (!nonce) return null;
   const text = `pholink login v1\n${w.origin}\n${who.cert}\n${who.id}\n${nonce}`;
@@ -115,8 +118,26 @@ const askPassword = (text = '') => {
   $('reveal').checked = false;
   $('password').type = 'password';
   if ($('login').hidden) $('password').value = '';
+  const there = DIRECT && passkey.offered() ? way?.passkey : '';
+  $('byPasskey').hidden = there !== 'ready' || !passkey.kept();
+  $('rememberLine').hidden = !(there === 'allowed' || there === 'expired' || (there === 'ready' && !passkey.kept()));
+  $('remember').checked = there === 'expired';
+  $('passkeyOff').hidden = there !== 'off';
   show('login');
   $('password').focus();
+};
+
+/** In with the passkey: the device's key and an answer of the person's finger. */
+const byPasskey = async (w, who, mine) => {
+  const nonce = await w.nonce();
+  still(mine);
+  const said = nonce && await passkey.answer({ origin: w.origin, cert: who.cert, device: who.id, nonce }, touch.signal);
+  still(mine);
+  if (!said) { askPassword(t('Chưa nhận được vân tay. Thử lại, hoặc nhập mật khẩu.')); return; }
+  const about = await signIn(w, who, { passkey: said }, mine, nonce);
+  still(mine);
+  if (about) await entered(w, who, about, mine);
+  else { await w.known(who.id); still(mine); askPassword(t('Máy kia không nhận vân tay nữa. Nhập mật khẩu.')); }
 };
 
 const WRONG = () => t('Sai mật khẩu, hoặc đã thử quá nhiều lần. Nếu chắc là đúng thì đợi ít phút, hoặc đổi mật khẩu ở máy kia.');
@@ -142,6 +163,8 @@ const unreachable = async () => {
 /** Runs what the person asked for; says what went wrong. */
 const run = async (work) => {
   const mine = ++turn;
+  touch.abort();
+  touch = new AbortController();
   try { await work(mine); } catch (e) {
     if (mine !== turn) return;
     if (!(e instanceof Unreachable)) console.error(e);
@@ -258,6 +281,8 @@ const choose = async (computer, mine) => {
   still(mine);
   if (!known) { await removed(computer, mine); return; }
   askPassword();
+  // (One touch is all: it is asked for at once.)
+  if (!$('byPasskey').hidden) await byPasskey(w, computer, mine);
 };
 
 const waitForPairing = async (mine) => {
@@ -290,6 +315,8 @@ $('pair').addEventListener('submit', (e) => {
   });
 });
 
+$('usePasskey').addEventListener('click', () => run((mine) => byPasskey(way, me, mine)));
+
 $('reveal').addEventListener('change', () => { $('password').type = $('reveal').checked ? 'text' : 'password'; });
 
 $('login').addEventListener('submit', (e) => {
@@ -299,7 +326,11 @@ $('login').addEventListener('submit', (e) => {
     const w = way;
     const who = me;
     const password = $('password').value;
-    const about = await signIn(w, who, { password }, mine);
+    // Before the password is looked at: browsers ask only right after a press.
+    const remember = !$('rememberLine').hidden && $('remember').checked;
+    const key = remember ? await passkey.toRemember(w.passkey === 'expired', touch.signal) : null;
+    still(mine);
+    const about = await signIn(w, who, { password, ...(key && { remember: key }) }, mine);
     still(mine);
     if (!about) {
       // Removed there, or that computer was set up anew.
@@ -312,6 +343,8 @@ $('login').addEventListener('submit', (e) => {
     }
     $('password').value = '';
     await entered(w, who, about, mine);
+    if (remember && !key) viewer?.tell(t('Chưa nhớ được thiết bị này: trình duyệt không tạo được passkey.'));
+    else if (remember && !about.remembered) viewer?.tell(t('Máy kia đang giữ passkey khác của thiết bị này. Ở máy đó, tắt rồi bật lại Vân tay.'));
   });
 });
 

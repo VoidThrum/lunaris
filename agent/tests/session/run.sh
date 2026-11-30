@@ -6,7 +6,7 @@
 # Usage: agent/tests/session/run.sh <release pholink>
 # Needs: Xvfb, bwrap, python3-tk, node, dev-chrome
 D="$(cd "$(dirname "$0")" && pwd)"; H="$HOME/.cache/pholink-session"
-rm -rf "$H"; mkdir -p "$H/run" "$H/cfg"; chmod 700 "$H/run"; cp "$1" "$H/lm"
+rm -rf "$H"; mkdir -p "$H/run" "$H/cfg"; chmod 700 "$H/run"; cp "$1" "$H/lm"; echo "PS1='$ '" > "$H/.zshrc"
 Xvfb :99 -screen 0 1280x720x24 -nolisten tcp >/dev/null 2>&1 & X1=$!
 Xvfb :98 -screen 0 1400x900x24 -nolisten tcp >/dev/null 2>&1 & X2=$!
 sleep 1
@@ -19,7 +19,7 @@ sleep 3
 export DEV_CHROME_SLOT=lm; DISPLAY=:98 dev-chrome start about:blank >/dev/null; sleep 2
 BAD=0
 [ "${PHOLINK_DISPOSABLE:-}" = 1 ] || timeout 220 node "$D/session.mjs" "$H" "$(dev-chrome port)" "$H/events"
-timeout 300 node "$D/direct.mjs" "$H" "$(dev-chrome port)" "$D/../../src/web/page" || BAD=1
+timeout 500 node "$D/direct.mjs" "$H" "$(dev-chrome port)" "$D/../../src/web/page" || BAD=1
 timeout 120 node "$D/races.mjs" "$(dev-chrome port)" "$D/../../src/web/page" || BAD=1
 dev-chrome stop >/dev/null; kill $A $T $X1 $X2 2>/dev/null
 exit $BAD

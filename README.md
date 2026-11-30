@@ -19,6 +19,7 @@ PhoLink does one of those jobs, controlling a computer on the same LAN or VPN fr
 | Many computers, users, groups | yes | no |
 | Text chat | yes | yes |
 | Touch controls for phones | yes | yes |
+| Terminal in the browser | no | yes, on Linux, off by default |
 | File transfer, game controllers | yes | no |
 | RDP, VNC, Sunshine, RustDesk | yes | no |
 
@@ -45,6 +46,16 @@ After that, open [voidthrum.github.io/pholink](https://voidthrum.github.io/pholi
 
 <img src="docs/images/9-computers.png" width="220" alt="The list of computers"> <img src="docs/images/10-password.png" width="220" alt="The page asks for the password">
 
+### A fingerprint in place of the password
+
+On the page on GitHub a device can be remembered for 30 days. Open PhoLink on the controlled computer and, under that device, set "Fingerprint" to "in place of the password". Then type the password on the device once with "Remember this device" ticked. The browser makes a passkey, and from then on you choose the computer and touch the sensor (or use the face or the screen lock).
+
+<img src="docs/images/14-remember.png" width="220" alt="The password form offers to remember the device">
+
+One passkey works for all your computers, but each of them has to allow it and counts its own 30 days from the last time the password was typed there. "Disconnect", "Sign out", a new password and turning it off end it at once. A computer also asks for the device's own key, so a passkey that was copied to another phone does not open anything by itself.
+
+The page a computer serves itself at `https://<address>:6868` has no passkeys, because they need a domain name.
+
 ### You are told when somebody is in control
 
 When a device takes control, the PhoLink icon in the tray blinks red for as long as it lasts, and a yellow banner appears at the top left of the controlled computer's screen. The banner gives the name and the IP address of the device and has a "Disconnect" button. It appears at every connection, goes after 15 seconds or when you close it, and comes back every 15 minutes. PhoLink draws it itself. It is not a desktop notification, so it also appears when those are off.
@@ -62,6 +73,18 @@ Drag one finger to move the pointer and tap to click. The bar at the bottom has 
 <img src="docs/images/6-phone.png" width="220" alt="A computer controlled from a phone"> <img src="docs/images/7-phone-controls.png" width="220" alt="The controls behind the ⋮ button"> <img src="docs/images/8-phone-chat.png" width="220" alt="The chat on a phone">
 
 The pictures are of an emulated phone and an example computer ([how they are made](docs/images/make/run.sh)).
+
+### A terminal in the browser (Linux)
+
+A device can open a shell of the controlled computer as text, which is easier to use on a phone than the picture of a terminal window. It is off for every device. To allow it, open PhoLink on the controlled computer and choose "Ask each time" or "Always" for that device in the list. You can only allow more while nobody is in control. "Always" also works while nobody is at the computer, so use it for your own devices.
+
+<img src="docs/images/12-terminal.png" width="220" alt="A terminal on a phone"> <img src="docs/images/13-terminal-window.png" width="300" alt="The window while a terminal is open">
+
+It is an ordinary shell of the user PhoLink runs as. You can run any program in it. PhoLink does not read or type anything there by itself, and knows nothing of what you run.
+
+While a terminal is open, the window says so and shows what is on it, and you can close it there. "Disconnect", removing the device, the end of the session and another device taking over kill the shell and what it started. After a lost connection the shell waits two minutes. The session ends after 30 minutes without input, also while a program in the terminal is still busy.
+
+Some programs can outlive it: those started through a service such as Docker or `systemd-run`, those that hide their environment and leave the session, and those that run as root through `sudo`.
 
 ### If something does not work
 
@@ -162,7 +185,7 @@ Only one device controls the computer at a time. If a second one tries, the pers
 
 ## Security
 
-To get in, a device has to be approved at the computer, and the person has to know the password. The exception is the first sign-in after pairing by a link, which asks for no password.
+To get in, a device has to be approved at the computer, and the person has to know the password. There are two exceptions: the first sign-in after pairing by a link asks for no password, and a device you allowed a passkey uses that for 30 days.
 
 PhoLink accepts connections from LAN and VPN addresses only and encrypts all of them. Do not open its ports to the Internet.
 
@@ -170,10 +193,15 @@ Whoever has an unused link can ask to be let in for ten minutes. Send it only to
 
 The link opens a page on GitHub Pages. Anyone who takes over GitHub or the account that owns this repository could change that page and misuse the session of a person who opens it. "Other ways" avoids GitHub.
 
+A passkey does not protect against a changed page: that page can wait until you touch the sensor and then use your session, or register a key of its own in place of yours when you type the password. It keeps out somebody who has your device but not your finger or screen lock.
+
+The session of the page on GitHub belongs to the browser's key. Its token alone, taken out of the page, opens nothing.
+
 The page that computer A serves has a self-signed certificate, so the browser warns you the first time. You compare the fingerprint before a link is made. If the browser warns you again later, stop, and do not type the password.
 
 Some other things to know:
 
+- A terminal that is set to "Always" lets that device run any command as the computer's user. Stealing the device and knowing the password is then enough.
 - Whoever is in control can do anything the person at the computer can, including adding devices.
 - On Windows the service that runs as SYSTEM also serves the port. Separating the two is not done yet.
 - PhoLink does not update itself. There is no release signing key yet.

@@ -4,6 +4,8 @@
 
 export const DIRECT = location.origin === 'https://voidthrum.github.io';
 
+const hex = (buffer) => [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, '0')).join('');
+
 /** Nobody answers; `null` results mean the computer said no. */
 export class Unreachable extends Error {}
 
@@ -162,7 +164,9 @@ export class Direct {
 
   pairLink(secret, name, key) { return this.ask('pair', { secret, name, public_key: key }); }
   status(request) { return this.ask('status', { request }); }
-  known(device) { return this.ask('known', { device }).then((r) => r?.known !== false); }
+  /** `passkey`: what this device may do there with one (an older PhoLink
+   *  knows none). */
+  known(device) { return this.ask('known', { device }).then((r) => { this.passkey = r?.passkey ?? ''; return r?.known !== false; }); }
   nonce() { return this.ask('nonce').then((r) => r?.nonce); }
 
   async login(login) { return this.entered(await this.ask('login', login)); }
@@ -171,7 +175,20 @@ export class Direct {
     if (!this.token) return null;
     // Signed in already: that connection is for signaling, not for asking.
     if (this.ready && !this.open?.gone) return this.about;
-    return this.entered(await this.ask('resume', { token: this.token }));
+    return this.entered(await this.ask('resume', { token: this.token, ...await this.proof() }));
+  }
+
+  /** That this still is the browser the session was given to: a token taken
+   *  out of a page is worth nothing elsewhere. (An older PhoLink takes none.) */
+  async proof() {
+    if (!this.about?.bound) return {};
+    const { id, cert, key } = this.computer;
+    const bytes = (text) => new TextEncoder().encode(text);
+    const { nonce } = await this.ask('nonce') ?? {};
+    if (!nonce) return {};
+    const of = hex(await crypto.subtle.digest('SHA-256', bytes(this.token)));
+    const text = `pholink resume v1\n${this.origin}\n${cert}\n${id}\n${nonce}\n${of}`;
+    return { nonce, signature: hex(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, bytes(text))) };
   }
 
   entered(about) {

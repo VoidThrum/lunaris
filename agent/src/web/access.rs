@@ -55,6 +55,18 @@ const CODE_ALPHABET: &[u8; 32] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ*";
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct Denied;
 
+/// What the person here allows a device.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd)]
+#[serde(rename_all = "lowercase")]
+pub enum Allowed {
+    #[default]
+    Off,
+    /// They are asked each time.
+    Ask,
+    /// Also while nobody is here.
+    Always,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Device {
     pub id: String,
@@ -70,6 +82,12 @@ pub struct Device {
     /// tell devices apart; nothing is decided by it.
     #[serde(default)]
     pub address: String,
+    /// Whether it may open a terminal (terminal.rs).
+    #[serde(default)]
+    pub terminal: Allowed,
+    /// Its passkey, in place of the password for a while (passkey.rs).
+    #[serde(default)]
+    pub remembered: super::passkey::Remembered,
     /// When this was last written to the file.
     #[serde(skip)]
     saved: u64,
@@ -161,6 +179,7 @@ struct State {
     device_failures: HashMap<String, (u32, Instant)>,
 }
 
+#[derive(Default)]
 pub struct Login<'a> {
     pub device: &'a str,
     pub nonce: &'a str,
@@ -169,6 +188,10 @@ pub struct Login<'a> {
     pub password: &'a str,
     /// In place of the password, once: the request of the link.
     pub ticket: Option<&'a str>,
+    /// In place of the password: the device's passkey.
+    pub passkey: Option<&'a super::passkey::Assertion>,
+    /// With the password: the passkey to remember it by.
+    pub remember: Option<&'a super::passkey::Key>,
 }
 
 pub struct Access {
@@ -230,6 +253,12 @@ fn verify_password(hash: &str, password: &str) -> bool {
 /// What a device signs to sign in.
 pub fn login_message(origin: &str, cert: &str, device: &str, nonce: &str) -> String {
     format!("pholink login v1\n{origin}\n{cert}\n{device}\n{nonce}")
+}
+
+/// What it signs to come back with the token of its session: a token alone,
+/// taken out of a page, is worth nothing.
+pub fn resume_message(origin: &str, cert: &str, device: &str, nonce: &str, token: &str) -> String {
+    format!("pholink resume v1\n{origin}\n{cert}\n{device}\n{nonce}\n{}", hex(&sha256(token.as_bytes())))
 }
 
 /// The browser works the same out from the key it made (page/app.js). It
@@ -331,6 +360,7 @@ impl Access {
         // changes it because a device does not get in.
         state.device_failures.clear();
         self.end_sessions(&mut state, |_| true);
+        self.forget(&mut state, |_| true);
         info!("Web: the password was changed; every session ended");
         Ok(())
     }
@@ -475,6 +505,28 @@ impl Access {
         }
     }
 
+    pub fn terminal_allowed(&self, id: &str) -> Allowed {
+        self.lock().stored.devices.iter().find(|d| d.id == id).map_or(Allowed::Off, |d| d.terminal)
+    }
+
+    /// Less holds also when the file cannot be written; more does not.
+    pub fn allow_terminal(&self, id: &str, allowed: Allowed) -> Result<(), String> {
+        let mut state = self.lock();
+        let Some(device) = state.stored.devices.iter_mut().find(|d| d.id == id) else {
+            return Err("no such device".into());
+        };
+        let old = std::mem::replace(&mut device.terminal, allowed);
+        let saved = self.save(&state.stored);
+        if saved.is_err() && allowed > old {
+            if let Some(device) = state.stored.devices.iter_mut().find(|d| d.id == id) {
+                device.terminal = old;
+            }
+        }
+        // An open terminal looks again.
+        self.ended.send_modify(|n| *n += 1);
+        saved
+    }
+
     /// Removes a device and ends its sessions.
     pub fn revoke(&self, id: &str) -> Result<(), String> {
         let mut state = self.lock();
@@ -563,6 +615,8 @@ impl Access {
             added: unix_now(),
             last_used: 0,
             address: ip.to_canonical().to_string(),
+            terminal: Allowed::Off,
+            remembered: Default::default(),
             saved: 0,
         };
         let pending = Pending { name: device.name.clone(), address: ip.to_canonical().to_string(), check: check.clone() };
@@ -675,13 +729,38 @@ impl Access {
     }
 
     fn signed(&self, state: &State, login: &Login<'_>, origin: &str, unix: u64) -> bool {
-        let Some(device) = state.stored.devices.iter().find(|d| d.id == login.device) else { return false };
+        self.signed_by(state, login.device, login.nonce, login.signature, &login_message(origin, &self.cert, login.device, login.nonce), unix)
+    }
+
+    /// Takes a nonce: it counts once. (One text for one nonce: hex in either
+    /// case is the same nonce.)
+    fn use_nonce(state: &mut State, nonce: &str, unix: u64) -> bool {
+        state.used_nonces.retain(|_, made| unix.saturating_sub(*made) < NONCE_SECS * 2);
+        state.used_nonces.insert(nonce.to_ascii_lowercase(), unix).is_none()
+    }
+
+    /// The session of a token, for the device that signed in with it and no
+    /// other: it shows its key again. Using it keeps it.
+    pub fn resume(&self, token: &str, nonce: &str, signature: &str, origin: &str, unix: u64, now: Instant) -> Result<Device, Denied> {
+        let device = self.peek(token, now).ok_or(Denied)?;
+        {
+            let mut state = self.lock();
+            let message = resume_message(origin, &self.cert, &device.id, nonce, token);
+            if !self.signed_by(&state, &device.id, nonce, signature, &message, unix) || !Self::use_nonce(&mut state, nonce, unix) {
+                warn!("Web: a session of device {} was asked for without its key", device.id);
+                return Err(Denied);
+            }
+        }
+        self.session(token, now).ok_or(Denied)
+    }
+
+    fn signed_by(&self, state: &State, device: &str, nonce: &str, signature: &str, message: &str, unix: u64) -> bool {
+        let Some(device) = state.stored.devices.iter().find(|d| d.id == device) else { return false };
         // Paired under another certificate: to be paired again.
-        if device.cert != self.cert || !self.nonce_fresh(login.nonce, unix) {
+        if device.cert != self.cert || !self.nonce_fresh(nonce, unix) {
             return false;
         }
-        let (Some(key), Some(signature)) = (unhex(&device.public_key), unhex(login.signature)) else { return false };
-        let message = login_message(origin, &self.cert, login.device, login.nonce);
+        let (Some(key), Some(signature)) = (unhex(&device.public_key), unhex(signature)) else { return false };
         ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_FIXED, key)
             .verify(message.as_bytes(), &signature)
             .is_ok()
@@ -704,9 +783,7 @@ impl Access {
                 Self::address_failed(&mut state, ip, now);
                 return Err(Denied);
             }
-            state.used_nonces.retain(|_, made| unix.saturating_sub(*made) < NONCE_SECS * 2);
-            // (One text for one nonce: hex in either case is the same nonce.)
-            if state.used_nonces.insert(login.nonce.to_ascii_lowercase(), unix).is_some() {
+            if !Self::use_nonce(&mut state, login.nonce, unix) {
                 return Err(Denied);
             }
             // Let in by a link just now: its key, and what only it was told.
@@ -729,6 +806,16 @@ impl Access {
             }
             // Counted in advance: tries sent at once count too.
             *failures = (failures.0.saturating_add(1), now);
+            if let Some(passkey) = login.passkey {
+                let challenge = super::passkey::challenge(origin, &self.cert, login.device, login.nonce);
+                let device = state.stored.devices.iter().find(|d| d.id == login.device).ok_or(Denied)?;
+                let good = device.remembered.fresh(unix) && device.remembered.key.as_ref().is_some_and(|k| super::passkey::verify(k, passkey, &challenge, origin));
+                if !good {
+                    warn!("Web: wrong passkey from device {} at {ip}", login.device);
+                    return Err(Denied);
+                }
+                return self.sign_in(&mut state, login.device, ip, unix, now);
+            }
             state.stored.password_hash.clone().ok_or(Denied)?
         };
         if !self.password_ok(hash.clone(), login.password).await {
@@ -740,7 +827,60 @@ impl Access {
         if state.stored.password_hash.as_deref() != Some(&hash) {
             return Err(Denied);
         }
-        self.sign_in(&mut state, login.device, ip, unix, now)
+        let token = self.sign_in(&mut state, login.device, ip, unix, now)?;
+        if let (Some(key), Some(device)) = (login.remember, state.stored.devices.iter_mut().find(|d| d.id == login.device)) {
+            let before = device.remembered.clone();
+            if device.remembered.renew(key, unix) {
+                info!("Web: device {} may sign in with its passkey for {} days", login.device, super::passkey::DAYS);
+                if let Err(e) = self.save(&state.stored) {
+                    warn!("Web: the list of devices could not be saved: {e}");
+                    if let Some(device) = state.stored.devices.iter_mut().find(|d| d.id == login.device) {
+                        device.remembered = before;
+                    }
+                }
+            }
+        }
+        Ok(token)
+    }
+
+    /// What a device has of a passkey here: "off", "allowed", "ready" or
+    /// "expired".
+    pub fn passkey(&self, id: &str, unix: u64) -> &'static str {
+        self.lock().stored.devices.iter().find(|d| d.id == id && d.cert == self.cert).map_or("off", |d| d.remembered.state(unix))
+    }
+
+    pub fn remembers(&self, id: &str, key: &super::passkey::Key, unix: u64) -> bool {
+        self.lock().stored.devices.iter().any(|d| d.id == id && d.remembered.fresh(unix) && d.remembered.key.as_ref() == Some(key))
+    }
+
+    /// The person here allows a passkey, or takes it back. Either way the one
+    /// there was counts no more.
+    pub fn allow_passkey(&self, id: &str, on: bool) -> Result<(), String> {
+        let mut state = self.lock();
+        let Some(device) = state.stored.devices.iter_mut().find(|d| d.id == id) else {
+            return Err("no such device".into());
+        };
+        device.remembered = super::passkey::Remembered { allowed: on, ..Default::default() };
+        let saved = self.save(&state.stored);
+        if let (Err(_), Some(device)) = (&saved, state.stored.devices.iter_mut().find(|d| d.id == id)) {
+            device.remembered.allowed = false;
+        }
+        saved
+    }
+
+    /// The password is asked for again. (In memory also when it cannot be
+    /// written.)
+    fn forget(&self, state: &mut State, which: impl Fn(&Device) -> bool) {
+        let mut some = false;
+        for device in state.stored.devices.iter_mut().filter(|d| d.remembered.until > 0 && which(d)) {
+            device.remembered.until = 0;
+            some = true;
+        }
+        if some {
+            if let Err(e) = self.save(&state.stored) {
+                warn!("Web: the list of devices could not be saved: {e}");
+            }
+        }
     }
 
     fn sign_in(&self, state: &mut State, id: &str, ip: IpAddr, unix: u64, now: Instant) -> Result<String, Denied> {
@@ -796,12 +936,16 @@ impl Access {
     pub fn sign_out(&self, device: &str) {
         let mut state = self.lock();
         self.end_sessions(&mut state, |s| s.device == device);
+        self.forget(&mut state, |d| d.id == device);
         info!("Web: device {device} signed out at this computer");
     }
 
     pub fn logout(&self, token: &str) {
         let key = sha256(token.as_bytes());
-        self.lock().sessions.remove(&key);
+        let mut state = self.lock();
+        if let Some(session) = state.sessions.remove(&key) {
+            self.forget(&mut state, |d| d.id == session.device);
+        }
         self.ended.send_modify(|n| *n += 1);
     }
 }
@@ -836,10 +980,13 @@ pub(crate) mod tests {
             let message = login_message(origin, cert, &self.id, nonce);
             hex(self.key.sign(&SystemRandom::new(), message.as_bytes()).unwrap().as_ref())
         }
+        pub fn sign_resume(&self, origin: &str, cert: &str, nonce: &str, token: &str) -> String {
+            hex(self.key.sign(&SystemRandom::new(), resume_message(origin, cert, &self.id, nonce, token).as_bytes()).unwrap().as_ref())
+        }
         pub async fn login(&self, a: &Access, password: &str, now: Instant) -> Result<String, Denied> {
             let nonce = a.nonce(unix_now());
             let signature = self.sign(ORIGIN, &a.cert, &nonce);
-            a.login(Login { device: &self.id, nonce: &nonce, signature: &signature, password, ticket: None }, ORIGIN, ip(), unix_now(), now).await
+            a.login(Login { device: &self.id, nonce: &nonce, signature: &signature, password, ticket: None, ..Default::default() }, ORIGIN, ip(), unix_now(), now).await
         }
     }
 
@@ -875,6 +1022,113 @@ pub(crate) mod tests {
         assert!(a.session("x", now).is_none());
         a.logout(&token);
         assert!(a.session(&token, now).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_token_is_worth_nothing_without_the_key_it_was_given_to() {
+        let a = access();
+        let (b, other) = (paired(&a).await, paired(&a).await);
+        let (now, unix) = (Instant::now(), unix_now());
+        let token = b.login(&a, PW, now).await.unwrap();
+        let try_it = |by: &Browser, nonce: &str, token: &str, origin: &str, said: &str| a.resume(token, nonce, &by.sign_resume(origin, &a.cert, nonce, said), ORIGIN, unix, now);
+        let n = || a.nonce(unix);
+        assert_eq!(a.resume(&token, &n(), "", ORIGIN, unix, now), Err(Denied));
+        assert_eq!(try_it(&other, &n(), &token, ORIGIN, &token), Err(Denied), "another paired device");
+        let thief = Browser { id: b.id.clone(), ..Browser::new() };
+        assert_eq!(try_it(&thief, &n(), &token, ORIGIN, &token), Err(Denied));
+        assert_eq!(try_it(&b, &n(), &token, "https://evil.example", &token), Err(Denied), "signed at another page");
+        assert_eq!(try_it(&b, &n(), &token, ORIGIN, "another token"), Err(Denied), "signed for another session");
+        assert_eq!(try_it(&b, &a.nonce(unix - NONCE_SECS), &token, ORIGIN, &token), Err(Denied), "an old one");
+        // What was signed to sign in opens no session, and the other way round.
+        let nonce = n();
+        assert_eq!(a.resume(&token, &nonce, &b.sign(ORIGIN, &a.cert, &nonce), ORIGIN, unix, now), Err(Denied));
+        let nonce = n();
+        assert_eq!(try_it(&b, &nonce, &token, ORIGIN, &token).unwrap().id, b.id);
+        assert_eq!(try_it(&b, &nonce, &token, ORIGIN, &token), Err(Denied), "once");
+        assert_eq!(try_it(&b, &nonce.to_uppercase(), &token, ORIGIN, &token), Err(Denied));
+        a.sign_out(&b.id);
+        assert_eq!(try_it(&b, &n(), &token, ORIGIN, &token), Err(Denied));
+    }
+
+    #[tokio::test]
+    async fn a_passkey_stands_in_for_the_password_for_thirty_days() {
+        use super::super::passkey::{challenge, tests::{Phone, ORIGIN as PAGE}, Assertion, Key, LASTS};
+        let a = access();
+        let (b, other) = (paired(&a).await, paired(&a).await);
+        let phone = Phone::new();
+        let t = unix_now();
+        let a = &a;
+        async fn try_it(a: &Access, b: &Browser, unix: u64, password: &str, passkey: Option<&Assertion>, remember: Option<&Key>, nonce: &str) -> Result<String, Denied> {
+            let signature = b.sign(PAGE, &a.cert, nonce);
+            a.login(Login { device: &b.id, nonce, signature: &signature, password, passkey, remember, ..Default::default() }, PAGE, ip(), unix, Instant::now()).await
+        }
+        let by_key = |by: &'static str, unix: u64| {
+            let (b, phone) = (if by == "b" { &b } else { &other }, &phone);
+            async move {
+                let nonce = a.nonce(unix);
+                let answer = phone.answers(&challenge(PAGE, &a.cert, &b.id, &nonce));
+                try_it(a, b, unix, "", Some(&answer), None, &nonce).await
+            }
+        };
+        let with_password = |password: &'static str, unix: u64| {
+            let (b, phone) = (&b, &phone);
+            async move { try_it(a, b, unix, password, None, Some(&phone.key()), &a.nonce(unix)).await }
+        };
+        assert_eq!(by_key("b", t).await, Err(Denied));
+        // Not allowed here: the password gets in, and nothing is remembered.
+        assert!(with_password(PW, t).await.is_ok());
+        assert_eq!((a.passkey(&b.id, t), by_key("b", t).await), ("off", Err(Denied)));
+        a.allow_passkey(&b.id, true).unwrap();
+        assert_eq!((a.passkey(&b.id, t), by_key("b", t).await), ("allowed", Err(Denied)));
+        assert!(with_password("not-the-password", t).await.is_err());
+        assert_eq!(a.passkey(&b.id, t), "allowed", "a wrong password remembers nothing");
+        assert!(with_password(PW, t).await.is_ok());
+        assert_eq!(a.passkey(&b.id, t), "ready");
+        assert!(by_key("b", t).await.is_ok() && by_key("b", t + LASTS - 1).await.is_ok());
+        // Each device for itself, also with the same passkey.
+        assert_eq!((a.passkey(&other.id, t), by_key("other", t).await), ("off", Err(Denied)));
+        // The passkey without the device's key, and an answer to something else.
+        let thief = Browser { id: b.id.clone(), ..Browser::new() };
+        let nonce = a.nonce(t);
+        let answer = phone.answers(&challenge(PAGE, &a.cert, &b.id, &nonce));
+        assert_eq!(try_it(a, &thief, t, "", Some(&answer), None, &nonce).await, Err(Denied));
+        assert_eq!(try_it(a, &b, t, "", Some(&answer), None, &a.nonce(t)).await, Err(Denied));
+        assert!(try_it(a, &b, t, "", Some(&answer), None, &nonce).await.is_ok());
+        assert_eq!(try_it(a, &b, t, "", Some(&answer), None, &nonce).await, Err(Denied), "once");
+        // Using it makes it last no longer, the password does.
+        assert_eq!((a.passkey(&b.id, t + LASTS), by_key("b", t + LASTS).await), ("expired", Err(Denied)));
+        assert!(with_password(PW, t + LASTS).await.is_ok() && by_key("b", t + LASTS + 5).await.is_ok());
+        // Another passkey is not slipped in its place, and one wrong is a wrong try.
+        let another = Phone::new();
+        assert!(try_it(a, &b, t + LASTS, PW, None, Some(&another.key()), &a.nonce(t + LASTS)).await.is_ok());
+        assert!(by_key("b", t + LASTS).await.is_ok());
+        for _ in 0..DEVICE_TRIES {
+            let nonce = a.nonce(t + LASTS);
+            let answer = another.answers(&challenge(PAGE, &a.cert, &b.id, &nonce));
+            assert_eq!(try_it(a, &b, t + LASTS, "", Some(&answer), None, &nonce).await, Err(Denied));
+        }
+        assert_eq!(by_key("b", t + LASTS).await, Err(Denied), "after five it waits");
+        // What ends a session asks for the password again.
+        for how in ["disconnect", "password", "logout", "off", "anew"] {
+            a.set_password(PW).unwrap();
+            a.allow_passkey(&b.id, false).unwrap();
+            a.allow_passkey(&b.id, true).unwrap();
+            let token = with_password(PW, t).await.unwrap();
+            assert!(by_key("b", t).await.is_ok());
+            match how {
+                "disconnect" => a.sign_out(&b.id),
+                "password" => a.set_password(PW).unwrap(),
+                "logout" => a.logout(&token),
+                "off" => a.allow_passkey(&b.id, false).unwrap(),
+                _ => a.allow_passkey(&b.id, true).unwrap(),
+            }
+            assert_eq!(by_key("b", t).await, Err(Denied), "{how}");
+        }
+        a.revoke(&b.id).unwrap();
+        assert_eq!(a.passkey(&b.id, t), "off");
+        // A list of before has none.
+        let old: Device = serde_json::from_str(r#"{"id":"1","name":"Chrome","public_key":"04","cert":"c","added":5}"#).unwrap();
+        assert_eq!(old.remembered.state(t), "off");
     }
 
     #[tokio::test]
@@ -1007,7 +1261,7 @@ pub(crate) mod tests {
         let try_it = |n: String, at: u64| {
             let signature = sign(&n);
             let (a, id) = (&a, b.id.clone());
-            async move { a.login(Login { device: &id, nonce: &n, signature: &signature, password: PW, ticket: None }, ORIGIN, ip(), at, now).await }
+            async move { a.login(Login { device: &id, nonce: &n, signature: &signature, password: PW, ticket: None, ..Default::default() }, ORIGIN, ip(), at, now).await }
         };
         assert!(try_it(nonce.clone(), unix + NONCE_SECS).await.is_err(), "expired");
         assert!(try_it(nonce.clone(), unix - 1).await.is_err(), "from the future");
@@ -1027,7 +1281,7 @@ pub(crate) mod tests {
         for (origin, cert) in [("https://evil.example", a.cert.clone()), (ORIGIN, "cd".repeat(32))] {
             let nonce = a.nonce(unix_now());
             let signature = b.sign(origin, &cert, &nonce);
-            assert!(a.login(Login { device: &b.id, nonce: &nonce, signature: &signature, password: PW, ticket: None }, ORIGIN, ip(), unix_now(), now).await.is_err());
+            assert!(a.login(Login { device: &b.id, nonce: &nonce, signature: &signature, password: PW, ticket: None, ..Default::default() }, ORIGIN, ip(), unix_now(), now).await.is_err());
         }
     }
 
@@ -1345,7 +1599,7 @@ pub(crate) mod tests {
     async fn with_ticket(a: &Access, b: &Browser, ticket: &str, now: Instant) -> Result<String, Denied> {
         let nonce = a.nonce(unix_now());
         let signature = b.sign(ORIGIN, &a.cert, &nonce);
-        a.login(Login { device: &b.id, nonce: &nonce, signature: &signature, password: "", ticket: Some(ticket) }, ORIGIN, ip(), unix_now(), now).await
+        a.login(Login { device: &b.id, nonce: &nonce, signature: &signature, password: "", ticket: Some(ticket), ..Default::default() }, ORIGIN, ip(), unix_now(), now).await
     }
 
     async fn linked(a: &Access, now: Instant) -> (Browser, String) {

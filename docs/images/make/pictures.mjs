@@ -66,5 +66,17 @@ await ctl({ cmd: 'disconnect' }); await until(on('login'));
 await open(`${SITE}/pholink/`); await until(`document.querySelectorAll('#computers li').length===1`); await sleep(300); await shot('phone-home');
 await ev(`document.querySelector('#computers button').click()`); await until(on('login')); await sleep(400); await shot('phone-login');
 await ev(`document.getElementById('password').value=${JSON.stringify(pw)};document.getElementById('login').requestSubmit()`);
-check('again', await until(PICTURE)); 
+check('again', await until(PICTURE));
+await ctl({ cmd: 'disconnect' }); await until(`document.getElementById('session').hidden && ${on('login')}`);
+const { id } = (await ctl({ cmd: 'devices' })).devices[0];
+await ctl({ cmd: 'terminal_allow', id, mode: 'always' }); await ctl({ cmd: 'passkey_allow', id, on: true });
+await open(`${SITE}/pholink/`); await until(`document.querySelectorAll('#computers li').length===1`);
+await ev(`document.querySelector('#computers button').click()`); await until(on('rememberLine')); await sleep(400); await shot('phone-remember');
+await ev(`document.getElementById('password').value=${JSON.stringify(pw)};document.getElementById('login').requestSubmit()`);
+check('with a terminal', await until(PICTURE)); await ev(`document.getElementById('phoneTerminal').click()`);
+check('the terminal', await until(`document.getElementById('termState').textContent!==''`)); await sleep(1200);
+for (const line of ['clear', 'uname -s', 'for n in 1 2 3; do echo "line $n"; done']) {
+  await c('Input.insertText', { text: line }); for (const type of ['keyDown', 'keyUp']) await c('Input.dispatchKeyEvent', { type, code: 'Enter', key: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' && { text: '\r' }) }); await sleep(400);
+}
+await sleep(600); await shot('phone-terminal'); click('428,44,1'); await win('w-terminal');
 await ctl({cmd:'disconnect'}); process.exit(bad);

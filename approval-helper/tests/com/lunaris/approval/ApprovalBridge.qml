@@ -13,8 +13,10 @@ QtObject {
     function answer(cmd, what) { replies = replies.concat([JSON.stringify({ asked: cmd, answer: what })]) }
     function status() { return state }
     function showWanted() { return false }
-    function approvals() { return "[]" }
-    function answerApproval(id, accept) {}
+    property string questions: "[]"
+    property var approved: []
+    function approvals() { return questions }
+    function answerApproval(id, accept) { approved = approved.concat([[id, accept]]); questions = "[]" }
     function connected() { return state !== "" }
     function managing() { return false }
     function openManager() {}

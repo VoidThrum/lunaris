@@ -126,11 +126,134 @@ await ev(`document.getElementById('chatButton').click()`); await ev(`document.ge
 await c('Input.dispatchKeyEvent', { type: 'keyDown', code: 'KeyQ', key: 'q', text: 'q', windowsVirtualKeyCode: 81 }); await c('Input.dispatchKeyEvent', { type: 'keyUp', code: 'KeyQ', key: 'q', windowsVirtualKeyCode: 81 }); await sleep(300);
 check('chat: what is typed there goes nowhere else', await ev(`document.getElementById('chatText').value`) === 'q' && !readFileSync(`${H}/events`, 'utf8').split('\n').slice(typedBefore - 1).some((l) => / Key/.test(l)));
 await ev(`document.getElementById('chatText').value='';document.getElementById('chatClose').click()`);
+// ---- The terminal: a real shell ----
+const said2 = () => ev(`[...document.querySelectorAll('#termHost .xterm-rows > div')].map((d)=>d.textContent.replace(/\u00a0/g,' ').trimEnd()).join(String.fromCharCode(10))`);
+const sees = async (what, secs = 10) => { for (let i = 0; i < secs * 5; i++) { if (what.test(await said2())) return true; await sleep(200); } return false; };
+const typeIn = async (t) => { await ev(`document.querySelector('#termHost textarea').focus()`); await c('Input.insertText', { text: t }); await c('Input.dispatchKeyEvent', { type: 'keyDown', code: 'Enter', key: 'Enter', text: '\r', windowsVirtualKeyCode: 13 }); await c('Input.dispatchKeyEvent', { type: 'keyUp', code: 'Enter', key: 'Enter', windowsVirtualKeyCode: 13 }); };
+const running = (pid) => { try { return !/\) Z /.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; } };
+const gone = async (pid) => { for (let i = 0; i < 30; i++) { if (!running(pid)) return true; await sleep(200); } return false; };
+const me = (await ctl({ cmd: 'status' })).devices.find((d) => d.control);
+check('terminal: a device has none', me.terminal === 'off' && (await ctl({ cmd: 'status' })).terminal_supported === true);
+await ev(`document.getElementById('terminalButton').click()`); await sleep(500);
+check('terminal: off, and how it is allowed is said', await ev(on('termNotice')), await text('termWhat')); await shot('term-off');
+check('terminal: not while somebody is in control', !!(await ctl({ cmd: 'terminal_allow', id: me.id, mode: 'always' })).error);
+await ev(`document.getElementById('termHide').click();document.getElementById('leave').click()`); await until(on('in')); await sleep(800);
+check('terminal: allowed at the computer', (await ctl({ cmd: 'terminal_allow', id: me.id, mode: 'always' })).ok === true);
+await ev(`document.getElementById('go').click()`); check('terminal: in again', await until(PICTURE)); await sleep(300);
+const t3 = Date.now(); await ev(`document.getElementById('terminalButton').click()`);
+check('terminal: opens', await until(`document.getElementById('termState').textContent!==''`), `${Date.now() - t3} ms, ${await text('termWhat')}`);
+await sleep(700); const evBefore = lines().length;
+await typeIn('echo "pid=$$" "tag=${#PHOLINK_TERMINAL}" "uid=$(id -u)"; printf "\\033[31mred\\033[0m tiếng Việt ─┐\\n"');
+check('terminal: a shell answers', await sees(/pid=\d+ tag=32 uid=[1-9]/) && await sees(/red tiếng Việt ─┐/)); await shot('term');
+const pid = (await said2()).match(/pid=(\d+)/)?.[1];
+check('terminal: what is typed there goes nowhere else', !lines().slice(evBefore).some((l) => / Key/.test(l)));
+const here = await ctl({ cmd: 'status' });
+check('terminal: the person there is told', here.terminal?.attached === true && here.notices.some((x) => x.terminal), JSON.stringify(here.terminal));
+check('terminal: and sees what is on it', (await ctl({ cmd: 'terminal_screen' })).text.includes('tiếng Việt ─┐'));
+const t4 = Date.now(); await typeIn('seq 1 200000; echo do""ne');
+check('terminal: much output comes through', await sees(/done/, 40) && await sees(/200000/), `${Date.now() - t4} ms`);
+await typeIn(`setsid nohup sh -c 'trap "" HUP TERM; sleep 987' >/dev/null 2>&1 & sleep 0.3; echo bg=$(pgrep -f 'sleep 98[7]' | head -1)`);
+await sees(/bg=\d+/); const bg = (await said2()).match(/bg=(\d+)/)?.[1];
+await ev(`used.close()`); check('terminal: a lost connection is said', await until(`document.getElementById('termNotice').hidden===false`, 5), await text('termWhat'));
+check('terminal: and found again, the same shell', await until(`document.getElementById('termState').textContent!==''`, 20) && running(pid)); await sleep(800);
+await typeIn('echo again=$$'); check('terminal: it goes on', await sees(new RegExp(`again=${pid}`))); await shot('term-again');
+check('terminal: what it started in the background runs', !!bg && running(bg), `${bg}`);
+await ev(`document.getElementById('termEnd').click()`);
+check('terminal: ended, with all it started', await gone(pid) && await gone(bg), await text('termWhat'));
+await sleep(3000); await ev(`document.getElementById('termAgain').click()`); await until(`document.getElementById('termState').textContent!==''`); await sleep(700);
+await typeIn('clear; echo pid=$$'); await sees(/pid=\d+/); const pid2 = (await said2()).match(/pid=(\d+)/)?.[1];
+check('terminal: a new one', !!pid2 && pid2 !== pid && running(pid2));
+await ctl({ cmd: 'disconnect' }); check('terminal: Disconnect kills it', await gone(pid2));
+// (Under a session the last sign-in is not hidden.)
+const OUT = `document.getElementById('session').hidden && ${on('login')}`;
+check('terminal: and the password is asked', await until(OUT)); await login(pw); check('terminal: in', await until(PICTURE));
+await ev(`document.getElementById('terminalButton').click()`); await until(`document.getElementById('termState').textContent!==''`); await sleep(700);
+await typeIn('clear; echo pid=$$'); await sees(/pid=\d+/); const pid3 = (await said2()).match(/pid=(\d+)/)?.[1];
+await ctl({ cmd: 'terminal_allow', id: me.id, mode: 'off' }); check('terminal: turned off there, it ends', !!pid3 && await gone(pid3));
+await ctl({ cmd: 'disconnect' }); await until(OUT); await ctl({ cmd: 'terminal_allow', id: me.id, mode: 'ask' }); await login(pw); await until(PICTURE);
+await ev(`document.getElementById('terminalButton').click()`); check('terminal: asked for, and nobody is there', await until(`${on('termNotice')} && !document.getElementById('termAgain').hidden`), await text('termWhat'));
+await ev(`document.getElementById('termHide').click()`); await ctl({ cmd: 'terminal_allow', id: me.id, mode: 'off' });
+// ---- A passkey, of an authenticator that is made up ----
+await c('WebAuthn.enable');
+const authenticator = async () => (await c('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } })).result.authenticatorId;
+let finger = await authenticator();
+const allow = (o) => ctl({ cmd: 'passkey_allow', id: me.id, on: o });
+const state = async () => (await ctl({ cmd: 'devices' })).devices.find((d) => d.id === me.id).passkey.state;
+// (As the person does: a press, which the browser wants to see.)
+const pressOn = async (id) => { const [x, y] = await ev(`(()=>{const e=document.getElementById('${id}');e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()`); for (const type of ['mousePressed', 'mouseReleased']) await c('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 }); };
+const submit = async (p) => { await ev(`document.getElementById('password').value=${JSON.stringify(p)};document.querySelector('#login > button').id='connectNow'`); await pressOn('connectNow'); };
+const FORM = `document.getElementById('session').hidden && ${on('login')}`;
+const choose = async () => { await open(`${SITE}/pholink/`); await until(`document.querySelectorAll('#computers li').length===1`); await ev(`document.querySelector('#computers button').id='pick'`); await pressOn('pick'); };
+check('passkey: not while somebody is in control', !!(await allow(true)).error && await state() === 'off');
+await choose(); await until(FORM); await sleep(300);
+check('passkey: off, and how it is turned on is said', await ev(`${on('passkeyOff')} && !(${on('rememberLine')}) && !(${on('byPasskey')})`)); await shot('passkey-off');
+check('passkey: allowed at the computer', (await allow(true)).ok === true && await state() === 'allowed');
+await choose(); await until(FORM); await sleep(300);
+check('passkey: remembering is offered, and not chosen already', await ev(`${on('rememberLine')} && !document.getElementById('remember').checked`)); await shot('passkey-offer');
+await ev(`document.getElementById('remember').checked=true`); await submit('not-the-password');
+check('passkey: a wrong password remembers nothing', await until(`document.getElementById('message').textContent!==''`) && await state() === 'allowed', await text('message'));
+await ev(`document.getElementById('remember').checked=true`); await submit(pw);
+check('passkey: in by the password, and remembered', await until(PICTURE) && await state() === 'ready', `${await text('message')} ${await text('hint')}`);
+const one = async () => (await c('WebAuthn.getCredentials', { authenticatorId: finger })).result.credentials;
+check('passkey: one was made', (await one()).length === 1 && (await one())[0].rpId === 'voidthrum.github.io');
+await choose();
+check('passkey: from then on choosing the computer and a touch is all', await until(PICTURE), await text('message'));
+check('passkey: nothing secret of it is kept by the page', await ev(`Object.keys(JSON.parse(localStorage.lm_passkey)).sort().join()`) === 'id,key');
+// Somebody who is not verified (the wrong finger).
+await c('WebAuthn.setUserVerified', { authenticatorId: finger, isUserVerified: false });
+await choose();
+check('passkey: another finger does not get in', await until(`${FORM} && document.getElementById('message').textContent!==''`, 70) && await ev(on('byPasskey')), await text('message')); await shot('passkey');
+await c('WebAuthn.setUserVerified', { authenticatorId: finger, isUserVerified: true });
+await pressOn('usePasskey'); check('passkey: again, by its button', await until(PICTURE), await text('message'));
+// What it answered is of no use a second time.
+const replayed = await ev(`(async () => {
+  const { Direct } = await import('./way.js'); const pk = await import('./passkey.js');
+  const me = (await new Promise((r) => { const o = indexedDB.open('pholink', 1); o.onsuccess = () => { const q = o.result.transaction('device').objectStore('device').getAll(); q.onsuccess = () => { o.result.close(); r(q.result); }; }; }))[0];
+  const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
+  const login = async (d, nonce, said) => { const signature = hex(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, me.key, new TextEncoder().encode(['pholink login v1', d.origin, me.cert, me.id, nonce].join(String.fromCharCode(10))))); return !!(await d.ask('login', { device: me.id, nonce, signature, passkey: said })); };
+  const d = new Direct(me); const nonce = await d.nonce(); const said = await pk.answer({ origin: d.origin, cert: me.cert, device: me.id, nonce }, new AbortController().signal);
+  const out = [await login(d, await d.nonce(), said), await login(d, nonce, said)]; d.close();
+  const e = new Direct(me); out.push(await login(e, nonce, said), await login(e, await e.nonce(), undefined)); e.close(); return out.join();
+})()`);
+check('passkey: an answer counts for what it was asked, once', replayed === 'false,true,false,false', replayed);
+await ctl({ cmd: 'disconnect' }); await until(FORM);
+check('passkey: Disconnect asks for the password again', await state() === 'expired' && await until(`!(${on('byPasskey')}) && ${on('rememberLine')} && document.getElementById('remember').checked`)); await shot('passkey-expired');
+// (Nothing is asked of the finger: that computer has the key.)
+await c('WebAuthn.setUserVerified', { authenticatorId: finger, isUserVerified: false });
+await submit(pw); check('passkey: the password once, and it is as before', await until(PICTURE) && await state() === 'ready', await text('message'));
+// The passkey is gone from the phone: a new one, and that computer keeps to the old.
+await c('WebAuthn.removeVirtualAuthenticator', { authenticatorId: finger }); finger = await authenticator();
+await ctl({ cmd: 'disconnect' }); await until(FORM);
+await choose(); await until(FORM); await ev(`localStorage.removeItem('lm_passkey');document.getElementById('remember').checked=true`); await submit(pw);
+check('passkey: another one is not taken in its place', await until(PICTURE) && await state() === 'expired', await text('hint'));
+await ctl({ cmd: 'disconnect' }); await until(FORM); await allow(false); await allow(true);
+await choose(); await until(FORM); await ev(`document.getElementById('remember').checked=true`); await submit(pw);
+check('passkey: until it is allowed anew', await until(PICTURE) && await state() === 'ready');
+await allow(false); await choose();
+check('passkey: turned off there', await until(`${FORM} && ${on('passkeyOff')}`) && await ev(`!(${on('byPasskey')})`));
+await login(pw); check('passkey: the password works all the same', await until(PICTURE));
+await c('WebAuthn.disable');
 // The network goes, and is not quite back at the first tries.
 await ev(`fail = 2; used.close()`);
 check('a connection that is lost is said to be', await until(`document.getElementById('state').textContent!==''`, 5), await text('state'));
 check('comes back by itself, without a password', await until(PICTURE) && await ev('tried') === 2 && await ev(`!document.getElementById('session').hidden`), await text('message'));
 check('what was of no use is closed', await ev(`Promise.race([failed.closed.then(() => true, () => true), new Promise((r) => setTimeout(r, 1500, false))])`));
+// The session is this browser's: its token alone opens nothing.
+const stolen = await ev(`(async () => {
+  const { Direct } = await import('./way.js');
+  const all = await new Promise((r) => { const o = indexedDB.open('pholink', 1); o.onsuccess = () => { const q = o.result.transaction('device').objectStore('device').getAll(); q.onsuccess = () => { o.result.close(); r(q.result); }; }; });
+  const seen = []; const before = Direct.prototype.ask; let token;
+  Direct.prototype.ask = function (op, f) { if (op === 'resume') { token = f.token; seen.push(!!f.signature); } return before.call(this, op, f); };
+  used.close(); for (let i = 0; i < 50 && !token; i++) await new Promise((r) => setTimeout(r, 200));
+  Direct.prototype.ask = before;
+  const d = new Direct(all[0]); const alone = await d.ask('resume', { token }); d.close();
+  const { privateKey } = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+  const o = new Direct({ ...all[0], key: privateKey }); o.token = token; o.about = { bound: true };
+  const other = await o.resume(); o.close();
+  return JSON.stringify({ signed: seen, alone, other });
+})()`);
+check('a session goes on with the key, and not without', stolen === '{"signed":[true],"alone":null,"other":null}', stolen);
+check('and this browser is in', await until(PICTURE));
 // A browser that refuses what it is offered.
 await ev(`(()=>{window.wasSet=RTCPeerConnection.prototype.setRemoteDescription;RTCPeerConnection.prototype.setRemoteDescription=function(){return Promise.reject(new Error('refused'))};const q=document.getElementById('quality');q.dispatchEvent(new Event('change'))})()`);
 check('a format that is refused is said to be', await until(`document.getElementById('state').textContent.length>20`), await text('state'));

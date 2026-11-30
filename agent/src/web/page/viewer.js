@@ -2,6 +2,7 @@
 import * as input from './input.js';
 import { Chat } from './chat.js';
 import { Phone } from './phone.js';
+import { Terminal } from './terminal.js';
 import { t } from './text.js';
 
 const $ = (id) => document.getElementById(id);
@@ -60,6 +61,7 @@ export class Viewer {
     const on = (target, name, handler, options = {}) => target.addEventListener(name, handler, { signal: this.stop.signal, ...options });
     this.phone = new Phone(this, on);
     this.chat = new Chat(this, on, about.chat === true);
+    this.terminal = new Terminal(this, on, about.terminal);
     this.connect();
     this.hint();
   }
@@ -83,6 +85,7 @@ export class Viewer {
   unusable(e) {
     console.error(e);
     this.closePeer();
+    this.terminal.lost();
     this.send('EndSession', { target_id: HERE });
     this.status(t('Máy kia không lấy được hình. Thử Chất lượng khác hoặc kết nối lại.'));
   }
@@ -91,6 +94,7 @@ export class Viewer {
   async lost() {
     this.line = null;
     this.closePeer();
+    this.terminal.lost();
     this.status(t('Mất kết nối, đang nối lại…'));
     const until = Date.now() + 60000;
     while (Date.now() < until && !this.stop.signal.aborted) {
@@ -111,6 +115,7 @@ export class Viewer {
   async message(m) {
     if (!m) return;
     const p = m.payload ?? {};
+    const { line } = this;
     if (m.type === 'CapabilitiesResponse') {
       this.displays = p.displays;
       this.hostOs = p.host_os;
@@ -119,6 +124,8 @@ export class Viewer {
       await this.request();
     } else if (m.type === 'Sdp') {
       await this.answer(p.sdp.sdp);
+      // (The picture is for the connection in control, and so is the terminal.)
+      if (line && this.line === line && this.pc) this.terminal.connected();
     } else if (m.type === 'IceCandidate') {
       const c = { candidate: p.candidate.candidate, sdpMid: p.candidate.sdp_mid, sdpMLineIndex: p.candidate.sdp_mline_index, usernameFragment: p.candidate.username_fragment };
       if (this.pc?.remoteDescription) this.pc.addIceCandidate(c).catch(() => {});
@@ -129,6 +136,7 @@ export class Viewer {
       this.fit();
     } else if (m.type === 'Failed') {
       this.closePeer();
+      this.terminal.lost();
       this.send('EndSession', { target_id: HERE });
       this.status(t('Máy kia không lấy được hình. Thử Chất lượng khác hoặc kết nối lại.'));
     } else if (m.type === 'EndSession') {
@@ -141,6 +149,8 @@ export class Viewer {
       this.chat.received(p.text);
     } else if (m.type === 'ChatSent') {
       this.chat.sent(p);
+    } else if (m.type === 'Terminal') {
+      this.terminal.received(p);
     } else if (m.type === 'Error' && p.message === 'too many') {
       this.end(t('Đang mở ở quá nhiều cửa sổ. Đóng bớt rồi thử lại.'));
     } else if (m.type === 'Error' && p.message === 'too fast') {
@@ -217,14 +227,18 @@ export class Viewer {
     pc?.close();
   }
 
-  end(reason) {
+  /** `own`: the person ended it, here. */
+  end(reason, own = false) {
     if (this.stop.signal.aborted) return;
     this.stop.abort();
     clearTimeout(this.again);
     this.closePeer();
+    const told = this.terminal.end(own);
     const line = this.line;
     this.line = null;
-    line?.close?.();
+    // (Closed at once, what was just sent may not get there.)
+    if (told) setTimeout(() => line?.close?.(), 300);
+    else line?.close?.();
     this.menu(false);
     this.zoom = { scale: 1, x: 0, y: 0 };
     this.place();
@@ -319,6 +333,8 @@ export class Viewer {
   // ---- Mouse, touch, keyboard ----
 
   out(channel, packet, droppable) {
+    // (What is typed and where the mouse is are the terminal's.)
+    if (this.terminal?.shown) return;
     const c = this.channels[channel];
     // Positions that wait are old positions.
     if (c?.readyState === 'open' && !(droppable && c.bufferedAmount > 4096)) c.send(packet);
@@ -407,6 +423,7 @@ export class Viewer {
 
     const mac = /Mac/.test(navigator.platform);
     const typed = (e, down) => {
+      if (this.terminal?.shown) return;
       if (document.activeElement !== v && document.activeElement !== document.body) return;
       const vk = input.KEY_TO_VK[e.code];
       if (!vk) return;
@@ -494,7 +511,7 @@ export class Viewer {
     $('quality').value = this.quality;
     on($('quality'), 'change', (e) => { this.quality = e.target.value; keep('quality', this.quality); v.focus(); this.request(); });
     on($('display'), 'change', (e) => { this.display = e.target.value; keep('display', this.display); v.focus(); this.request(); });
-    on($('leave'), 'click', () => this.end(t('Đã ngắt.')));
+    on($('leave'), 'click', () => this.end(t('Đã ngắt.'), true));
   }
 
   showDisplays() {

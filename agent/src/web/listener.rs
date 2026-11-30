@@ -213,7 +213,7 @@ impl Controller {
         Ok(replaced)
     }
 
-    fn holds(&self, conn: &str) -> bool {
+    pub(super) fn holds(&self, conn: &str) -> bool {
         self.lock().holder.as_ref().is_some_and(|h| h.conn == conn)
     }
 
@@ -294,17 +294,22 @@ pub struct Web {
     pub direct_port: std::sync::atomic::AtomicU16,
     pub chat: super::chat::Chat,
     pub notices: super::remind::Notices,
+    pub terminal: super::terminal::Terminal,
     /// Where settings are kept (nowhere in tests).
     pub config: std::sync::OnceLock<String>,
 }
 
 impl Web {
     /// What a device is told of this computer when it signed in.
-    pub(super) fn about(&self) -> serde_json::Value {
+    pub(super) fn about(&self, device: &str) -> serde_json::Value {
         use std::sync::atomic::Ordering::Relaxed;
         let addresses: Vec<String> = self.ips().iter().take(MAX_ADDRESSES_TOLD).map(|ip| ip.to_string()).collect();
         let hashes = self.certs.as_ref().map(|c| c.hashes(unix_now())).unwrap_or_default();
-        json!({ "computer": self.computer, "clipboard": self.clipboard.load(Relaxed), "addresses": addresses, "port": self.direct_port.load(Relaxed), "hashes": hashes, "chat": true })
+        let mut about = json!({ "computer": self.computer, "clipboard": self.clipboard.load(Relaxed), "addresses": addresses, "port": self.direct_port.load(Relaxed), "hashes": hashes, "chat": true });
+        if super::shell::supported() {
+            about["terminal"] = json!(self.access.terminal_allowed(device));
+        }
+        about
     }
 
     /// Who is in control, by name, and from where.
@@ -533,6 +538,13 @@ fn router(shared: Shared) -> Router {
         .route("/chat.js", file(include_str!("page/chat.js"), "text/javascript; charset=utf-8"))
         .route("/phone.js", file(include_str!("page/phone.js"), "text/javascript; charset=utf-8"))
         .route("/touch.js", file(include_str!("page/touch.js"), "text/javascript; charset=utf-8"))
+        .route("/terminal.js", file(include_str!("page/terminal.js"), "text/javascript; charset=utf-8"))
+        .route("/shell.js", file(include_str!("page/shell.js"), "text/javascript; charset=utf-8"))
+        .route("/xterm.js", file(include_str!("page/xterm.js"), "text/javascript; charset=utf-8"))
+        .route("/xterm-unicode11.js", file(include_str!("page/xterm-unicode11.js"), "text/javascript; charset=utf-8"))
+        .route("/xterm.css", file(include_str!("page/xterm.css"), "text/css; charset=utf-8"))
+        .route("/xterm-license.txt", file(include_str!("page/xterm-license.txt"), "text/plain; charset=utf-8"))
+        .route("/passkey.js", file(include_str!("page/passkey.js"), "text/javascript; charset=utf-8"))
         .route("/way.js", file(include_str!("page/way.js"), "text/javascript; charset=utf-8"))
         .route("/style.css", file(include_str!("page/style.css"), "text/css; charset=utf-8"))
         .route("/api/state", get(state))
@@ -699,7 +711,7 @@ async fn login(
     let Ok(Json(f)) = form else { return denied() };
     // (Checked by `guard`: it is this page's.)
     let origin = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok()).unwrap_or("");
-    let login = Login { device: &f.device, nonce: &f.nonce, signature: &f.signature, password: &f.password, ticket: f.ticket.as_deref() };
+    let login = Login { device: &f.device, nonce: &f.nonce, signature: &f.signature, password: &f.password, ticket: f.ticket.as_deref(), ..Default::default() };
     match s.web.access.login(login, origin, peer.ip, unix_now(), Instant::now()).await {
         Ok(token) => {
             let cookie = format!("{COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict");
@@ -720,7 +732,7 @@ async fn logout(State(s): State<Shared>, headers: HeaderMap) -> Response {
 async fn session(State(s): State<Shared>, headers: HeaderMap) -> Response {
     match token(&headers).and_then(|t| s.web.access.session(t, Instant::now())) {
         Some(device) => {
-            let mut about = s.web.about();
+            let mut about = s.web.about(&device.id);
             about["device"] = json!(device.name);
             Json(about).into_response()
         },
@@ -815,6 +827,7 @@ struct Gone {
 impl Drop for Gone {
     fn drop(&mut self) {
         self.shared.hub.remove(&self.conn);
+        self.shared.web.terminal.left(&self.conn);
         self.shared.web.controller.leave(&self.conn);
         let _ = self.shared.inbound.send(SignalingMessage::EndSession { target_id: self.conn.clone() });
         info!("Web: connection {} closed", self.conn);
@@ -892,7 +905,7 @@ pub(super) async fn run_session(mut out: Outgoing, incoming: Incoming, shared: S
     info!("Web: device {device} connected ({conn})");
     // Beside each other: a browser that takes nothing holds up its own
     // messages, never its end.
-    let who = Who { conn: &conn, device: &device, peer };
+    let who = Who { conn: &conn, device: &device, token: &token, peer };
     tokio::select! {
         biased;
         _ = session_ends(&shared, &conn, &token) => {}
@@ -924,6 +937,7 @@ async fn session_ends(shared: &Shared, conn: &str, token: &str) {
 struct Who<'a> {
     conn: &'a str,
     device: &'a str,
+    token: &'a str,
     peer: IpAddr,
 }
 
@@ -943,9 +957,17 @@ async fn pump(
     // The person here is asked to let this device take over: the request,
     // and their answer. Withdrawn with this connection.
     let mut asking: Option<(SignalingMessage, String, std::pin::Pin<Box<dyn std::future::Future<Output = crate::approval::Decision> + Send>>)> = None;
+    // The person here is asked to let it open a terminal. Dropped in any way
+    // before the answer, it is withdrawn.
+    let mut terminal: Option<AskedTerminal> = None;
+    let from = super::terminal::From { conn: who.conn, device: who.device, token: who.token, ip: who.peer, tx: &tx };
     loop {
         tokio::select! {
             _ = ping.tick() => {
+                // Somebody else's turn now: not asked for this one any more.
+                if terminal.is_some() && !shared.web.controller.holds(who.conn) {
+                    terminal = None;
+                }
                 if (quiet_means_gone && heard.elapsed() > SILENCE) || out.ping().await.is_err() {
                     return;
                 }
@@ -963,6 +985,13 @@ async fn pump(
                     let status = decision.status().to_string();
                     let _ = tx.send(SignalingMessage::AccessRequest { target_id: "this".into(), status });
                 }
+            }
+            decision = async { terminal.as_mut().expect("checked").decision.as_mut().await }, if terminal.is_some() => {
+                let Some(mut asked) = terminal.take() else { continue };
+                asked.over = true;
+                let (cols, rows) = asked.size;
+                // (Input passes again only after it was dealt with.)
+                shared.web.terminal.answered(&shared.web, &from, decision, cols, rows);
             }
             message = rx.recv() => {
                 let Some(message) = message else { return };
@@ -1039,12 +1068,45 @@ async fn pump(
                     }
                     continue;
                 }
+                if let SignalingMessage::Terminal { action, data, n, cols, rows, .. } = &sig {
+                    if action == "close" {
+                        terminal = None;
+                    }
+                    if let super::terminal::Next::Ask(asking) = shared.web.terminal.from_browser(&shared.web, &from, action, data, *n, *cols, *rows) {
+                        let name = shared.web.access.devices().into_iter().find(|d| d.id == who.device).map(|d| d.name).unwrap_or_default();
+                        let requester = format!("{} ({})", name, who.peer.to_canonical());
+                        let decision = Box::pin(async move { crate::approval::ask(&requester, crate::approval::Kind::Terminal).await });
+                        terminal = Some(AskedTerminal { decision, size: (*cols, *rows), over: false, shared: shared.clone(), device: who.device.into(), _asking: asking });
+                    }
+                    continue;
+                }
+                if matches!(sig, SignalingMessage::EndSession { .. }) {
+                    terminal = None;
+                }
                 // It does not want in any more.
                 if matches!(sig, SignalingMessage::EndSession { .. }) && asking.take().is_some() {
                     shared.web.controller.asked(who.conn, false);
                 }
                 take(shared, who, &tx, sig, None);
             }
+        }
+    }
+}
+
+/// Field order: the question is taken down before input passes again.
+struct AskedTerminal {
+    decision: std::pin::Pin<Box<dyn std::future::Future<Output = crate::approval::Decision> + Send>>,
+    size: (u16, u16),
+    over: bool,
+    shared: Shared,
+    device: String,
+    _asking: super::terminal::Asking,
+}
+
+impl Drop for AskedTerminal {
+    fn drop(&mut self) {
+        if !self.over {
+            self.shared.web.terminal.withdrawn(&self.device);
         }
     }
 }
@@ -1067,7 +1129,7 @@ enum Taken {
 
 /// Passes a message on to the session logic, when it may be.
 fn take(shared: &Shared, who: &Who<'_>, tx: &mpsc::UnboundedSender<SignalingMessage>, sig: SignalingMessage, allowed: Option<&str>) -> Taken {
-    let Who { conn, device, peer } = *who;
+    let Who { conn, device, peer, .. } = *who;
     let sig = match sig {
         // (Asked for before: only `take` itself makes one.)
         sig @ SignalingMessage::RequestSession { .. } if allowed.is_some() => sig,
@@ -1112,7 +1174,7 @@ mod tests {
         let cert = tls.cert_hash.iter().map(|b| format!("{b:02x}")).collect();
         let access = Arc::new(Access::open(None, cert).unwrap());
         access.set_password(PW).unwrap();
-        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into(), addresses: Default::default(), clipboard: Default::default(), certs: None, direct_port: Default::default(), config: Default::default(), chat: Default::default(), notices: Default::default() });
+        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into(), addresses: Default::default(), clipboard: Default::default(), certs: None, direct_port: Default::default(), config: Default::default(), chat: Default::default(), notices: Default::default(), terminal: Default::default() });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, inbound) = mpsc::unbounded_channel();
@@ -1212,7 +1274,7 @@ mod tests {
     #[tokio::test]
     async fn without_a_session_there_is_only_the_page_pairing_and_sign_in() {
         let s = site().await;
-        for path in ["/", "/app.js", "/input.js", "/viewer.js", "/style.css", "/api/state", "/api/nonce"] {
+        for path in ["/", "/app.js", "/input.js", "/viewer.js", "/terminal.js", "/shell.js", "/passkey.js", "/xterm.js", "/xterm-unicode11.js", "/xterm.css", "/xterm-license.txt", "/style.css", "/api/state", "/api/nonce"] {
             let (status, text) = s.get(path, "").await;
             assert_eq!(status, 200, "{path}");
             // Nothing about this computer.
@@ -1950,5 +2012,307 @@ mod tests {
         let mut ws = s.socket(&cookie).await;
         let _ = ws.send(tokio_tungstenite::tungstenite::Message::Text("x".repeat(MAX_MESSAGE + 1).into())).await;
         assert!(closed(&mut ws).await);
+    }
+
+    // ---- The terminal ----
+
+    #[cfg(target_os = "linux")]
+    mod terminal {
+        use super::*;
+        use crate::web::access::Allowed;
+        use crate::web::control::{answer, Request as Ask};
+        use base64::Engine;
+
+        type Ws = tokio_tungstenite::WebSocketStream<Tls>;
+        const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
+
+        fn term(action: &str, data: &str) -> SignalingMessage {
+            SignalingMessage::Terminal { target_id: "x".into(), action: action.into(), status: String::new(), data: B64.encode(data), n: 0, cols: 80, rows: 24 }
+        }
+
+        /// The next message of the terminal: action, status, data.
+        async fn next(ws: &mut Ws) -> Option<(String, String, String)> {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while let Some(Ok(m)) = ws.next().await {
+                    let Ok(text) = m.to_text() else { continue };
+                    if let Ok(SignalingMessage::Terminal { action, status, data, .. }) = serde_json::from_str(text) {
+                        return Some((action, status, String::from_utf8_lossy(&B64.decode(data).unwrap()).into_owned()));
+                    }
+                }
+                None
+            })
+            .await
+            .ok()
+            .flatten()
+        }
+
+        async fn status(ws: &mut Ws) -> String {
+            let (action, status, _) = next(ws).await.expect("an answer");
+            format!("{action} {status}")
+        }
+
+        /// The shell's answer: what is between two marks it makes.
+        async fn run(ws: &mut Ws, command: &str) -> String {
+            say(ws, term("input", &format!("echo \"<<\"\"<$({command})>\"\">>\"\n"))).await;
+            let mut seen = String::new();
+            loop {
+                let (action, _, data) = next(ws).await.unwrap_or_else(|| panic!("no answer: {seen}"));
+                assert_eq!(action, "output");
+                seen += &data;
+                if let Some(out) = seen.split("<<<").nth(1).and_then(|r| r.split_once(">>>")) {
+                    return out.0.to_string();
+                }
+            }
+        }
+
+        fn alive(pid: &str) -> bool {
+            std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| !s.contains(") Z "))
+        }
+
+        async fn gone(pid: &str) -> bool {
+            for _ in 0..100 {
+                if !alive(pid) {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            false
+        }
+
+        struct Run {
+            s: Site,
+            b: Browser,
+            cookie: String,
+            ws: Ws,
+            watch: tokio::task::JoinHandle<()>,
+        }
+
+        impl Drop for Run {
+            fn drop(&mut self) {
+                self.watch.abort();
+                self.s.web.terminal.close_now();
+            }
+        }
+
+        /// A device in control that may (or may not) have a terminal.
+        async fn with(allowed: Allowed) -> Run {
+            let s = site().await;
+            let b = paired(&s.web.access).await;
+            s.web.access.allow_terminal(&b.id, allowed).unwrap();
+            let cookie = s.cookie(&b).await;
+            let mut ws = s.socket(&cookie).await;
+            say(&mut ws, request_session()).await;
+            let watch = tokio::spawn(crate::web::terminal::watch(s.web.clone()));
+            while s.web.controller.device().is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Run { s, b, cookie, ws, watch }
+        }
+
+        async fn opened(r: &mut Run) -> String {
+            say(&mut r.ws, term("open", "")).await;
+            assert_eq!(status(&mut r.ws).await, "opened new");
+            run(&mut r.ws, "echo $$").await
+        }
+
+        #[tokio::test]
+        async fn none_unless_it_was_allowed_here() {
+            let mut r = with(Allowed::Off).await;
+            assert_eq!(paired(&r.s.web.access).await.id.is_empty(), false);
+            assert!(r.s.web.access.devices().iter().all(|d| d.terminal == Allowed::Off), "a new device has none");
+            say(&mut r.ws, term("open", "")).await;
+            assert_eq!(status(&mut r.ws).await, "refused off");
+            say(&mut r.ws, term("input", "touch /tmp/no\n")).await;
+            assert!(!r.s.web.terminal.is_open());
+            assert!(r.s.get("/api/session", &format!("Cookie: {}\r\n", r.cookie)).await.1.contains(r#""terminal":"off""#));
+            // Nor does one in control get it allowed.
+            for mode in [Allowed::Ask, Allowed::Always] {
+                assert!(answer(&r.s.web, Ask::TerminalAllow { id: r.b.id.clone(), mode })["error"].is_string());
+            }
+            assert!(answer(&r.s.web, Ask::PasskeyAllow { id: r.b.id.clone(), on: true })["error"].is_string());
+            assert_eq!(r.s.web.access.passkey(&r.b.id, unix_now()), "off");
+            assert_eq!(r.s.web.access.terminal_allowed(&r.b.id), Allowed::Off);
+        }
+
+        #[tokio::test]
+        async fn only_the_connection_in_control_has_it() {
+            let mut r = with(Allowed::Always).await;
+            let pid = opened(&mut r).await;
+            assert!(alive(&pid));
+            assert_eq!(run(&mut r.ws, "stty size").await, "24 80");
+            // The same device's other window, and another device.
+            let two = paired(&r.s.web.access).await;
+            r.s.web.access.allow_terminal(&two.id, Allowed::Always).unwrap();
+            let c2 = r.s.cookie(&two).await;
+            for cookie in [r.cookie.clone(), c2] {
+                let mut other = r.s.socket(&cookie).await;
+                for (action, data) in [("open", ""), ("input", "kill $$\n"), ("close", "")] {
+                    say(&mut other, term(action, data)).await;
+                    assert_eq!(status(&mut other).await, "refused busy");
+                }
+            }
+            assert_eq!(run(&mut r.ws, "echo $$").await, pid);
+            let shown = answer(&r.s.web, Ask::TerminalScreen);
+            assert!(shown["open"] == true && shown["text"].as_str().unwrap().contains(&pid));
+            let status = answer(&r.s.web, Ask::Status);
+            assert!(status["terminal"]["attached"] == true && status["terminal"]["name"] == "Chrome", "{status}");
+            assert!(status["notices"].as_array().unwrap().iter().any(|n| n["terminal"] == true));
+        }
+
+        #[tokio::test]
+        async fn it_ends_with_what_let_it_in() {
+            for how in ["disconnect", "revoke", "password", "off", "close here", "close", "logout", "disconnect while away", "taken over"] {
+                let mut r = with(Allowed::Always).await;
+                let pid = opened(&mut r).await;
+                let web = r.s.web.clone();
+                match how {
+                    "disconnect" => drop(answer(&web, Ask::Disconnect)),
+                    "revoke" => web.access.revoke(&r.b.id).unwrap(),
+                    "password" => web.access.set_password("another-long-password").unwrap(),
+                    "off" => drop(answer(&web, Ask::TerminalAllow { id: r.b.id.clone(), mode: Allowed::Off })),
+                    "close here" => drop(answer(&web, Ask::TerminalClose)),
+                    "close" => say(&mut r.ws, term("close", "")).await,
+                    "logout" => web.access.logout(r.cookie.split_once('=').unwrap().1),
+                    "disconnect while away" => {
+                        r.ws.close(None).await.unwrap();
+                        while web.controller.device().is_some() {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        assert!(alive(&pid));
+                        drop(answer(&web, Ask::Disconnect));
+                    }
+                    _ => {
+                        let two = paired(&web.access).await;
+                        let cookie = r.s.cookie(&two).await;
+                        r.ws.close(None).await.unwrap();
+                        while web.controller.device().is_some() {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        assert!(alive(&pid), "waits for its own device");
+                        let mut other = r.s.socket(&cookie).await;
+                        say(&mut other, request_session()).await;
+                        assert!(gone(&pid).await, "{how}");
+                        continue;
+                    }
+                }
+                assert!(gone(&pid).await, "{how}");
+                assert!(!web.terminal.is_open(), "{how}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_lost_connection_finds_it_again_for_two_minutes() {
+            let mut r = with(Allowed::Always).await;
+            let pid = opened(&mut r).await;
+            for _ in 0..2 {
+                r.ws.close(None).await.unwrap();
+                while r.s.web.controller.device().is_some() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                // (At once, not when the watch looks next.)
+                assert_eq!(r.s.web.terminal.status(&r.s.web)["attached"], false);
+                r.ws = r.s.socket(&r.cookie).await;
+                say(&mut r.ws, request_session()).await;
+                say(&mut r.ws, term("open", "")).await;
+                assert_eq!(status(&mut r.ws).await, "opened resumed");
+                // What was shown before comes as that.
+                let (action, how, data) = next(&mut r.ws).await.unwrap();
+                assert_eq!((action.as_str(), how.as_str(), data.contains(&pid)), ("output", "replay", true));
+                assert_eq!(run(&mut r.ws, "echo x$$").await, format!("x{pid}"));
+                assert_eq!(r.s.web.terminal.status(&r.s.web)["attached"], true);
+            }
+            r.ws.close(None).await.unwrap();
+            while r.s.web.controller.device().is_some() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            r.s.web.terminal.away_for(Duration::from_secs(115));
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            assert!(alive(&pid));
+            r.s.web.terminal.away_for(Duration::from_secs(120));
+            assert!(gone(&pid).await);
+        }
+
+        #[tokio::test]
+        async fn the_person_here_is_asked_and_the_viewer_cannot_answer() {
+            let _serial = crate::approval::TEST_SERIAL.lock().await;
+            crate::approval::detach();
+            let mut r = with(Allowed::Ask).await;
+            say(&mut r.ws, term("open", "")).await;
+            assert_eq!(status(&mut r.ws).await, "refused unattended");
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let a = asked.clone();
+            crate::approval::attach(move |e| if let crate::approval::Event::Ask(q) = e { a.lock().unwrap().push((q.id, q.kind)) });
+            let question = || asked.lock().unwrap().pop();
+            say(&mut r.ws, term("open", "")).await;
+            assert_eq!(status(&mut r.ws).await, "waiting ");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let (id, kind) = question().unwrap();
+            assert_eq!(kind, "terminal");
+            assert!(crate::bridge::input_held(), "the viewer's mouse does nothing now");
+            assert!(!r.s.web.terminal.is_open(), "nothing starts before the answer");
+            // Asking twice asks once.
+            say(&mut r.ws, term("open", "")).await;
+            assert_eq!(status(&mut r.ws).await, "refused busy");
+            assert!(question().is_none());
+            crate::approval::answer(id, true);
+            assert_eq!(status(&mut r.ws).await, "opened new");
+            let pid = run(&mut r.ws, "echo $$").await;
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            assert!(!crate::bridge::input_held());
+            // Each new one is asked for; declined is declined for a while.
+            say(&mut r.ws, term("close", "")).await;
+            assert!(gone(&pid).await);
+            while next(&mut r.ws).await.unwrap().0 != "ended" {}
+            say(&mut r.ws, term("open", "")).await;
+            assert_eq!(status(&mut r.ws).await, "waiting ");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            crate::approval::answer(question().unwrap().0, false);
+            assert_eq!(status(&mut r.ws).await, "refused denied");
+            say(&mut r.ws, term("open", "")).await;
+            assert_eq!(status(&mut r.ws).await, "refused denied");
+            assert!(question().is_none() && !r.s.web.terminal.is_open());
+            crate::approval::detach();
+        }
+
+        /// A yes that comes after its browser is gone starts nothing.
+        #[tokio::test]
+        async fn a_question_is_withdrawn_with_its_connection() {
+            let _serial = crate::approval::TEST_SERIAL.lock().await;
+            let mut r = with(Allowed::Ask).await;
+            let events = Arc::new(Mutex::new(Vec::new()));
+            let e = events.clone();
+            crate::approval::attach(move |event| e.lock().unwrap().push(event));
+            say(&mut r.ws, term("open", "")).await;
+            assert_eq!(status(&mut r.ws).await, "waiting ");
+            r.ws.close(None).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            let seen = events.lock().unwrap().clone();
+            let [crate::approval::Event::Ask(q), crate::approval::Event::Cancel(id)] = &seen[..] else { panic!("{seen:?}") };
+            assert_eq!(q.id, *id);
+            crate::approval::answer(q.id, true);
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            assert!(!r.s.web.terminal.is_open() && !crate::bridge::input_held());
+            crate::approval::detach();
+        }
+
+        #[tokio::test]
+        async fn nonsense_does_nothing() {
+            let mut r = with(Allowed::Always).await;
+            let pid = opened(&mut r).await;
+            for (action, data, n, cols, rows) in [("x", "", 0, 0, 0), ("resize", "", 0, 0, 0), ("resize", "", 0, u16::MAX, u16::MAX), ("ack", "", u64::MAX, 0, 0), ("input", "%%%", 0, 0, 0), ("input", &"A".repeat(40_000), 0, 0, 0)] {
+                say(&mut r.ws, SignalingMessage::Terminal { target_id: "x".into(), action: action.into(), status: "x".into(), data: data.into(), n, cols, rows }).await;
+            }
+            assert_eq!(run(&mut r.ws, "echo $$").await, pid);
+            let pid = { say(&mut r.ws, term("input", "exit\n")).await; pid };
+            assert!(gone(&pid).await);
+            loop {
+                let (action, status, _) = next(&mut r.ws).await.unwrap();
+                if action == "ended" {
+                    assert_eq!(status, "exit");
+                    break;
+                }
+            }
+        }
     }
 }
