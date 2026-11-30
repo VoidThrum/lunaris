@@ -291,10 +291,32 @@ pub fn watch_step(start: &FileId, last: Option<&FileId>, now: Option<&FileId>) -
     }
 }
 
+/// What is open in this program that a restart cuts off (a terminal; the
+/// upgrade may be what runs in it).
+#[derive(Clone, Copy)]
+pub struct Open {
+    pub busy: fn() -> bool,
+    /// Closes it and lets nothing be opened.
+    pub stop: fn(),
+    /// The restart failed.
+    pub go_on: fn(),
+}
+
+/// The longest a replaced program waits for that.
+pub const WAIT_FOR_OPEN: std::time::Duration = std::time::Duration::from_secs(12 * 3600);
+
+/// Whether a replaced program goes on for now (pure). `since`: when it first
+/// could have been started again.
+pub fn waits(busy: bool, since: &mut Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    let since = *since.get_or_insert(now);
+    busy && now.saturating_duration_since(since) < WAIT_FOR_OPEN
+}
+
 /// Linux, headless agent: re-executes this program when its file is
 /// replaced (a package upgrade, a new AppImage). Looks every `interval`.
+/// What is `open` is waited for, and closed then.
 #[cfg(target_os = "linux")]
-pub fn watch_executable(interval: std::time::Duration) {
+pub fn watch_executable(interval: std::time::Duration, open: Open) {
     let target = relaunch_target();
     let Some(start) = file_id(&target) else { return };
     std::thread::Builder::new()
@@ -302,14 +324,18 @@ pub fn watch_executable(interval: std::time::Duration) {
         .spawn(move || {
             use std::os::unix::process::CommandExt;
             let mut last: Option<FileId> = None;
+            let mut since = None;
             loop {
                 std::thread::sleep(interval);
                 let now = file_id(&target);
                 match watch_step(&start, last.as_ref(), now.as_ref()) {
+                    WatchStep::Reexec if waits((open.busy)(), &mut since, std::time::Instant::now()) => last = now,
                     WatchStep::Reexec => {
+                        (open.stop)();
                         eprintln!("updater: {} was replaced; starting the new version", target.display());
                         let err = relaunch_command().exec();
                         eprintln!("updater: cannot start the new version: {err}");
+                        (open.go_on)();
                         return;
                     }
                     WatchStep::Settling | WatchStep::Keep => last = now,

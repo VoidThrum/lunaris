@@ -332,7 +332,11 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
     // A package upgrade does not restart this: it starts the new program
     // itself once its file was replaced.
     #[cfg(target_os = "linux")]
-    updater::restart::watch_executable(std::time::Duration::from_secs(30));
+    updater::restart::watch_executable(std::time::Duration::from_secs(30), updater::restart::Open {
+        busy: web::terminal::busy,
+        stop: web::terminal::stop,
+        go_on: web::terminal::go_on,
+    });
 
     // For `pholink status`.
     let _status = status::RunState::start(&config_path);
@@ -384,7 +388,8 @@ pub async fn run_agent(config: AgentConfig) -> Result<(), Box<dyn std::error::Er
             let _ = site.web.config.set(crate::pairing::config_path().to_string());
         }
         if let Some(dir) = &dir {
-            site.web.terminal.set_tag(&dir.canonicalize().unwrap_or(dir.clone()).to_string_lossy());
+            site.web.terminal.keep_notes_in(dir);
+            site.web.terminal.is_this();
             web::terminal::sweep(&site.web).await;
         }
         tasks.0.push(tokio::spawn(web::terminal::watch(site.web.clone())));

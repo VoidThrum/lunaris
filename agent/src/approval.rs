@@ -224,6 +224,8 @@ fn restart_agent() {
     if crate::win_service::running_as_local_system() {
         std::process::exit(0);
     }
+    // (Not left to the new program: what it would find of it is less.)
+    crate::web::terminal::stop();
     let e = updater::restart::restart_now();
     #[cfg(target_os = "windows")]
     {
