@@ -49,6 +49,7 @@ const MAX_QUEUED: (usize, usize) = (128, 512 * 1024);
 const MAX_QUEUED_IN_ALL: (usize, usize) = (1024, 4 * 1024 * 1024);
 /// Open WebSockets of one device.
 const MAX_PER_DEVICE: usize = 4;
+const WAKE_EVERY: Duration = Duration::from_secs(1);
 const SLOW_EVERY: Duration = Duration::from_secs(1);
 const PING: Duration = Duration::from_secs(15);
 /// A browser that answers no ping is gone.
@@ -88,6 +89,8 @@ struct Control {
     queued_in_all: (usize, usize),
     /// Connections the session logic heard a request of: it is told their end.
     heard: std::collections::HashSet<String>,
+    /// When the screen was lit up last.
+    woke: Option<Instant>,
 }
 
 struct Holder {
@@ -119,6 +122,29 @@ impl Controller {
         }
         control.open.insert(conn.into(), (device.into(), from.to_canonical()));
         true
+    }
+
+    /// Whether `conn` may light up the screen at all: it is in control, or
+    /// nobody is (true: then the person here is told).
+    fn may_wake(&self, conn: &str) -> Option<bool> {
+        let control = self.lock();
+        match &control.holder {
+            _ if !control.open.contains_key(conn) => None,
+            Some(h) if h.conn == conn => Some(false),
+            Some(_) => None,
+            None => Some(true),
+        }
+    }
+
+    /// And now: once a second, whoever asks.
+    fn wakes(&self, conn: &str, now: Instant) -> Option<bool> {
+        let alone = self.may_wake(conn)?;
+        let mut control = self.lock();
+        if control.woke.is_some_and(|at| now.duration_since(at) < WAKE_EVERY) {
+            return None;
+        }
+        control.woke = Some(now);
+        Some(alone)
     }
 
     /// Whether `sig`, from a browser, may wait for the session logic (then it
@@ -373,7 +399,7 @@ impl Web {
         use std::sync::atomic::Ordering::Relaxed;
         let addresses: Vec<String> = self.ips().iter().take(MAX_ADDRESSES_TOLD).map(|ip| ip.to_string()).collect();
         let hashes = self.certs.as_ref().map(|c| c.hashes(unix_now())).unwrap_or_default();
-        let mut about = json!({ "computer": self.computer, "clipboard": self.clipboard.load(Relaxed), "addresses": addresses, "port": self.direct_port.load(Relaxed), "hashes": hashes, "chat": true });
+        let mut about = json!({ "computer": self.computer, "clipboard": self.clipboard.load(Relaxed), "addresses": addresses, "port": self.direct_port.load(Relaxed), "hashes": hashes, "chat": true, "wake": true });
         if super::shell::supported() {
             about["terminal"] = json!(self.access.terminal_allowed(device));
         }
@@ -1202,6 +1228,10 @@ async fn pump(
                         continue;
                     }
                 }
+                if let SignalingMessage::Wake { .. } = &sig {
+                    wake(shared, who, &tx, heard);
+                    continue;
+                }
                 if let SignalingMessage::Chat { id, text, .. } = &sig {
                     // Only of the one in control: the person here sees who that is.
                     if super::chat::clean_id(id) {
@@ -1237,6 +1267,27 @@ async fn pump(
             }
         }
     }
+}
+
+/// Lights up the screen here. Begins no control, and leaves nothing behind.
+fn wake(shared: &Shared, who: &Who<'_>, tx: &mpsc::UnboundedSender<SignalingMessage>, now: Instant) {
+    let (tx, web) = (tx.clone(), shared.web.clone());
+    let done = move |ok| {
+        let _ = tx.send(SignalingMessage::Woken { target_id: "this".into(), ok });
+    };
+    // (The session is in use, as by a key that is pressed; last, so that what
+    // is refused does not prolong it.)
+    let alone = if crate::bridge::input_held() { None } else { web.controller.wakes(who.conn, now) };
+    let Some(alone) = alone.filter(|_| web.access.session(who.token, now).is_some()) else { return done(false) };
+    let (conn, device, token, ip) = (who.conn.to_string(), who.device.to_string(), who.token.to_string(), who.peer.to_canonical());
+    if alone {
+        let (name, address) = web.who((device.clone(), Some(ip)));
+        info!("Web: {name:?} at {address} lights up the screen; nobody is in control");
+        web.notices.woke(&device, name, address, now);
+    }
+    // Looked at again when it happens: somebody may have taken control since.
+    let allowed = move || web.controller.may_wake(&conn).is_some() && !crate::bridge::input_held() && web.access.peek(&token, Instant::now()).is_some();
+    crate::wake::start(allowed, done);
 }
 
 /// Field order: the question is taken down before input passes again.
@@ -2063,6 +2114,104 @@ mod tests {
         let fine = common::SessionRequest { codec: Some("h264".into()), display_id: Some("\\\\.\\DISPLAY1".into()), decode_codecs: Some(vec!["av1".into(); 40]), ..Default::default() };
         let Some(SignalingMessage::RequestSession { request, .. }) = admitted(SignalingMessage::RequestSession { client_id: "x".into(), request: fine.clone() }, "web-1", "10.0.0.1".parse().unwrap()) else { panic!() };
         assert_eq!((request.codec, request.display_id, request.decode_codecs.unwrap().len()), (fine.codec, fine.display_id, 16));
+    }
+
+    async fn woken(ws: &mut tokio_tungstenite::WebSocketStream<Tls>) -> bool {
+        say(ws, SignalingMessage::Wake { target_id: "this".into() }).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(Ok(m)) = ws.next().await {
+                let Ok(text) = m.into_text() else { continue };
+                if let Ok(SignalingMessage::Woken { target_id, ok }) = serde_json::from_str(&text) {
+                    assert_eq!(target_id, "this");
+                    return ok;
+                }
+            }
+            panic!("closed");
+        })
+        .await
+        .expect("an answer")
+    }
+
+    /// Of the one in control, or while nobody is; once a second, and not while
+    /// the person here is asked something. It is no control.
+    #[tokio::test]
+    async fn the_screen_is_lit_up_for_who_is_in_control_or_for_anybody_while_nobody_is() {
+        let _serial = crate::approval::TEST_SERIAL.lock().await;
+        while crate::bridge::input_held() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let mut s = site().await;
+        let (one, two) = (paired(&s.web.access).await, paired(&s.web.access).await);
+        let (mut first, mut other) = (s.socket(&s.cookie(&one).await).await, s.socket(&s.cookie(&two).await).await);
+        let pause = || tokio::time::sleep(WAKE_EVERY + Duration::from_millis(50));
+        assert!(s.web.about(&one.id)["wake"] == true);
+        assert!(woken(&mut first).await, "nobody is in control");
+        assert!(!woken(&mut first).await && !woken(&mut other).await, "once a second, whoever asks");
+        assert!(s.web.controller.device().is_none() && hears(&mut s.inbound).await.is_none(), "no control");
+        assert!(s.web.controller.began().0.is_empty());
+        let told = s.web.notices.waiting(Instant::now());
+        assert!(told.len() == 1 && told[0].woke, "{told:?}");
+        pause().await;
+        let question = crate::bridge::InputHeld::new();
+        assert!(!woken(&mut first).await, "the person here is asked something");
+        drop(question);
+        while crate::bridge::input_held() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(woken(&mut other).await, "what was refused does not count");
+        assert_eq!(s.web.notices.waiting(Instant::now()).len(), 2);
+        say(&mut first, request_session()).await;
+        assert!(hears(&mut s.inbound).await.is_some());
+        pause().await;
+        assert!(!woken(&mut other).await, "another device is in control");
+        assert!(woken(&mut first).await);
+        assert_eq!(s.web.notices.waiting(Instant::now()).len(), 2, "the person here knows of that one");
+        // The same device's other window is not the one in control.
+        let mut second = s.socket(&s.cookie(&one).await).await;
+        pause().await;
+        assert!(!woken(&mut second).await);
+        // And who asked before somebody else took control does nothing afterwards.
+        assert!(s.web.controller.may_wake("web-gone").is_none());
+    }
+
+    /// A page that only lights up the screen now and then is in use.
+    #[tokio::test]
+    async fn waking_is_use_of_the_session_and_being_refused_is_not() {
+        let _serial = crate::approval::TEST_SERIAL.lock().await;
+        while crate::bridge::input_held() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let s = site().await;
+        let b = paired(&s.web.access).await;
+        let (refused, token) = (s.cookie(&b).await, s.cookie(&b).await);
+        let (refused, token) = (refused.split_once('=').unwrap().1, token.split_once('=').unwrap().1);
+        let a = &s.web.access;
+        let ip: IpAddr = "10.0.0.1".parse().unwrap();
+        let (inbound, _rx) = mpsc::unbounded_channel();
+        let (_running, running) = tokio::sync::watch::channel(());
+        let shared = Shared { web: s.web.clone(), hub: Hub::new(), inbound, running };
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        assert!(s.web.controller.enter("web-1", &b.id, ip) && s.web.controller.enter("web-2", &b.id, ip));
+        let late = Instant::now() + Duration::from_secs(20 * 60);
+        // (Later than a session lives that nobody uses.)
+        let end = Instant::now() + Duration::from_secs(31 * 60);
+        let who = |token| Who { conn: "web-1", device: &b.id, token, peer: ip };
+        s.web.controller.claim(&b.id, "web-2", &tx, None).unwrap();
+        wake(&shared, &who(refused), &tx, late);
+        assert!(matches!(rx.recv().await, Some(SignalingMessage::Woken { ok: false, .. })));
+        assert!(a.peek(refused, end).is_none(), "refused: not in use");
+        s.web.controller.release("web-2");
+        wake(&shared, &who(token), &tx, late);
+        assert!(matches!(rx.recv().await, Some(SignalingMessage::Woken { ok: true, .. })));
+        assert!(a.peek(token, end).is_some(), "in use");
+        // Without a session it does nothing.
+        a.logout(token);
+        wake(&shared, &who(token), &tx, late + Duration::from_secs(5));
+        assert!(matches!(rx.recv().await, Some(SignalingMessage::Woken { ok: false, .. })));
+        // Allowed when it was asked, and not any more when it is done.
+        let (told, hears) = std::sync::mpsc::channel();
+        crate::wake::start(|| false, move |ok| told.send(ok).unwrap());
+        assert_eq!(hears.recv_timeout(Duration::from_secs(5)), Ok(false));
     }
 
     /// One host of a /64 holds what it can: its neighbours still get in, as

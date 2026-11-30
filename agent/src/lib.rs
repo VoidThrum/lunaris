@@ -26,6 +26,7 @@ mod status;
 mod stream_priority;
 mod tls;
 mod video;
+mod wake;
 pub mod web;
 #[cfg(target_os = "windows")]
 pub mod win_service;

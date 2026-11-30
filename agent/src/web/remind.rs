@@ -81,6 +81,8 @@ pub struct Notice {
     pub more: u64,
     /// A terminal is open.
     pub terminal: bool,
+    /// It lit up the screen, and controls nothing.
+    pub woke: bool,
     /// Seconds since it was made.
     pub age: u64,
     #[serde(skip)]
@@ -139,6 +141,8 @@ impl Listed {
         let Some(mut newest) = self.list.remove(at) else { return };
         newest.more += old.more + 1;
         newest.terminal |= old.terminal;
+        // (Control counts for more than the screen.)
+        newest.woke &= old.woke;
         if newest.seq == self.last {
             // Just made: nobody was told of it yet.
             self.list.insert(at, newest);
@@ -173,10 +177,23 @@ impl Notices {
         self.put(device, name, address, 0, true, now);
     }
 
+    /// The screen was lit up while nobody is in control. Said once a minute of
+    /// each device: it may ask every second.
+    pub fn woke(&self, device: &str, name: String, address: String, now: Instant) {
+        let again = |n: &Notice| n.woke && n.device == device && now.duration_since(n.made) < GAP;
+        if !self.lock().list.iter().any(again) {
+            self.put_as(device, name, address, 0, (false, true), now);
+        }
+    }
+
     fn put(&self, device: &str, name: String, address: String, minutes: u64, terminal: bool, now: Instant) {
+        self.put_as(device, name, address, minutes, (terminal, false), now);
+    }
+
+    fn put_as(&self, device: &str, name: String, address: String, minutes: u64, (terminal, woke): (bool, bool), now: Instant) {
         let mut listed = self.lock();
         listed.last += 1;
-        let notice = Notice { seq: listed.last, name, address, minutes, more: 0, terminal, age: 0, device: device.into(), made: now, shown: false };
+        let notice = Notice { seq: listed.last, name, address, minutes, more: 0, terminal, woke, age: 0, device: device.into(), made: now, shown: false };
         listed.list.push_back(notice);
         while listed.list.len() > KEPT {
             listed.make_room();
@@ -283,7 +300,7 @@ async fn show(web: &super::listener::Web) {
 
 #[cfg(target_os = "linux")]
 async fn send(notice: &Notice) -> bool {
-    let Notice { name, address, minutes, more, age, terminal, .. } = notice;
+    let Notice { name, address, minutes, more, age, terminal, woke, .. } = notice;
     let mut text = if *minutes == 0 { format!("{name}, IP {address}") } else { format!("{name}, IP {address}, for {minutes} minutes") };
     if *more > 0 {
         text += &format!(", and {more} more times");
@@ -292,7 +309,7 @@ async fn send(notice: &Notice) -> bool {
     if *age >= 120 {
         text += &format!(" ({} minutes ago)", age / 60);
     }
-    let title = if *terminal { "PhoLink: a terminal of this computer is open" } else { "PhoLink: this computer is being controlled" };
+    let title = if *woke { "PhoLink: this computer's screen was lit up" } else if *terminal { "PhoLink: a terminal of this computer is open" } else { "PhoLink: this computer is being controlled" };
     // As arguments, no shell. A name has no markup in it (clean_name).
     let sent = tokio::process::Command::new("/usr/bin/notify-send")
         .args(["--app-name=PhoLink", "--icon=pholink", "--urgency=critical", "--", title, &text])
@@ -310,6 +327,20 @@ mod tests {
 
     fn who(id: &str) -> Who {
         (id.into(), Some(IpAddr::from([10, 0, 0, 1])))
+    }
+
+    #[test]
+    fn who_lights_up_the_screen_is_told_of_once_a_minute() {
+        let n = Notices::default();
+        let t = Instant::now();
+        for s in 0..120 {
+            n.woke("a", "Phone".into(), "10.0.0.1".into(), t + Duration::from_secs(s));
+        }
+        n.woke("b", "Other".into(), "10.0.0.2".into(), t + Duration::from_secs(1));
+        let told = n.waiting(t);
+        assert_eq!(told.iter().map(|n| (n.name.as_str(), n.woke, n.terminal)).collect::<Vec<_>>(), [("Phone", true, false), ("Phone", true, false), ("Other", true, false)]);
+        n.add("a", "Phone".into(), "10.0.0.1".into(), 0, t);
+        assert!(n.waiting(t).iter().any(|n| !n.woke), "control is said beside it");
     }
 
     #[test]
