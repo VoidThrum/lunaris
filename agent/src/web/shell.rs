@@ -1467,12 +1467,6 @@ mod procs {
         pub(super) fn may_have(&self, pid: i32, started: u64) -> bool {
             self.has(pid) || !self.whole && started <= self.began
         }
-
-        /// (What is in the session of a child of ours did not start us.)
-        fn spares(&self, pid: i32, target: &Target, started: u64) -> bool {
-            let childs = || target.child().is_some_and(|c| c == pid || stat(pid).is_ok_and(|s| s.session == c));
-            self.has(pid) || self.may_have(pid, started) && !childs()
-        }
     }
 
     fn ourselves() -> std::io::Result<Line> {
@@ -1509,7 +1503,7 @@ mod procs {
         for dir in std::fs::read_dir("/proc")? {
             let Some(pid) = dir?.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
             match belongs(pid, target) {
-                Ok(Some(started)) if line.spares(pid, target, started) => seen.spared = true,
+                Ok(Some(started)) if line.may_have(pid, started) => seen.spared = true,
                 Ok(Some(started)) => seen.found.push((pid, started)),
                 Ok(None) => {}
                 // (This process and its parents are looked at for their
@@ -1535,7 +1529,7 @@ mod procs {
                 return;
             }
             let theirs = belongs(pid, target);
-            if matches!(theirs, Ok(Some(s)) if started.is_none_or(|t| s == t) && !line.spares(pid, target, s)) {
+            if matches!(theirs, Ok(Some(s)) if started.is_none_or(|t| s == t) && !line.may_have(pid, s)) {
                 // (Without descriptors of processes, an old kernel: what is
                 // left is the moment since that look.)
                 let sent = fd >= 0
@@ -2867,6 +2861,7 @@ mod tests {
         // A link, a pipe, a folder: not read (nor waited for).
         std::fs::remove_file(&state).unwrap();
         std::fs::write(home.0.join("real"), &good).unwrap();
+        std::fs::set_permissions(home.0.join("real"), std::fs::Permissions::from_mode(0o600)).unwrap();
         std::os::unix::fs::symlink(home.0.join("real"), &state).unwrap();
         assert!(home.noted().is_empty());
         std::fs::remove_file(&state).unwrap();
@@ -3081,14 +3076,14 @@ mod tests {
     #[test]
     fn a_shell_that_outlived_a_crash_goes_with_its_session() {
         let (home, tag) = (Home::new(), hex());
-        let file = home.0.join("p");
-        let script = format!("trap '' HUP; env -i /bin/sh -c 'trap \"\" HUP; echo $$ >{}; while :; do /bin/sleep 0.2; done' & wait; sleep 60", file.display());
-        let mut shell = session("sh", &["-c", &script], &tag);
-        let (pid, inner) = (shell.0.id() as i32, number(&file));
+        // (Not a child of this process: started by one that is gone.)
+        let script = "cd \"$0\"; trap '' HUP; env -i /bin/sh -c 'trap \"\" HUP; echo $$ >p; while :; do /bin/sleep 0.2; done' & echo $$ >q; wait; sleep 60";
+        std::thread::sleep(Duration::from_millis(30));
+        let started = Command::new("setsid").args(["-f", "sh", "-c", script]).arg(&home.0).env("PHOLINK_TERMINAL", &tag).status();
+        assert!(started.unwrap().success());
+        let (pid, inner) = (number(&home.0.join("q")), number(&home.0.join("p")));
         sweep(&note(&home, &entry(&tag, pid, procs::started(pid).unwrap())));
         assert!(!alive(pid) && !alive(inner), "{} {}", alive(pid), alive(inner));
-        // (Reaped by the sweep, perhaps: it is a child of this process.)
-        let _ = shell.0.wait();
     }
 
     /// An earlier run was replaced by exec, or crashed, with a shell open.
