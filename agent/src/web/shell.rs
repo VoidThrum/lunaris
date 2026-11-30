@@ -297,10 +297,11 @@ mod imp {
                     libc::close(fd);
                 }
             }
-            let mut default: libc::sigaction = std::mem::zeroed();
-            default.sa_sigaction = libc::SIG_DFL;
+            // (By the kernel's own call: glibc's passes over 32 and 33, which
+            // containers may hand on ignored. All zero is the default.)
+            let default = [libc::SIG_DFL; 4];
             for signal in 1..65 {
-                libc::sigaction(signal, &default, std::ptr::null_mut());
+                libc::syscall(libc::SYS_rt_sigaction, signal, default.as_ptr(), std::ptr::null_mut::<usize>(), 8usize);
             }
             libc::sigemptyset(&mut all);
             libc::sigprocmask(libc::SIG_SETMASK, &all, std::ptr::null_mut());
@@ -1641,6 +1642,9 @@ mod tests {
         // (Inheritable on purpose; SIGPIPE is ignored by Rust's start.)
         let fd = unsafe { libc::dup2(file.as_raw_fd(), 200) };
         assert_eq!(fd, 200);
+        // (Also one of those glibc keeps to itself, as containers hand it on.)
+        let ignore = [libc::SIG_IGN, 0, 0, 0];
+        assert_eq!(unsafe { libc::syscall(libc::SYS_rt_sigaction, 32, ignore.as_ptr(), std::ptr::null_mut::<usize>(), 8) }, 0);
         let (home, seen) = (Home::new(), Seen::default());
         let mut blocked: libc::sigset_t = unsafe { std::mem::zeroed() };
         unsafe {
