@@ -1,21 +1,53 @@
-# Security Policy
+# Security policy
 
-## Supported Versions
+PhoLink gives full control of a computer, so please report anything that weakens who gets in or what they can do.
 
-Use this section to tell people about which versions of your project are
-currently being supported with security updates.
+## Supported versions
 
-| Version | Supported          |
-| ------- | ------------------ |
-| 5.1.x   | :white_check_mark: |
-| 5.0.x   | :x:                |
-| 4.0.x   | :white_check_mark: |
-| < 4.0   | :x:                |
+Only the [latest release](https://github.com/VoidThrum/pholink/releases) gets security fixes. There are no fixes for older versions: install the new one. PhoLink does not update itself, so watch the releases of this repository if you use it.
 
-## Reporting a Vulnerability
+All releases so far are pre-releases. The Windows version has never run on a real computer.
 
-Use this section to tell people how to report a vulnerability.
+## Reporting a vulnerability
 
-Tell them where to go, how often they can expect to get an update on a
-reported vulnerability, what to expect if the vulnerability is accepted or
-declined, etc.
+Use [Report a vulnerability](https://github.com/VoidThrum/pholink/security/advisories/new) on the Security tab. The report is private: only you and the maintainer see it.
+
+If that page is not available to you, contact [@VoidThrum](https://github.com/VoidThrum) and ask for a private way to report it. Do not post the details in public (pull requests, commits, forks) before there is a fix.
+
+Please include:
+
+- the version (`pholink --version`) and the operating system
+- what somebody can do with it, and what they need first (the same network, a paired device, the password, an account on the computer)
+- the steps, or a small program that shows it
+- logs, with passwords, links and addresses taken out
+
+There is no promised response time and no reward. A confirmed problem is fixed in a new release, whose notes say what it was.
+
+Test only on computers that belong to you, or whose owner agreed. Do not test against the page on GitHub or other people's computers.
+
+## What counts
+
+Examples of what to report:
+
+- getting in without a device approved at the computer, or without the password (the first sign-in right after pairing by a link is meant to need none)
+- controlling, seeing or listening after the device was removed, the password was changed, or "Disconnect" was clicked
+- reading the password, a link's secret or the session, or sending them to another computer
+- taking control without the warning on the controlled computer while the PhoLink icon is running
+- a connection from outside the LAN or VPN being accepted
+- crashing PhoLink, or locking its owner out, from the network
+- a user of the computer who is not its administrator managing the Windows service's devices or password
+- the page at `voidthrum.github.io/pholink` sending something to GitHub or anyone else, or running code from elsewhere
+- a problem in the packages, the build or the published files
+
+These are known limits, described in the [README](README.md):
+
+- whoever controls the computer has its mouse and keyboard, and can do what its user can, including closing the warning or PhoLink itself
+- whoever can publish to this repository can change the page on GitHub; "Other ways" in the window avoids it
+- on a LAN, the self-signed page is only safe if the fingerprint is compared
+- the warning does not appear on Windows, or with the system service on Linux, while the PhoLink icon is closed
+- there is no release signing key yet; releases have checksums and GitHub attestations
+- opening the ports to the Internet is not supported
+
+## Problems that come from Lunaris
+
+PhoLink is an unofficial fork of [Lunaris](https://github.com/collyn/lunaris). If the problem is also in Lunaris, please report it to its author as well, and privately. The author of Lunaris does not maintain PhoLink, so do not report problems there that exist only here.

@@ -180,6 +180,8 @@ Some other things to know:
 
 The design is described, in Vietnamese, in [`docs/superpowers/specs`](docs/superpowers/specs/2026-11-30-pholink-easy-design.md).
 
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
 ## Building
 
 For Linux, run `scripts/packaging/linux/build-packages.sh <output dir>` in an `ubuntu:24.04` container. For Windows, start the Build workflow by hand. [`lunaris-build-test`](.claude/skills/lunaris-build-test/SKILL.md) has the details.
