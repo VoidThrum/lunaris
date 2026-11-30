@@ -36,6 +36,12 @@ pub extern "C" fn lunaris_helper_restart() {
     crate::pending::restart_agent();
 }
 
+/// And this program itself (renew.rs; Linux).
+#[no_mangle]
+pub extern "C" fn lunaris_helper_renew() {
+    crate::renew::start_again(false);
+}
+
 /// The tray's "Disconnect": whoever controls this computer now.
 #[no_mangle]
 pub extern "C" fn lunaris_helper_disconnect() {

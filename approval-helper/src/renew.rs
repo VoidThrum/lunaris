@@ -77,7 +77,7 @@ pub fn start_again(show: bool) {
         use std::os::unix::process::CommandExt;
         let mut watch = WATCH.lock().unwrap_or_else(|e| e.into_inner());
         let Some(watch) = watch.as_mut() else { return };
-        tracing::info!("This program was replaced; starting the new one");
+        tracing::info!("Starting this program again, from where it is now");
         let mut new = std::process::Command::new(&watch.path);
         if show {
             new.arg("--show");

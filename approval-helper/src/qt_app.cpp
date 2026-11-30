@@ -20,6 +20,7 @@ extern "C" {
 bool lunaris_helper_connected();
 bool lunaris_helper_controller(unsigned char *text, size_t room);
 void lunaris_helper_restart();
+void lunaris_helper_renew();
 void lunaris_helper_show();
 void lunaris_helper_disconnect();
 }
@@ -103,7 +104,11 @@ void create_tray() {
 
     QObject::connect(open, &QAction::triggered, [] { lunaris_helper_show(); });
     QObject::connect(cut, &QAction::triggered, [] { lunaris_helper_disconnect(); });
-    QObject::connect(restart, &QAction::triggered, [] { lunaris_helper_restart(); });
+    QObject::connect(restart, &QAction::triggered, [] {
+        lunaris_helper_restart();
+        // The window and this icon, too (once the agent was told).
+        QTimer::singleShot(800, [] { lunaris_helper_renew(); });
+    });
     QObject::connect(quit, &QAction::triggered, [] { QApplication::quit(); });
 
     g_tray = new QSystemTrayIcon(QIcon(QStringLiteral(":/icons/icon.png")));
