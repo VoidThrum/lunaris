@@ -351,7 +351,7 @@ struct Peer {
 #[cfg(test)]
 impl Open {
     pub(super) fn held(&self) -> Vec<Arc<Known>> {
-        self.0.lock().unwrap().list.values().cloned().collect()
+        self.0.lock().unwrap().list.values().map(|(_, known)| known.clone()).collect()
     }
 }
 
@@ -383,8 +383,33 @@ pub(super) struct Open(Mutex<OpenNow>);
 struct OpenNow {
     next: u64,
     per_address: HashMap<IpAddr, usize>,
-    /// By age.
-    list: std::collections::BTreeMap<u64, Arc<Known>>,
+    /// By age, with the share each counts for.
+    list: std::collections::BTreeMap<u64, (IpAddr, Arc<Known>)>,
+}
+
+impl OpenNow {
+    /// The oldest one that is not signed in (of `share`, or of all) makes
+    /// room. It counts no more from here on: it ends now.
+    fn make_room(&mut self, share: Option<IpAddr>) -> bool {
+        let waiting = |(_, (ip, known)): &(&u64, &(IpAddr, Arc<Known>))| share.is_none_or(|s| s == *ip) && !known.signed_in.load(std::sync::atomic::Ordering::SeqCst);
+        let Some(oldest) = self.list.iter().find(waiting).map(|(id, _)| *id) else { return false };
+        if let Some(known) = self.gone(oldest) {
+            known.out.notify_one();
+        }
+        true
+    }
+
+    /// Once for each, whoever says it first.
+    fn gone(&mut self, id: u64) -> Option<Arc<Known>> {
+        let (ip, known) = self.list.remove(&id)?;
+        if let Some(n) = self.per_address.get_mut(&ip) {
+            *n -= 1;
+            if *n == 0 {
+                self.per_address.remove(&ip);
+            }
+        }
+        Some(known)
+    }
 }
 
 /// What becomes known of a connection.
@@ -398,32 +423,29 @@ pub(super) struct Known {
 
 pub(super) struct Slot {
     open: Arc<Open>,
-    ip: IpAddr,
     id: u64,
     known: Arc<Known>,
 }
 
 impl Slot {
-    /// With every place taken, the oldest connection that is not signed in
+    /// With every place taken, or every one of its share (a neighbour on IPv6
+    /// is in the same one), the oldest connection there that is not signed in
     /// makes room: holding connections open keeps nobody else out.
     fn take(open: &Arc<Open>, ip: IpAddr) -> Option<Self> {
         let ip = share(ip);
         let mut o = open.0.lock().unwrap_or_else(|p| p.into_inner());
-        if o.per_address.get(&ip).copied().unwrap_or(0) >= MAX_PER_ADDRESS {
+        if o.per_address.get(&ip).copied().unwrap_or(0) >= MAX_PER_ADDRESS && !o.make_room(Some(ip)) {
             return None;
         }
-        if o.list.len() >= MAX_CONNECTIONS {
-            let oldest = o.list.iter().find(|(_, k)| !k.signed_in.load(std::sync::atomic::Ordering::SeqCst)).map(|(id, _)| *id)?;
-            if let Some(known) = o.list.remove(&oldest) {
-                known.out.notify_one();
-            }
+        if o.list.len() >= MAX_CONNECTIONS && !o.make_room(None) {
+            return None;
         }
         let id = o.next;
         o.next += 1;
         *o.per_address.entry(ip).or_insert(0) += 1;
         let known = Arc::new(Known::default());
-        o.list.insert(id, known.clone());
-        Some(Slot { open: open.clone(), ip, id, known })
+        o.list.insert(id, (ip, known.clone()));
+        Some(Slot { open: open.clone(), id, known })
     }
 
     pub(super) fn known(&self) -> Arc<Known> {
@@ -440,17 +462,22 @@ impl Known {
 impl Drop for Slot {
     fn drop(&mut self) {
         let mut o = self.open.0.lock().unwrap_or_else(|p| p.into_inner());
-        o.list.remove(&self.id);
-        if let Some(n) = o.per_address.get_mut(&self.ip) {
-            *n -= 1;
-            if *n == 0 {
-                o.per_address.remove(&self.ip);
-            }
-        }
+        o.gone(self.id);
     }
 }
 
 pub async fn serve(
+    listener: TcpListener,
+    tls: tokio_rustls::TlsAcceptor,
+    web: Arc<Web>,
+    hub: Arc<Hub>,
+    inbound: mpsc::UnboundedSender<SignalingMessage>,
+) {
+    serve_in(Arc::default(), listener, tls, web, hub, inbound).await
+}
+
+async fn serve_in(
+    open: Arc<Open>,
     listener: TcpListener,
     tls: tokio_rustls::TlsAcceptor,
     web: Arc<Web>,
@@ -462,7 +489,6 @@ pub async fn serve(
     let page = web.clone();
     let shared = Shared { web, hub, inbound, running };
     let app = router(shared.clone());
-    let open = Arc::new(Open::default());
     // Ended with this future.
     let mut connections = tokio::task::JoinSet::new();
     connections.spawn(async move {
@@ -1370,9 +1396,9 @@ mod tests {
             held.push(TcpStream::connect(s.addr).await.unwrap());
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
-        let mut over = TcpStream::connect(s.addr).await.unwrap();
+        let _over = TcpStream::connect(s.addr).await.unwrap();
         let mut b = [0u8; 1];
-        assert!(matches!(tokio::time::timeout(Duration::from_secs(2), over.read(&mut b)).await, Ok(Ok(0)) | Ok(Err(_))));
+        assert!(matches!(tokio::time::timeout(Duration::from_secs(2), held[0].read(&mut b)).await, Ok(Ok(0)) | Ok(Err(_))));
     }
 
     #[tokio::test]
@@ -1781,7 +1807,7 @@ mod tests {
         let told = |s: &Slot| !open.0.lock().unwrap().list.contains_key(&s.id);
         assert!(told(&held[0]) && !told(&held[1]) && !told(&signed) && !told(&newcomer));
         assert_eq!(open.0.lock().unwrap().list.len(), MAX_CONNECTIONS);
-        // The one told to go counts for its address until it is gone, once.
+        // The one told to go counts no more, and is not taken off twice.
         drop(held.remove(0));
         assert_eq!(open.0.lock().unwrap().list.len(), MAX_CONNECTIONS);
         // All signed in: the next one waits outside.
@@ -1813,23 +1839,49 @@ mod tests {
         assert!(!p.slot.known.signed_in.load(std::sync::atomic::Ordering::SeqCst));
     }
 
+    /// One host of a /64 holds what it can: its neighbours still get in, as
+    /// often as they come, and nobody who is signed in makes room.
+    #[test]
+    fn audit_neighbour_v6() {
+        let open = Arc::new(Open::default());
+        let ip = |n: usize| -> IpAddr { format!("fe80::{n:x}").parse().unwrap() };
+        let signed = Slot::take(&open, ip(2)).unwrap();
+        signed.known.signed_in();
+        let elsewhere = Slot::take(&open, "fd00::1".parse().unwrap()).unwrap();
+        let mut held: Vec<_> = (1..MAX_PER_ADDRESS).map(|_| Slot::take(&open, ip(1)).unwrap()).collect();
+        let there = |s: &Slot| open.0.lock().unwrap().list.contains_key(&s.id);
+        let neighbour = Slot::take(&open, ip(3)).expect("one neighbour keeps another out");
+        assert!(there(&neighbour) && there(&signed) && there(&elsewhere) && !there(&held[0]) && there(&held[1]));
+        // The one that made room is counted off once.
+        drop(held.remove(0));
+        assert_eq!(open.0.lock().unwrap().per_address[&share(ip(1))], MAX_PER_ADDRESS);
+        for s in held.iter().chain([&neighbour]) {
+            s.known.signed_in();
+        }
+        assert!(Slot::take(&open, ip(3)).is_none(), "all of them signed in");
+        drop((held, neighbour, signed, elsewhere));
+        let o = open.0.lock().unwrap();
+        assert!(o.list.is_empty() && o.per_address.is_empty());
+    }
+
+    /// Only the first connection is a real one: making one more may take as
+    /// long as a firewall of this computer likes to think about it (one here
+    /// took up to five seconds for each), which is not what is looked at.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_connection_told_to_make_room_closes() {
-        let s = site().await;
-        let mut held = Vec::new();
-        let start = Instant::now();
-        let first = {
-            let socket = tokio::net::TcpSocket::new_v4().unwrap();
-            socket.bind("127.0.1.1:0".parse().unwrap()).unwrap();
-            socket.connect(s.addr).await.unwrap()
-        };
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        for n in 0..MAX_CONNECTIONS {
-            let socket = tokio::net::TcpSocket::new_v4().unwrap();
-            socket.bind(format!("127.0.2.{}:0", 1 + n % 200).parse().unwrap()).unwrap();
-            held.push(socket.connect(s.addr).await.unwrap());
+        let (open, s) = (Arc::new(Open::default()), site().await);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let tls = crate::tls::make_tls_server().unwrap();
+        let (inbound, _rx) = mpsc::unbounded_channel();
+        let _task = tokio::spawn(serve_in(open.clone(), listener, tls.acceptor, s.web.clone(), Hub::new(), inbound));
+        let mut first = TcpStream::connect(addr).await.unwrap();
+        while open.held().is_empty() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
         }
-        let mut first = first;
+        let start = Instant::now();
+        let others: Vec<_> = (0..MAX_CONNECTIONS).map(|n| admit(&open, IpAddr::from([10, 1, 0, n as u8])).unwrap()).collect();
+        assert_eq!(others.len(), MAX_CONNECTIONS);
         let mut b = [0u8; 1];
         assert!(matches!(tokio::time::timeout(Duration::from_secs(2), first.read(&mut b)).await, Ok(Ok(0)) | Ok(Err(_))));
         assert!(start.elapsed() < HANDSHAKE_TIMEOUT - Duration::from_millis(500), "told, not timed out: {:?}", start.elapsed());
