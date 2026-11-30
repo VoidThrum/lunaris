@@ -201,8 +201,7 @@ impl Terminal {
     pub fn from_browser(&self, web: &Web, from: &From<'_>, action: &str, data: &str, n: u64, cols: u16, rows: u16) -> Next {
         // (A page that left without a connection says it over another, and
         // takes no control for that.)
-        if action == "close" && self.device().as_deref() == Some(from.device) {
-            self.close("closed");
+        if action == "close" && self.close_where("closed", |h| h.device == from.device) {
             return Next::Done;
         }
         // The connection in control and no other, whatever else it asks.
@@ -355,8 +354,14 @@ impl Terminal {
 
     /// Kills the shell that is open; at once, whoever waits for it.
     pub fn close(&self, status: &str) {
+        self.close_where(status, |_| true);
+    }
+
+    /// The one that is open, if it is `which`: looked at and taken at once, as
+    /// another may be open a moment later. Whether it was.
+    fn close_where(&self, status: &str, which: impl Fn(&Held) -> bool) -> bool {
         let mut state = self.lock();
-        let Some(held) = state.held.take() else { return };
+        let Some(held) = state.held.take_if(|h| which(h)) else { return false };
         state.ending += 1;
         drop(state);
         if let Some((_, attach, tx)) = &held.shown {
@@ -371,6 +376,7 @@ impl Terminal {
             shell.kill();
             drop(ended);
         });
+        true
     }
 
     /// As `close`, and waits until it and those that were being closed are
@@ -417,10 +423,7 @@ impl Terminal {
 
     /// Unless another sign-in has taken it over since it was looked at.
     fn close_if(&self, token: &str, status: &str) {
-        let same = self.lock().held.as_ref().is_some_and(|h| h.token == token);
-        if same {
-            self.close(status);
-        }
+        self.close_where(status, |h| h.token == token);
     }
 
     /// That connection is gone, or not in control any more.
