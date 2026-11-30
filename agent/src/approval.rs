@@ -218,7 +218,7 @@ pub fn set_web(web: &Arc<crate::web::listener::Web>) {
 /// Starts the agent again (the tray's Restart). As a Windows service's
 /// agent: it exits and the service starts it again (win_service.rs, within
 /// a few seconds). Otherwise it starts itself again (restart.rs).
-fn restart_agent() {
+pub(crate) fn restart_agent() {
     tracing::info!("Restarting the agent, as the person at this computer asked");
     #[cfg(target_os = "windows")]
     if crate::win_service::running_as_local_system() {

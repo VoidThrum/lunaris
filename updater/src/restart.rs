@@ -389,6 +389,21 @@ mod tests {
         assert_eq!(watch_step(&a, Some(&b2), Some(&b2)), WatchStep::Reexec);
     }
 
+    #[test]
+    fn a_replaced_program_waits_for_what_is_open_but_not_for_ever() {
+        use std::time::{Duration, Instant};
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        assert!(!waits(false, &mut None, start));
+        let mut since = None;
+        assert!(waits(true, &mut since, at(0)));
+        assert!(waits(true, &mut since, at(12 * 3600 - 1)));
+        // (Counted from the first time, not from the last.)
+        assert!(!waits(true, &mut since, at(12 * 3600)));
+        let mut since = None;
+        assert!(waits(true, &mut since, at(0)) && !waits(false, &mut since, at(30)));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn this_process_is_alive() {
