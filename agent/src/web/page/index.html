@@ -48,6 +48,7 @@
   <div id="bar">
     <button id="menuButton" type="button" data-label="Tùy chọn" aria-expanded="false">☰</button>
     <span id="name"></span>
+    <button id="chatButton" type="button" data-label="Trò chuyện"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 21l1.9-5.7A8.5 8.5 0 1 1 21 11.5z"/></svg><span class="unread" hidden></span></button>
     <button id="full" type="button" data-label="Toàn màn hình">⛶</button>
     <button id="leave" type="button" data-label="Ngắt">✕</button>
   </div>
@@ -63,6 +64,7 @@
     <button id="phoneLeave" type="button" data-label="Ngắt"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     <button id="settings" type="button" data-label="Cài đặt hình"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg></button>
     <button id="keys" type="button" data-label="Bàn phím"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12h.01M18 12h.01M7 15h10"/></svg></button>
+    <button id="phoneChat" type="button" data-label="Trò chuyện"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 21l1.9-5.7A8.5 8.5 0 1 1 21 11.5z"/></svg><span class="unread" hidden></span></button>
     <button id="touchMode" type="button" data-label="Chuột cảm ứng"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="7"/><path d="M12 2v10M5 10h14"/></svg></button>
     <button id="phoneSound" type="button" data-label="Tiếng"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path class="on" d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/><path class="off" d="M22 9l-6 6M16 9l6 6"/></svg></button>
     <button id="phoneFull" type="button" data-label="Toàn màn hình"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button>
@@ -74,6 +76,13 @@
   <div id="keysBar">
     <button id="hideKeys" type="button" data-label="Ẩn bàn phím"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
     <div id="keysRow"></div>
+  </div>
+  <div id="chat" role="dialog" data-label="Trò chuyện" hidden>
+    <header><h2 data-t>Trò chuyện</h2><button id="chatClose" type="button" data-label="Đóng"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
+    <p id="chatEmpty" data-t>Nhắn cho người đang ngồi ở máy kia.</p>
+    <ul id="chatLines" aria-live="polite"></ul>
+    <p id="chatNote" role="status"></p>
+    <form id="chatForm"><textarea id="chatText" rows="1" maxlength="4000" data-label="Viết tin nhắn"></textarea><button data-label="Gửi"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12l16-8-6 16-3-6z"/></svg></button></form>
   </div>
   <div id="sheet" hidden>
     <div id="sheetCard" role="dialog" data-label="Bảng điều khiển">

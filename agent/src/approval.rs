@@ -186,14 +186,14 @@ fn runs_as_system() -> bool {
 /// has the agent's files anyway.
 fn allowed_at_screen(request: &crate::web::control::Request, as_system: bool) -> bool {
     use crate::web::control::Request;
-    !as_system || matches!(request, Request::Status | Request::Disconnect)
+    !as_system || matches!(request, Request::Status | Request::Disconnect | Request::Chat { .. } | Request::ChatLines { .. })
 }
 
 /// An answer as the window may see it: of a service, not who else's devices
 /// there are, nor a device waiting to be paired (its number).
 fn at_screen(mut answer: serde_json::Value, as_system: bool) -> serde_json::Value {
     if let Some(fields) = answer.as_object_mut().filter(|_| as_system) {
-        fields.retain(|name, _| ["ok", "error", "password", "controlled_by", "addresses"].contains(&name.as_str()));
+        fields.retain(|name, _| ["ok", "error", "password", "controlled_by", "addresses", "chat", "lines"].contains(&name.as_str()));
     }
     answer
 }

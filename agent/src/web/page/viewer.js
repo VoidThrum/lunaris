@@ -1,5 +1,6 @@
 // The picture, sound and input of a session.
 import * as input from './input.js';
+import { Chat } from './chat.js';
 import { Phone } from './phone.js';
 import { t } from './text.js';
 
@@ -56,7 +57,9 @@ export class Viewer {
     this.displays = [];
     this.zoom = { scale: 1, x: 0, y: 0 };
     this.listen();
-    this.phone = new Phone(this, (target, name, handler, options = {}) => target.addEventListener(name, handler, { signal: this.stop.signal, ...options }));
+    const on = (target, name, handler, options = {}) => target.addEventListener(name, handler, { signal: this.stop.signal, ...options });
+    this.phone = new Phone(this, on);
+    this.chat = new Chat(this, on, about.chat === true);
     this.connect();
     this.hint();
   }
@@ -100,6 +103,9 @@ export class Viewer {
     this.end(t('Phiên đã kết thúc.'));
   }
 
+  /** Whether what is sent now goes anywhere. */
+  ready() { return !!this.line?.send; }
+
   send(type, payload) { this.line?.send?.(signal(type, payload)); }
 
   async message(m) {
@@ -131,6 +137,10 @@ export class Viewer {
       this.status(p.status === 'waiting' ? t('Chờ người ở máy kia cho phép…') : t('Người ở máy kia không cho phép.'));
     } else if (m.type === 'Error' && p.message === 'busy') {
       this.end(t('Thiết bị khác đang điều khiển máy này.'));
+    } else if (m.type === 'Chat') {
+      this.chat.received(p.text);
+    } else if (m.type === 'ChatSent') {
+      this.chat.sent(p);
     } else if (m.type === 'Error' && p.message === 'too many') {
       this.end(t('Đang mở ở quá nhiều cửa sổ. Đóng bớt rồi thử lại.'));
     } else if (m.type === 'Error' && p.message === 'too fast') {
@@ -219,6 +229,7 @@ export class Viewer {
     this.zoom = { scale: 1, x: 0, y: 0 };
     this.place();
     this.phone.end();
+    this.chat.open(false);
     this.video.srcObject = null;
     document.exitPointerLock?.();
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});

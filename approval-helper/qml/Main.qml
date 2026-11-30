@@ -35,6 +35,10 @@ ApplicationWindow {
     property bool inviteNext: false
     property bool firstLook: true
     property bool firewall: false
+    property int chatSeen: 0
+    property bool chatAsked: false
+    ListModel { id: chatLines }
+    readonly property int chatCount: chatLines.count
     readonly property bool managing: bridge.managing()
     readonly property bool answered: !!state.addresses
     /// Windows: the service is managed by an administrator, in a window of its own.
@@ -49,6 +53,18 @@ ApplicationWindow {
         bridge.control(JSON.stringify(request));
     }
     function parse(text) { try { return JSON.parse(text) } catch (e) { return null } }
+    /// Lines of the chat. New ones of the other side bring the window up, but
+    /// do not take the keyboard from whoever types elsewhere.
+    function gotLines(lines) {
+        var news = "";
+        for (var i = 0; i < lines.length; i++) {
+            chatLines.append({ here: lines[i].here, from: lines[i].from, said: lines[i].text });
+            chatSeen = Math.max(chatSeen, lines[i].seq);
+            if (!lines[i].here) news = lines[i].text;
+        }
+        while (chatLines.count > 200) chatLines.remove(0);
+        if (news !== "") { if (!visible) show(); raise(); bridge.notify(t("Message", "Tin nhắn"), news, 6000) }
+    }
     function bringUp() { show(); raise(); requestActivate() }
     function copy(text, what) { clipText.text = text; clipText.selectAll(); clipText.copy(); clipText.text = ""; copied = what }
     function leave() { step = ""; link = ""; links = []; shown = ""; copied = "" }
@@ -64,6 +80,8 @@ ApplicationWindow {
         if (error.indexOf("the password needs") === 0) return "Mật khẩu cần ít nhất 12 ký tự.";
         if (error.indexOf("too many paired devices") === 0) return "Đã đủ số thiết bị. Xóa bớt rồi thêm.";
         if (error.indexOf("this computer has no address") === 0) return "Máy này chưa có mạng LAN hoặc VPN.";
+        if (error === "nobody is connected") return "Không có ai đang kết nối.";
+        if (error.indexOf("nothing to send") === 0) return "Tin nhắn trống hoặc dài quá.";
         if (error.indexOf("links do not work") === 0) return "Link chưa dùng được trên máy này. Dùng \"Cách khác\".";
         if (error === "not running" || error === "not served") return "PhoLink chưa chạy trên máy này.";
         return error;
@@ -84,6 +102,9 @@ ApplicationWindow {
                 if (who !== "" && who !== window.wasControlledBy && !window.managing)
                     bridge.notify(window.t("This computer is being controlled", "Máy này đang được điều khiển"), who, 6000);
                 window.wasControlledBy = who;
+                // (A number lower than before: the agent started again.)
+                if ((s.chat || 0) < window.chatSeen) { window.chatSeen = 0; chatLines.clear() }
+                if ((s.chat || 0) > window.chatSeen && !window.chatAsked && !window.managing) { window.chatAsked = true; bridge.control(JSON.stringify({ cmd: "chat_lines", after: window.chatSeen })) }
                 // The first time there is something to do: add a device.
                 if (window.firstLook && s.devices && s.devices.length === 0) window.bringUp();
                 if (s.devices) window.firstLook = false;
@@ -96,6 +117,7 @@ ApplicationWindow {
                 window.wasControlledBy = "";
                 window.waitingFor = "";
                 window.inviteNext = false;
+                window.chatAsked = false;
                 window.leave();
             }
             var r = window.parse(bridge.takeReply());
@@ -103,9 +125,11 @@ ApplicationWindow {
                 var asked = r.asked;
                 r = r.answer;
                 if (asked === window.waitingFor) window.waitingFor = "";
+                if (asked === "chat_lines") { window.chatAsked = false; window.gotLines(r.lines || []); return }
                 if (r.error) { window.problem = window.said(r.error); if (asked === "new_password") window.inviteNext = false }
                 else if (asked === "answer") { window.leave(); if (window.secret !== "") window.step = "added" }
                 else if (asked === "invite") { window.step = "invite"; window.link = r.link; window.copy(r.link, "link") }
+                else if (asked === "chat") chatText.text = ""
                 else if (asked === "address") window.copy(r.link, "address")
                 else if (asked === "pair") { window.step = "code"; window.shown = r.code; typed.text = "" }
                 else if (asked === "link") { lanProof.text = ""; window.step = "other"; window.links = r.links; window.copied = "" }
@@ -211,6 +235,35 @@ ApplicationWindow {
             }
 
             Label { visible: window.problem !== ""; color: Theme.danger; text: window.problem }
+
+            Card {
+                visible: !window.managing && (chatLines.count > 0 || !!window.state.controlled_by)
+                Title { Layout.topMargin: 0; text: window.t("Chat", "Trò chuyện") }
+                ListView {
+                    id: chatList
+                    visible: chatLines.count > 0
+                    Layout.fillWidth: true
+                    implicitHeight: Math.min(220, contentHeight)
+                    clip: true
+                    spacing: 4
+                    model: chatLines
+                    delegate: Label {
+                        required property bool here
+                        required property string from
+                        required property string said
+                        width: chatList.width
+                        text: (here ? window.t("You", "Bạn") : from) + ": " + said
+                        color: here ? Theme.textMuted : Theme.textStrong
+                    }
+                    onCountChanged: Qt.callLater(positionViewAtEnd)
+                }
+                RowLayout {
+                    visible: !!window.state.controlled_by
+                    Layout.fillWidth: true
+                    TextField { id: chatText; objectName: "chatText"; Layout.fillWidth: true; maximumLength: 1000; placeholderText: window.t("Write a message", "Viết tin nhắn"); onAccepted: if (text.trim() !== "") window.ask({ cmd: "chat", text: text }) }
+                    Press { objectName: "chatSend"; text: window.t("Send", "Gửi"); enabled: chatText.text.trim() !== ""; onClicked: window.ask({ cmd: "chat", text: chatText.text }) }
+                }
+            }
 
             // ---- What is being done ----
 

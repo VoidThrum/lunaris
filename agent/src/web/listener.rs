@@ -200,6 +200,11 @@ impl Controller {
         }
     }
 
+    /// To the browser in control, if there is one.
+    pub fn tell(&self, message: SignalingMessage) -> bool {
+        self.lock().holder.as_ref().is_some_and(|h| h.tx.send(message).is_ok())
+    }
+
     /// The device in control, for the person at this computer.
     pub fn device(&self) -> Option<String> {
         self.lock().holder.as_ref().map(|h| h.device.clone())
@@ -219,6 +224,7 @@ pub struct Web {
     /// (0: none).
     pub certs: Option<Arc<super::direct::Certs>>,
     pub direct_port: std::sync::atomic::AtomicU16,
+    pub chat: super::chat::Chat,
     /// Where settings are kept (nowhere in tests).
     pub config: std::sync::OnceLock<String>,
 }
@@ -229,7 +235,7 @@ impl Web {
         use std::sync::atomic::Ordering::Relaxed;
         let addresses: Vec<String> = self.ips().iter().take(MAX_ADDRESSES_TOLD).map(|ip| ip.to_string()).collect();
         let hashes = self.certs.as_ref().map(|c| c.hashes(unix_now())).unwrap_or_default();
-        json!({ "computer": self.computer, "clipboard": self.clipboard.load(Relaxed), "addresses": addresses, "port": self.direct_port.load(Relaxed), "hashes": hashes })
+        json!({ "computer": self.computer, "clipboard": self.clipboard.load(Relaxed), "addresses": addresses, "port": self.direct_port.load(Relaxed), "hashes": hashes, "chat": true })
     }
 
     /// Where this computer is reached (`https://<ip>:<port>`, as the listener
@@ -445,6 +451,7 @@ fn router(shared: Shared) -> Router {
         .route("/input.js", file(include_str!("page/input.js"), "text/javascript; charset=utf-8"))
         .route("/viewer.js", file(include_str!("page/viewer.js"), "text/javascript; charset=utf-8"))
         .route("/text.js", file(include_str!("page/text.js"), "text/javascript; charset=utf-8"))
+        .route("/chat.js", file(include_str!("page/chat.js"), "text/javascript; charset=utf-8"))
         .route("/phone.js", file(include_str!("page/phone.js"), "text/javascript; charset=utf-8"))
         .route("/touch.js", file(include_str!("page/touch.js"), "text/javascript; charset=utf-8"))
         .route("/way.js", file(include_str!("page/way.js"), "text/javascript; charset=utf-8"))
@@ -942,6 +949,16 @@ async fn pump(
                         continue;
                     }
                 }
+                if let SignalingMessage::Chat { id, text, .. } = &sig {
+                    // Only of the one in control: the person here sees who that is.
+                    if super::chat::clean_id(id) {
+                        let name = shared.web.access.devices().into_iter().find(|d| d.id == who.device).map(|d| d.name).unwrap_or_default();
+                        let taken = shared.web.controller.holds(who.conn) && shared.web.chat.from_browser(&name, text, heard);
+                        let status = if !taken { "refused" } else if crate::approval::attended() { "shown" } else { "unattended" };
+                        let _ = tx.send(SignalingMessage::ChatSent { target_id: "this".into(), id: id.clone(), status: status.into() });
+                    }
+                    continue;
+                }
                 // It does not want in any more.
                 if matches!(sig, SignalingMessage::EndSession { .. }) && asking.take().is_some() {
                     shared.web.controller.asked(who.conn, false);
@@ -1015,7 +1032,7 @@ mod tests {
         let cert = tls.cert_hash.iter().map(|b| format!("{b:02x}")).collect();
         let access = Arc::new(Access::open(None, cert).unwrap());
         access.set_password(PW).unwrap();
-        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into(), addresses: Default::default(), clipboard: Default::default(), certs: None, direct_port: Default::default(), config: Default::default() });
+        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into(), addresses: Default::default(), clipboard: Default::default(), certs: None, direct_port: Default::default(), config: Default::default(), chat: Default::default() });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, inbound) = mpsc::unbounded_channel();
@@ -1317,6 +1334,54 @@ mod tests {
         let l = late.clone();
         assert!(!s.web.controller.attach(&conn, Box::new(move || l.store(true, Ordering::SeqCst))));
         assert!(late.load(Ordering::SeqCst));
+    }
+
+    /// What a browser is told next, pings aside.
+    async fn told<S>(ws: &mut S) -> Option<SignalingMessage>
+    where
+        S: futures_util::Stream<Item = Result<tokio_tungstenite::tungstenite::Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+    {
+        loop {
+            let message = tokio::time::timeout(Duration::from_millis(500), ws.next()).await.ok()??.ok()?;
+            if message.is_text() {
+                return serde_json::from_str(&message.into_text().ok()?).ok();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_chat_is_for_the_one_in_control() {
+        use super::super::control::{answer, Request};
+        let mut s = site().await;
+        let chat = |id: &str, text: &str| SignalingMessage::Chat { target_id: "x".into(), id: id.into(), text: text.into() };
+        let (a, b) = (paired(&s.web.access).await, paired(&s.web.access).await);
+        let (ca, cb) = (s.cookie(&a).await, s.cookie(&b).await);
+        let (mut wa, mut wb) = (s.socket(&ca).await, s.socket(&cb).await);
+        let status = |v: Option<SignalingMessage>| match v { Some(SignalingMessage::ChatSent { status, .. }) => status, other => format!("{other:?}") };
+        // Nobody is in control yet.
+        assert!(answer(&s.web, Request::Chat { text: "hi".into() })["error"].is_string());
+        say(&mut wa, chat("a-1", "not yet")).await;
+        assert_eq!(status(told(&mut wa).await), "refused");
+        say(&mut wa, request_session()).await;
+        assert!(hears(&mut s.inbound).await.is_some());
+        say(&mut wa, chat("a-2", "<b>hello</b>\u{7}")).await;
+        assert!(["shown", "unattended"].contains(&status(told(&mut wa).await).as_str()));
+        // Another device, signed in, is not part of it.
+        say(&mut wb, chat("b-1", "me too")).await;
+        assert_eq!(status(told(&mut wb).await), "refused");
+        // Nor is an id that is none answered, or anything passed on.
+        say(&mut wa, chat("not an id", "x")).await;
+        assert!(hears(&mut s.inbound).await.is_none());
+        let lines = answer(&s.web, Request::ChatLines { after: 0 });
+        assert_eq!(lines["lines"].as_array().unwrap().len(), 1);
+        assert_eq!((lines["lines"][0]["text"].as_str(), lines["lines"][0]["here"].as_bool()), (Some("<b>hello</b>"), Some(false)));
+        assert_eq!(answer(&s.web, Request::Status)["chat"], 1);
+        // Back: to the one in control only.
+        assert_eq!(answer(&s.web, Request::Chat { text: " hello there ".into() })["ok"], true);
+        assert!(matches!(told(&mut wa).await, Some(SignalingMessage::Chat { text, id, .. }) if text == "hello there" && id.is_empty()));
+        assert!(told(&mut wb).await.is_none());
+        assert_eq!(answer(&s.web, Request::ChatLines { after: 1 })["lines"][0]["here"], true);
+        assert!(answer(&s.web, Request::Chat { text: " ".into() })["error"].is_string());
     }
 
     /// A browser that takes nothing must not put its own end off.

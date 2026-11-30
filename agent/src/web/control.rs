@@ -48,6 +48,10 @@ pub enum Request {
     NewPassword,
     /// Clipboard sharing.
     Clipboard { on: bool },
+    /// A line of the chat, to the browser in control.
+    Chat { text: String },
+    /// The chat's lines after number `after`.
+    ChatLines { after: u64 },
     /// Ends what is open now; the device has to sign in again.
     Disconnect,
     Status,
@@ -141,6 +145,19 @@ pub fn answer(web: &Web, request: Request) -> Value {
             }
         }
         Request::Clipboard { on } => done(clipboard(web, on)),
+        Request::Chat { text } => match super::chat::clean(&text) {
+            None => json!({ "error": "nothing to send, or too long" }),
+            Some(text) => {
+                let message = common::SignalingMessage::Chat { target_id: "this".into(), id: String::new(), text: text.clone() };
+                if web.controller.tell(message) {
+                    web.chat.from_here(&text);
+                    json!({ "ok": true })
+                } else {
+                    json!({ "error": "nobody is connected" })
+                }
+            }
+        },
+        Request::ChatLines { after } => json!({ "lines": web.chat.after(after) }),
         Request::Disconnect => {
             if let Some(device) = web.controller.device() {
                 web.access.sign_out(&device);
@@ -152,7 +169,7 @@ pub fn answer(web: &Web, request: Request) -> Value {
             let controlled_by = web.controller.device().map(|id| known.iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or(id));
             let devices: Vec<Value> = known.iter().map(|d| json!({ "id": d.id, "name": d.name, "last_used": d.last_used })).collect();
             let addresses = web.addresses.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            json!({ "password": web.access.has_password(), "clipboard": web.clipboard.load(std::sync::atomic::Ordering::Relaxed), "controlled_by": controlled_by, "addresses": addresses, "devices": devices, "pending": web.access.pending(now), "open": web.access.pairing_open(now) || web.access.link_open(now) })
+            json!({ "password": web.access.has_password(), "chat": web.chat.last(), "clipboard": web.clipboard.load(std::sync::atomic::Ordering::Relaxed), "controlled_by": controlled_by, "addresses": addresses, "devices": devices, "pending": web.access.pending(now), "open": web.access.pairing_open(now) || web.access.link_open(now) })
         },
     }
 }
@@ -282,7 +299,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lm-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(SOCKET);
-        let web = Arc::new(Web { access: Arc::new(Access::open(None, "ab01cd23ef456789".repeat(4)).unwrap()), controller: Controller::default(), computer: "x".into(), addresses: Default::default(), clipboard: Default::default(), certs: None, direct_port: Default::default(), config: Default::default() });
+        let web = Arc::new(Web { access: Arc::new(Access::open(None, "ab01cd23ef456789".repeat(4)).unwrap()), controller: Controller::default(), computer: "x".into(), addresses: Default::default(), clipboard: Default::default(), certs: None, direct_port: Default::default(), config: Default::default(), chat: Default::default() });
         let task = tokio::spawn(serve(path.clone(), web.clone()));
         while !path.exists() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;

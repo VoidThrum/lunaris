@@ -103,6 +103,29 @@ TestCase {
         compare(window.step, "");
     }
 
+    function test_theChat() {
+        verify(!button("chatText") || !button("chatText").visible);
+        ready({ controlled_by: "Chrome (Android)", chat: 1 });
+        tryVerify(() => last() && last().cmd === "chat_lines" && last().after === 0);
+        bridge.answer("chat_lines", { lines: [{ seq: 1, here: false, from: "Chrome (Android)", text: "<b>hi</b>" }] });
+        tryCompare(window, "chatCount", 1);
+        compare(window.chatSeen, 1);
+        tryVerify(() => button("chatText").visible);
+        button("chatText").text = "hello";
+        button("chatSend").clicked();
+        compare(last().cmd, "chat"); compare(last().text, "hello");
+        // Not lost when it could not be sent.
+        bridge.answer("chat", { error: "nobody is connected" });
+        tryVerify(() => window.problem !== "");
+        compare(button("chatText").text, "hello");
+        button("chatSend").clicked();
+        bridge.answer("chat", { ok: true });
+        tryCompare(button("chatText"), "text", "");
+        // The agent started again: its numbers begin anew.
+        ready({ controlled_by: "x", chat: 0 });
+        tryCompare(window, "chatCount", 0);
+    }
+
     function test_closingTheWindowEndsTheInvitation() {
         button("invite").clicked();
         ready({ open: true });

@@ -86,6 +86,11 @@ pub enum SignalingMessage {
     AccessRequest { target_id: String, status: String },
     /// The session could not be started, or its picture ended.
     Failed { target_id: String, reason: String },
+    /// A line of the chat. From the browser in control, or (with an empty `id`)
+    /// from the person at the computer.
+    Chat { target_id: String, id: String, text: String },
+    /// What became of a browser's line: "shown", "unattended" or "refused".
+    ChatSent { target_id: String, id: String, status: String },
     /// "busy": another device controls this computer; "too fast".
     Error { message: String },
 }
@@ -103,6 +108,8 @@ impl SignalingMessage {
             | CapabilitiesResponse { target_id, .. }
             | EncoderStatus { target_id, .. }
             | AccessRequest { target_id, .. }
+            | Chat { target_id, .. }
+            | ChatSent { target_id, .. }
             | Failed { target_id, .. } => Some(target_id),
             Error { .. } => None,
         }
@@ -120,6 +127,8 @@ impl SignalingMessage {
             | CapabilitiesResponse { target_id, .. }
             | EncoderStatus { target_id, .. }
             | AccessRequest { target_id, .. }
+            | Chat { target_id, .. }
+            | ChatSent { target_id, .. }
             | Failed { target_id, .. } => *target_id = target.to_string(),
             Error { .. } => {}
         }

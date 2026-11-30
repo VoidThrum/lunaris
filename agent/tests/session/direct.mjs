@@ -111,6 +111,20 @@ for (const q of ['sharp', 'auto', 'sharp', 'auto']) {
   await sleep(50); await until(PICTURE); times.push(Date.now() - t1);
 }
 console.log('another quality after ms', times.join(' '));
+// The chat, both ways.
+await ev(`document.getElementById('chatButton').click()`); check('chat: opens', await until(on('chat'))); await shot('chat');
+await ev(`(()=>{const x=document.getElementById('chatText');x.value='xin chào <b>';document.getElementById('chatForm').requestSubmit()})()`);
+await sleep(400); const lines1 = (await ctl({ cmd: 'chat_lines', after: 0 })).lines;
+check('chat: arrives at the computer', lines1.length === 1 && lines1[0].text === 'xin chào <b>' && !lines1[0].here, JSON.stringify(lines1));
+check('chat: nobody is at the window there, and that is said', await until(`document.getElementById('chatNote').textContent!==''`, 3), await text('chatNote'));
+await ev(`document.getElementById('chatClose').click()`);
+await ctl({ cmd: 'chat', text: '<i>hello</i>' });
+check('chat: an answer is shown as unread, as text', await until(`document.querySelector('#chatButton .unread').textContent==='1'`, 3) && await ev(`!document.querySelector('#chatLines i') && document.getElementById('chatLines').textContent.includes('<i>hello</i>')`));
+const typedBefore = readFileSync(`${H}/events`, 'utf8').split('\n').length;
+await ev(`document.getElementById('chatButton').click()`); await ev(`document.getElementById('chatText').focus()`);
+await c('Input.dispatchKeyEvent', { type: 'keyDown', code: 'KeyQ', key: 'q', text: 'q', windowsVirtualKeyCode: 81 }); await c('Input.dispatchKeyEvent', { type: 'keyUp', code: 'KeyQ', key: 'q', windowsVirtualKeyCode: 81 }); await sleep(300);
+check('chat: what is typed there goes nowhere else', await ev(`document.getElementById('chatText').value`) === 'q' && !readFileSync(`${H}/events`, 'utf8').split('\n').slice(typedBefore - 1).some((l) => / Key/.test(l)));
+await ev(`document.getElementById('chatText').value='';document.getElementById('chatClose').click()`);
 // The network goes, and is not quite back at the first tries.
 await ev(`fail = 2; used.close()`);
 check('a connection that is lost is said to be', await until(`document.getElementById('state').textContent!==''`, 5), await text('state'));
@@ -149,7 +163,7 @@ await open(`${SITE}/pholink/`);
 await until(`document.querySelectorAll('#computers li').length===1`); await ev(`document.querySelector('#computers button').click()`); await until(on('login')); await login(pw);
 check('phone: in', await until(PICTURE)); await sleep(500);
 const shown = (id) => ev(`(()=>{const e=document.getElementById('${id}');const r=e.getBoundingClientRect();return getComputedStyle(e).display!=='none'&&r.width>0&&r.height>0&&r.bottom<=innerHeight+1&&r.right<=innerWidth+1})()`);
-for (const id of ['phoneLeave', 'settings', 'keys', 'touchMode', 'phoneSound', 'statsButton', 'more', 'hideFooter', 'pointer']) check(`phone: ${id} is there`, await shown(id));
+for (const id of ['phoneLeave', 'settings', 'keys', 'phoneChat', 'touchMode', 'phoneSound', 'statsButton', 'more', 'hideFooter', 'pointer']) check(`phone: ${id} is there`, await shown(id));
 // Seen, not only said to be there: a picture without it and one with it.
 const seen2 = async () => {
   const cut = async () => (await c('Page.captureScreenshot', { clip: await ev(`(()=>{const r=document.getElementById('pointerImage').getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,scale:1}})()`) })).result.data;
