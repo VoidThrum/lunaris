@@ -18,6 +18,7 @@ mod input;
 pub mod keys;
 mod media_hub;
 pub mod pairing;
+mod queue;
 mod rtcp_forward;
 mod share;
 mod single;
@@ -535,6 +536,7 @@ fn session_failed(agent_tx: &mpsc::UnboundedSender<SignalingMessage>, client: &s
 /// Ends client `client`'s stream session, if it has one.
 async fn close_stream(sessions: &mut std::collections::HashMap<String, Arc<BridgeSession>>, client: &str) -> bool {
     let Some(session) = sessions.remove(client) else { return false };
+    session.input().end();
     let _ = session.peer_connection.close().await;
     if sessions.is_empty() {
         // The encoder is let go when its last viewer leaves.
@@ -625,9 +627,9 @@ async fn run_session_logic(
                 // Not in control any more (revoked, replaced, gone) since it
                 // asked; from here on losing it closes the connection at once.
                 if let Some(web) = web.as_ref().filter(|_| client_id.starts_with(web::CONN_PREFIX)) {
-                    let pc = session.peer_connection.clone();
+                    let (pc, input) = (session.peer_connection.clone(), session.input());
                     let runtime = tokio::runtime::Handle::current();
-                    let close = Box::new(move || {
+                    let close = queue::closes(input, move || {
                         runtime.spawn(async move {
                             let _ = pc.close().await;
                         });

@@ -8,7 +8,7 @@
 //! Can be turned off on this computer (AgentConfig allow_clipboard); the
 //! client is told why when it tries.
 
-use std::sync::{mpsc as std_mpsc, Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -16,6 +16,8 @@ use serde_json::json;
 use tracing::warn;
 use webrtc::data_channel::{DataChannel, DataChannelEvent, RTCDataChannelInit, RTCDataChannelState};
 use webrtc::peer_connection::PeerConnection;
+
+use crate::queue::Input;
 
 /// Clipboard text larger than this isn't sent (it would hold up the channel).
 pub(crate) const MAX_CLIPBOARD_BYTES: usize = 1024 * 1024;
@@ -40,15 +42,15 @@ enum ClipboardMsg {
 }
 
 /// Opens the `clipboard` channel on a new session's connection.
-pub async fn attach(pc: &Arc<dyn PeerConnection>) -> anyhow::Result<Vec<tokio::task::JoinHandle<()>>> {
+pub(crate) async fn attach(pc: &Arc<dyn PeerConnection>, input: &Arc<Input>) -> anyhow::Result<Vec<tokio::task::JoinHandle<()>>> {
     let reliable = RTCDataChannelInit { ordered: true, ..Default::default() };
     let clipboard = pc.create_data_channel("clipboard", Some(reliable)).await?;
-    Ok(setup_clipboard(clipboard, is_on()))
+    Ok(setup_clipboard(clipboard, is_on(), input.clone()))
 }
 
 // ---------------------------------------------------------------- clipboard
 
-fn setup_clipboard(channel: Arc<dyn DataChannel>, allowed: bool) -> Vec<tokio::task::JoinHandle<()>> {
+fn setup_clipboard(channel: Arc<dyn DataChannel>, allowed: bool, input: Arc<Input>) -> Vec<tokio::task::JoinHandle<()>> {
     if !allowed {
         // webrtc 0.21: events are polled, not delivered to callbacks.
         let ch = channel.clone();
@@ -56,7 +58,7 @@ fn setup_clipboard(channel: Arc<dyn DataChannel>, allowed: bool) -> Vec<tokio::t
             while let Some(event) = ch.poll().await {
                 if let DataChannelEvent::OnMessage(_) = event {
                     let _ = ch
-                        .send_text(&json!({"type": "clipboard_error", "message": "Clipboard sharing is turned off on this computer"}).to_string())
+                        .try_send_text(&json!({"type": "clipboard_error", "message": "Clipboard sharing is turned off on this computer"}).to_string())
                         .await;
                 }
             }
@@ -64,26 +66,46 @@ fn setup_clipboard(channel: Arc<dyn DataChannel>, allowed: bool) -> Vec<tokio::t
     }
 
     // Text from the client -> the clipboard thread; local changes -> client.
-    let (set_tx, set_rx) = std_mpsc::channel::<String>();
-    let (changed_tx, changed_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    // Of each only the newest: who copies faster than it is taken replaces
+    // what nobody has seen.
+    let set = Arc::new(Newest::default());
+    let (changed_tx, changed_rx) = tokio::sync::watch::channel(String::new());
+    let from_client = set.clone();
     if std::thread::Builder::new()
         .name("lunaris-clipboard".into())
-        .spawn(move || clipboard_thread(set_rx, changed_tx))
+        .spawn(move || clipboard_thread(&from_client, changed_tx, &input))
         .is_err()
     {
         return Vec::new();
     }
-    link_clipboard(channel, set_tx, changed_rx)
+    link_clipboard(channel, set, changed_rx)
+}
+
+/// A text that waits to be taken: the newest one.
+#[derive(Default)]
+pub(crate) struct Newest(Mutex<Option<String>>, Condvar);
+
+impl Newest {
+    fn put(&self, text: String) {
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(text);
+        self.1.notify_one();
+    }
+
+    /// None: nothing came in that time.
+    fn take(&self, longest: Duration) -> Option<String> {
+        let waiting = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let (mut waiting, _) = self.1.wait_timeout_while(waiting, longest, |t| t.is_none()).unwrap_or_else(|p| p.into_inner());
+        waiting.take()
+    }
 }
 
 /// The `clipboard` channel's two directions: text from the client goes to
-/// `set_tx`, text from `changed_rx` to the client.
+/// `set`, text from `changed_rx` to the client.
 fn link_clipboard(
     channel: Arc<dyn DataChannel>,
-    set_tx: std_mpsc::Sender<String>,
-    mut changed_rx: tokio::sync::mpsc::UnboundedReceiver<String>,
+    set: Arc<Newest>,
+    mut changed_rx: tokio::sync::watch::Receiver<String>,
 ) -> Vec<tokio::task::JoinHandle<()>> {
-    let set_tx = Mutex::new(set_tx);
     let reader = channel.clone();
     let on_message = tokio::spawn(async move {
         while let Some(event) = reader.poll().await {
@@ -91,16 +113,17 @@ fn link_clipboard(
             if msg.is_string {
                 match serde_json::from_slice::<ClipboardMsg>(&msg.data) {
                     Ok(ClipboardMsg::Clipboard { text }) if text.len() <= MAX_CLIPBOARD_BYTES => {
-                        let _ = set_tx.lock().unwrap().send(text);
+                        set.put(text);
                     }
                     Ok(_) => {
                         // Not taken, and said so (never cut short).
                         warn!("Clipboard text from the client is too large; ignored");
                         let _ = reader
-                            .send_text(&json!({"type": "clipboard_error", "message": "The copied text is too large to send (more than 1 MB)"}).to_string())
+                            .try_send_text(&json!({"type": "clipboard_error", "message": "The copied text is too large to send (more than 1 MB)"}).to_string())
                             .await;
                     }
-                    Err(e) => warn!("Bad clipboard message: {}", e),
+                    // (Not what was sent: that may be anything, and as long as it likes.)
+                    Err(e) => warn!("Bad clipboard message (line {}, column {})", e.line(), e.column()),
                 }
             }
         }
@@ -108,7 +131,8 @@ fn link_clipboard(
 
     let ch = channel.clone();
     let sender = tokio::spawn(async move {
-        while let Some(out) = changed_rx.recv().await {
+        while changed_rx.changed().await.is_ok() {
+            let out = changed_rx.borrow_and_update().clone();
             if !matches!(ch.ready_state().await, Ok(RTCDataChannelState::Open)) {
                 continue;
             }
@@ -122,22 +146,25 @@ fn link_clipboard(
 }
 
 /// Owns this computer's clipboard for the session: sets the client's text,
-/// reports local changes. Ends when the session's sender is dropped.
-pub(crate) fn clipboard_thread(set_rx: std_mpsc::Receiver<String>, changed_tx: tokio::sync::mpsc::UnboundedSender<String>) {
+/// reports local changes. Ends with the session's input; what came before that
+/// and was not set yet is not set any more.
+pub(crate) fn clipboard_thread(set: &Newest, changed_tx: tokio::sync::watch::Sender<String>, input: &Input) {
     let mut clipboard = match arboard::Clipboard::new() {
         Ok(c) => c,
         Err(e) => {
             warn!("Clipboard unavailable on this computer: {}", e);
-            // Keep draining so the session doesn't notice.
-            while set_rx.recv().is_ok() {}
             return;
         }
     };
     // Don't send what was already there when the session started.
     let mut last = clipboard.get_text().unwrap_or_default();
     loop {
-        match set_rx.recv_timeout(CLIPBOARD_POLL) {
-            Ok(text) => {
+        let came = set.take(CLIPBOARD_POLL);
+        if !input.alive() {
+            return;
+        }
+        match came {
+            Some(text) => {
                 if text != last && is_on() {
                     match clipboard.set_text(text.clone()) {
                         Ok(()) => last = text,
@@ -145,7 +172,7 @@ pub(crate) fn clipboard_thread(set_rx: std_mpsc::Receiver<String>, changed_tx: t
                     }
                 }
             }
-            Err(std_mpsc::RecvTimeoutError::Timeout) => {
+            None => {
                 if let Ok(text) = clipboard.get_text() {
                     if text != last && is_own_clipboard(&text) {
                         // Put there to type text (type_text below), not copied.
@@ -153,13 +180,12 @@ pub(crate) fn clipboard_thread(set_rx: std_mpsc::Receiver<String>, changed_tx: t
                     } else if text != last && !text.is_empty() && text.len() <= MAX_CLIPBOARD_BYTES {
                         last = text.clone();
                         // (What was copied while it is off is not sent later.)
-                        if is_on() && changed_tx.send(text).is_err() {
+                        if is_on() && input.alive() && changed_tx.send(text).is_err() {
                             return;
                         }
                     }
                 }
             }
-            Err(std_mpsc::RecvTimeoutError::Disconnected) => return,
         }
     }
 }
@@ -171,10 +197,13 @@ pub(crate) fn clipboard_thread(set_rx: std_mpsc::Receiver<String>, changed_tx: t
 /// so characters it doesn't have (Vietnamese, …) are pasted: put on the
 /// clipboard, Ctrl+V, and the previous clipboard is put back once typing
 /// pauses. Everything else goes through the injector.
-pub fn type_text(injector: &lunaris_media::input::InputInjector, text: &str) {
+///
+/// A few letters at a time, and only as long as `go` says so: a long text does
+/// not go on after control ended.
+pub fn type_text(injector: &lunaris_media::input::InputInjector, text: &str, go: &dyn Fn() -> bool) {
     let wayland = std::env::var("XDG_SESSION_TYPE").unwrap_or_default() == "wayland";
     if !wayland || text.is_ascii() {
-        injector.type_text(text);
+        type_chunks(injector, text, go);
         return;
     }
     // ASCII runs as keys, the rest pasted, in order.
@@ -182,22 +211,40 @@ pub fn type_text(injector: &lunaris_media::input::InputInjector, text: &str) {
     let mut run_ascii = true;
     for ch in text.chars() {
         if !run.is_empty() && ch.is_ascii() != run_ascii {
-            type_run(injector, &run, run_ascii);
+            type_run(injector, &run, run_ascii, go);
             run.clear();
+            if !go() {
+                return;
+            }
         }
         run_ascii = ch.is_ascii();
         run.push(ch);
     }
     if !run.is_empty() {
-        type_run(injector, &run, run_ascii);
+        type_run(injector, &run, run_ascii, go);
     }
 }
 
-fn type_run(injector: &lunaris_media::input::InputInjector, run: &str, ascii: bool) {
-    if ascii {
-        injector.type_text(run);
-    } else if !paste(injector, run) {
-        injector.type_text(run);
+/// Letters typed between two looks at whether to go on.
+const CHUNK: usize = 16;
+
+fn type_chunks(injector: &lunaris_media::input::InputInjector, text: &str, go: &dyn Fn() -> bool) {
+    let mut left = text;
+    while !left.is_empty() && go() {
+        let end = left.char_indices().nth(CHUNK).map_or(left.len(), |(at, _)| at);
+        injector.type_text(&left[..end]);
+        left = &left[end..];
+        // X11 takes what it is sent in its own time: it is waited for (it is
+        // asked something), or a long text would be typed there afterwards.
+        if cfg!(target_os = "linux") && !left.is_empty() && injector.types_unicode() {
+            let _ = injector.lock_state(lunaris_media::input::LockKey::Caps);
+        }
+    }
+}
+
+fn type_run(injector: &lunaris_media::input::InputInjector, run: &str, ascii: bool, go: &dyn Fn() -> bool) {
+    if ascii || !paste(injector, run, go) {
+        type_chunks(injector, run, go);
     }
 }
 
@@ -231,7 +278,10 @@ static PASTER: Mutex<Option<Paster>> = Mutex::new(None);
 /// Puts the clipboard back this long after the last paste.
 const RESTORE_AFTER: Duration = Duration::from_millis(700);
 
-fn paste(injector: &lunaris_media::input::InputInjector, text: &str) -> bool {
+fn paste(injector: &lunaris_media::input::InputInjector, text: &str, go: &dyn Fn() -> bool) -> bool {
+    if !go() {
+        return true;
+    }
     let Ok(mut guard) = PASTER.lock() else { return false };
     if guard.is_none() {
         match arboard::Clipboard::new() {
@@ -258,6 +308,9 @@ fn paste(injector: &lunaris_media::input::InputInjector, text: &str) -> bool {
     drop(guard);
     // Let the clipboard reach the compositor before the app asks for it.
     std::thread::sleep(Duration::from_millis(30));
+    if !go() {
+        return true;
+    }
     injector.keyboard_key(17, true); // Ctrl
     injector.keyboard_key(86, true); // V
     injector.keyboard_key(86, false);
