@@ -12,6 +12,7 @@ export CARGO_TARGET_DIR=~/.cache/pholink-target PKG_CONFIG_PATH=~/.cache/lunaris
 | Part | Command |
 |---|---|
 | agent | `cargo test --locked -p agent --features static-ffmpeg --lib --no-run`, then run the test program isolated (below) |
+| a shell's fork racers | the test program with `--include-ignored fork_racers`, alone; with a cgroup: in `systemd-run --user --scope -p Delegate=yes`, `PHOLINK_TEST_CGROUP=1` |
 | common, updater, approval-channel | `cargo test --locked -p common -p updater -p approval-channel` |
 | window | `cargo test --locked -p approval-helper` |
 | page | `agent/tests/page/run.sh`; in a browser with made-up computers `agent/tests/session/races.mjs` (part of `run.sh` there) |

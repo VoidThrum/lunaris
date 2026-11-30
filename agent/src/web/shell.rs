@@ -3394,6 +3394,7 @@ mod tests {
 
     /// That it goes on, left alone, for as long as it is looked at below.
     #[test]
+    #[ignore = "thousands of processes: by themselves, and where the dead are cleared away (in a container: --init)"]
     fn fork_racers_do_not_end_by_themselves() {
         let home = Home::new();
         let shell = home.shell(&fresh("t"));
@@ -3407,6 +3408,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "thousands of processes: by themselves, and where the dead are cleared away (in a container: --init)"]
     fn fork_racers_are_killed() {
         let (home, _crowd) = (Home::new(), crowd());
         let shell = home.shell(&fresh("t"));
