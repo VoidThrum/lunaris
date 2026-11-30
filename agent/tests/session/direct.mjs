@@ -127,6 +127,61 @@ await ev(`document.getElementById('chatButton').click()`); await ev(`document.ge
 await c('Input.dispatchKeyEvent', { type: 'keyDown', code: 'KeyQ', key: 'q', text: 'q', windowsVirtualKeyCode: 81 }); await c('Input.dispatchKeyEvent', { type: 'keyUp', code: 'KeyQ', key: 'q', windowsVirtualKeyCode: 81 }); await sleep(300);
 check('chat: what is typed there goes nowhere else', await ev(`document.getElementById('chatText').value`) === 'q' && !readFileSync(`${H}/events`, 'utf8').split('\n').slice(typedBefore - 1).some((l) => / Key/.test(l)));
 await ev(`document.getElementById('chatText').value='';document.getElementById('chatClose').click()`);
+// ---- Send keys ----
+const sent = (n) => lines().slice(n).filter((l) => / Key/.test(l)).map((l) => { const p = l.split(' '); return `${p[1] === 'KeyPress' ? '+' : '-'}${p.at(-1)}`; }).join(' ');
+const inMenu = (label) => ev(`(()=>{const b=[...document.querySelectorAll('#send button')].find((x)=>x.textContent==='${label}'&&!x.closest('[hidden]'));if(!b)return false;b.click();return true})()`);
+await ev(`document.getElementById('keysButton').click()`); check('send keys: opens', await until(on('send'))); await sleep(200); await shot('send-keys');
+for (const [label, keys] of [['Ctrl+Alt+T', '+Control_L +Alt_L +t -t -Alt_L -Control_L'], ['Ctrl+C', '+Control_L +c -c -Control_L'], ['F5', '+F5 -F5'], ['Esc', '+Escape -Escape'], ['Ctrl+Shift+Esc', '+Control_L +Shift_L +Escape -Escape -Shift_L -Control_L'], ['Win+D', '+Super_L +d -d -Super_L'], ['PrtSc', '+Print -Print'], ['Alt+F2', '+Alt_L +F2 -F2 -Alt_L'], ['Caps Lock', '+Caps_Lock -Caps_Lock'], ['Caps Lock', '+Caps_Lock -Caps_Lock']]) {
+  const from = lines().length; const there = await inMenu(label); await sleep(250);
+  check(`send keys: ${label}, in order and let go`, there && sent(from) === keys, sent(from));
+}
+for (const [label, keys] of [['Alt+F4', '+Alt_L +F4 -F4 -Alt_L'], ['Ctrl+Alt+Del', '+Control_L +Alt_L +Delete -Delete -Alt_L -Control_L']]) {
+  const from = lines().length; await inMenu(label); await sleep(250); const first = sent(from); await inMenu(label); await sleep(250);
+  check(`send keys: ${label} asks first`, first === '' && sent(from) === keys, `${first} | ${sent(from)}`);
+}
+let n1 = lines().length;
+await ev(`(()=>{for(const b of document.querySelectorAll('#sendMods button'))if(['Ctrl','Shift'].includes(b.textContent))b.click();const k=document.getElementById('sendKey');k.value=[...k.options].find((o)=>o.textContent==='K').value;k.dispatchEvent(new Event('change'))})()`);
+await ev(`document.getElementById('sendGo').click()`); await sleep(250);
+check('send keys: one that is put together', sent(n1) === '+Control_L +Shift_L +K -K -Shift_L -Control_L' || sent(n1) === '+Control_L +Shift_L +k -k -Shift_L -Control_L', sent(n1));
+n1 = lines().length; await c('Input.dispatchKeyEvent', { type: 'rawKeyDown', code: 'KeyZ', key: 'z', windowsVirtualKeyCode: 90 }); await c('Input.dispatchKeyEvent', { type: 'keyUp', code: 'KeyZ', key: 'z', windowsVirtualKeyCode: 90 }); await sleep(250);
+check('send keys: what is typed in the menu goes nowhere', sent(n1) === '', sent(n1));
+await c('Input.dispatchKeyEvent', { type: 'rawKeyDown', code: 'Escape', key: 'Escape', windowsVirtualKeyCode: 27 }); await sleep(200);
+check('send keys: Escape closes it, and is not sent', !await ev(on('send')) && sent(n1) === '');
+n1 = lines().length; await c('Input.dispatchKeyEvent', { type: 'rawKeyDown', code: 'KeyZ', key: 'z', windowsVirtualKeyCode: 90 }); await c('Input.dispatchKeyEvent', { type: 'keyUp', code: 'KeyZ', key: 'z', windowsVirtualKeyCode: 90 }); await sleep(250);
+check('send keys: afterwards keys go to the computer, none is stuck', sent(n1) === '+z -z', sent(n1));
+// ---- A screen that went dark ----
+const light = () => ev(`(()=>{const v=document.getElementById('video'),k=document.createElement('canvas');k.width=64;k.height=36;const g=k.getContext('2d');g.drawImage(v,0,0,64,36);const d=g.getImageData(0,0,64,36).data;let m=0;for(let i=0;i<d.length;i+=4)m=Math.max(m,d[i],d[i+1],d[i+2]);return m})()`);
+const dark = async () => { const p = spawn('python3', ['-I', new URL('blank.py', import.meta.url).pathname], { env: { PATH: process.env.PATH, DISPLAY: ':99' }, stdio: 'ignore' }); p.over = false; p.on('exit', () => { p.over = true; }); for (let i = 0; i < 40 && await light() > 24; i++) await sleep(200); return p; };
+await ev(`window.samePage = true`);
+let blank = await dark();
+check('dark: the picture is black', await light() <= 24);
+check('dark: and lighting it is offered', await until(`${on('offer')} && ${on('offerWake')}`, 12), await text('offerText')); await shot('dark');
+await ev(`document.getElementById('offerWake').click()`);
+check('dark: one press, and the screen is lit', await until(`document.getElementById('offer').hidden`, 20) && blank.over && await light() > 40, `${await light()}`);
+check('dark: with a picture anew, no page and no password anew', await until(PICTURE) && await ev('samePage === true') && await ev(`!document.getElementById('session').hidden`), await text('state')); await shot('lit');
+// From the menu, before anything is offered.
+blank = await dark(); n1 = lines().length;
+await ev(`document.getElementById('keysButton').click()`); await ev(`document.getElementById('sendWake').click()`);
+check('dark: from the menu', await until(`document.getElementById('offer').hidden`, 20) && await (async () => { for (let i = 0; i < 50 && !blank.over; i++) await sleep(100); return blank.over; })() && await until(PICTURE) && await light() > 40);
+check('dark: nothing but Shift is pressed for it', !/[+-](?!Shift_L)/.test(sent(n1)), sent(n1));
+// No picture at all: no channel to press a key over, so the computer does it.
+await sleep(1500); blank = await dark();
+await ev(`(()=>{window.wasSet2=RTCPeerConnection.prototype.setRemoteDescription;RTCPeerConnection.prototype.setRemoteDescription=function(){return Promise.reject(new Error('refused'))};document.getElementById('quality').dispatchEvent(new Event('change'))})()`);
+check('dark: without a picture it is offered, too', await until(`${on('offer')} && ${on('offerWake')}`, 15), await text('offerText'));
+check('dark: still dark', !blank.over);
+await ev(`RTCPeerConnection.prototype.setRemoteDescription=window.wasSet2`); await sleep(1200);
+await ev(`document.getElementById('offerWake').click()`);
+check('dark: lit by the computer itself', await (async () => { for (let i = 0; i < 100 && !blank.over; i++) await sleep(100); return blank.over; })());
+check('dark: and the picture is there', await until(PICTURE) && await light() > 40 && await ev('samePage === true'), await text('state'));
+// Dark for good: it ends by itself, and says what else there is.
+blank = spawn('python3', ['-I', '-c', "import tkinter as tk\nr=tk.Tk();r.overrideredirect(True);r.geometry('1280x720+0+0');tk.Canvas(r,width=1280,height=720,bg='black',highlightthickness=0,cursor='none').pack();r.mainloop()"], { env: { PATH: process.env.PATH, DISPLAY: ':99' }, stdio: 'ignore' });
+for (let i = 0; i < 40 && await light() > 24; i++) await sleep(200);
+await ev(`document.getElementById('keysButton').click()`); await ev(`document.getElementById('sendWake').click()`);
+check('dark: for good, it gives up and says so', await until(`!document.getElementById('offer').classList.contains('busy') && /F5/.test(document.getElementById('offerText').textContent)`, 45), await text('offerText')); await shot('dark-for-good');
+blank.kill(); await ev(`document.getElementById('offerClose').click()`); await sleep(1500);
+n1 = lines().length; await ev(`document.getElementById('keysButton').click()`); await ev(`document.getElementById('sendAgain').click()`);
+check('reconnect: in place', await until(PICTURE) && await ev('samePage === true') && await light() > 40);
+await ev(`document.getElementById('video').focus()`);
 // ---- The terminal: a real shell ----
 const said2 = () => ev(`[...document.querySelectorAll('#termHost .xterm-rows > div')].map((d)=>d.textContent.replace(/\u00a0/g,' ').trimEnd()).join(String.fromCharCode(10))`);
 const sees = async (what, secs = 10) => { for (let i = 0; i < secs * 5; i++) { if (what.test(await said2())) return true; await sleep(200); } return false; };
