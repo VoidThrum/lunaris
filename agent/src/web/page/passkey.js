@@ -1,6 +1,8 @@
 // Passkeys: the finger, the face or the screen lock in place of a computer's
 // password, for a while. One for all computers; each allows it for itself, and
 // asks for this browser's own key besides. What is kept here is public.
+import { message } from './bind.js';
+
 const NAME = 'lm_passkey';
 const TIME = 50000; // (The computer's nonce lasts a minute.)
 
@@ -65,10 +67,10 @@ export const toRemember = async (known, signal) => {
 };
 
 /** Its answer, for this computer, this device and this once. */
-export const answer = async ({ origin, cert, device, nonce }, signal) => {
+export const answer = async (of, signal) => {
   const passkey = kept();
   if (!passkey) return null;
-  const text = new TextEncoder().encode(`pholink passkey v1\n${origin}\n${cert}\n${device}\n${nonce}`);
+  const text = new TextEncoder().encode(message('passkey', of));
   const said = await get(await crypto.subtle.digest('SHA-256', text), passkey, signal);
   if (!said) return null;
   const { clientDataJSON, authenticatorData, signature } = said.response;

@@ -544,6 +544,7 @@ fn router(shared: Shared) -> Router {
         .route("/xterm-unicode11.js", file(include_str!("page/xterm-unicode11.js"), "text/javascript; charset=utf-8"))
         .route("/xterm.css", file(include_str!("page/xterm.css"), "text/css; charset=utf-8"))
         .route("/xterm-license.txt", file(include_str!("page/xterm-license.txt"), "text/plain; charset=utf-8"))
+        .route("/bind.js", file(include_str!("page/bind.js"), "text/javascript; charset=utf-8"))
         .route("/passkey.js", file(include_str!("page/passkey.js"), "text/javascript; charset=utf-8"))
         .route("/way.js", file(include_str!("page/way.js"), "text/javascript; charset=utf-8"))
         .route("/style.css", file(include_str!("page/style.css"), "text/css; charset=utf-8"))
@@ -730,7 +731,7 @@ async fn logout(State(s): State<Shared>, headers: HeaderMap) -> Response {
 }
 
 async fn session(State(s): State<Shared>, headers: HeaderMap) -> Response {
-    match token(&headers).and_then(|t| s.web.access.session(t, Instant::now())) {
+    match token(&headers).and_then(|t| s.web.access.served(t, Instant::now())) {
         Some(device) => {
             let mut about = s.web.about(&device.id);
             about["device"] = json!(device.name);
@@ -744,7 +745,7 @@ async fn session(State(s): State<Shared>, headers: HeaderMap) -> Response {
 /// looked at before the upgrade, so its absence is not an upgrade error.)
 async fn ws(State(s): State<Shared>, Extension(peer): Extension<Peer>, headers: HeaderMap, upgrade: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>) -> Response {
     let Some(token) = token(&headers).map(str::to_string) else { return denied() };
-    let Some(device) = s.web.access.session(&token, Instant::now()) else { return denied() };
+    let Some(device) = s.web.access.served(&token, Instant::now()) else { return denied() };
     match upgrade {
         Ok(upgrade) => upgrade
             .max_message_size(MAX_MESSAGE)
@@ -1274,7 +1275,7 @@ mod tests {
     #[tokio::test]
     async fn without_a_session_there_is_only_the_page_pairing_and_sign_in() {
         let s = site().await;
-        for path in ["/", "/app.js", "/input.js", "/viewer.js", "/terminal.js", "/shell.js", "/passkey.js", "/xterm.js", "/xterm-unicode11.js", "/xterm.css", "/xterm-license.txt", "/style.css", "/api/state", "/api/nonce"] {
+        for path in ["/", "/app.js", "/input.js", "/viewer.js", "/terminal.js", "/shell.js", "/passkey.js", "/bind.js", "/xterm.js", "/xterm-unicode11.js", "/xterm.css", "/xterm-license.txt", "/style.css", "/api/state", "/api/nonce"] {
             let (status, text) = s.get(path, "").await;
             assert_eq!(status, 200, "{path}");
             // Nothing about this computer.

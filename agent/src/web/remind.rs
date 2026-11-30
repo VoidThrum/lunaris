@@ -236,7 +236,12 @@ pub async fn run(web: std::sync::Arc<super::listener::Web>) {
 async fn watch(web: &super::listener::Web) {
     let mut reminder = Reminder::default();
     let mut attended = crate::approval::attended();
+    let mut saved = Instant::now();
     loop {
+        if saved.elapsed() >= Duration::from_secs(10) {
+            saved = Instant::now();
+            web.access.save_again();
+        }
         tokio::time::sleep(Duration::from_millis(500)).await;
         let now = Instant::now();
         let (began, lost) = web.controller.began();

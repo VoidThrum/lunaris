@@ -82,6 +82,10 @@ pub struct Device {
     /// tell devices apart; nothing is decided by it.
     #[serde(default)]
     pub address: String,
+    /// What it was paired by (`binding`), for what it signs: "" for one paired
+    /// without (before 0.9.6, or on the page served here).
+    #[serde(default)]
+    pub bind: String,
     /// Whether it may open a terminal (terminal.rs).
     #[serde(default)]
     pub terminal: Allowed,
@@ -91,6 +95,9 @@ pub struct Device {
     /// When this was last written to the file.
     #[serde(skip)]
     saved: u64,
+    /// Counts the times it was signed out: a sign-in under way ends with them.
+    #[serde(skip)]
+    outs: u64,
 }
 
 impl Device {
@@ -145,7 +152,10 @@ enum Pairing {
     Link { key: [u8; 32], until: Instant, verified: bool },
     /// By a link of PhoLink's own page: taken over the direct way only, where
     /// the browser knows whom it speaks to. Never on the page served here.
-    Direct { secret: String, until: Instant },
+    /// `certs`: the certificates the link names, as it names them.
+    Direct { secret: String, certs: Vec<String>, until: Instant },
+    /// A browser opened it, and was told what this computer commits to.
+    Committed { waiting: Waiting, transcript: String, nonce: String },
     Waiting(Waiting),
 }
 
@@ -162,6 +172,8 @@ struct Session {
     device: String,
     started: Instant,
     used: Instant,
+    /// Of PhoLink's own page: it goes on with a signature, never as a cookie.
+    page: bool,
 }
 
 struct State {
@@ -177,6 +189,8 @@ struct State {
     used_nonces: HashMap<String, u64>,
     addresses: HashMap<IpAddr, (u32, Instant)>,
     device_failures: HashMap<String, (u32, Instant)>,
+    /// What was taken back is not in the file yet.
+    unsaved: bool,
 }
 
 #[derive(Default)]
@@ -251,14 +265,56 @@ fn verify_password(hash: &str, password: &str) -> bool {
 }
 
 /// What a device signs to sign in.
-pub fn login_message(origin: &str, cert: &str, device: &str, nonce: &str) -> String {
-    format!("pholink login v1\n{origin}\n{cert}\n{device}\n{nonce}")
+/// `bind`: of its pairing, so that what one computer is given is of no use at
+/// another, whatever that one says its certificate is.
+pub fn login_message(origin: &str, cert: &str, device: &str, nonce: &str, bind: &str) -> String {
+    bound("login", &[origin, cert, device, nonce], bind)
+}
+
+/// What it signs. Version 1 is of a device paired without a binding.
+fn bound(what: &str, parts: &[&str], bind: &str) -> String {
+    match bind {
+        "" => format!("pholink {what} v1\n{}", parts.join("\n")),
+        bind => format!("pholink {what} v2\n{}\n{bind}", parts.join("\n")),
+    }
+}
+
+pub fn passkey_message(origin: &str, cert: &str, device: &str, nonce: &str, bind: &str) -> String {
+    bound("passkey", &[origin, cert, device, nonce], bind)
+}
+
+pub fn logout_message(origin: &str, cert: &str, device: &str, nonce: &str, bind: &str) -> String {
+    bound("logout", &[origin, cert, device, nonce], bind)
+}
+
+/// All a pairing by a link of PhoLink's page rests on. Both sides make it
+/// from what they know themselves: the browser the certificates it accepts,
+/// this computer those it named. The six digits and the binding come from it.
+///
+/// Six digits alone can be tried through by somebody in between who knows the
+/// link. So this computer commits to its number before it hears the browser's,
+/// and tells it after: whoever is in between has one guess in a million.
+fn transcript(public_key: &str, secret: &str, cert: &str, certs: &[String], theirs: &str, ours: &str) -> String {
+    format!("{public_key}\n{secret}\n{cert}\n{}\n{theirs}\n{ours}", certs.join(","))
+}
+
+fn commitment(request: &str, nonce: &str) -> String {
+    hex(&sha256(format!("pholink commit v1\n{request}\n{nonce}").as_bytes()))
+}
+
+fn six_digits(transcript: &str) -> String {
+    let d = sha256(format!("pholink pair v2\n{transcript}").as_bytes());
+    format!("{:06}", u32::from_be_bytes([d[0], d[1], d[2], d[3]]) % 1_000_000)
+}
+
+fn binding(transcript: &str) -> String {
+    hex(&sha256(format!("pholink bind v1\n{transcript}").as_bytes()))
 }
 
 /// What it signs to come back with the token of its session: a token alone,
 /// taken out of a page, is worth nothing.
-pub fn resume_message(origin: &str, cert: &str, device: &str, nonce: &str, token: &str) -> String {
-    format!("pholink resume v1\n{origin}\n{cert}\n{device}\n{nonce}\n{}", hex(&sha256(token.as_bytes())))
+pub fn resume_message(origin: &str, cert: &str, device: &str, nonce: &str, token: &str, bind: &str) -> String {
+    bound("resume", &[origin, cert, device, nonce, &hex(&sha256(token.as_bytes()))], bind)
 }
 
 /// The browser works the same out from the key it made (page/app.js). It
@@ -310,6 +366,7 @@ impl Access {
                 used_nonces: HashMap::new(),
                 addresses: HashMap::new(),
                 device_failures: HashMap::new(),
+                unsaved: false,
             }),
             hashing: tokio::sync::Semaphore::new(2),
             ended: tokio::sync::watch::channel(0).0,
@@ -349,9 +406,13 @@ impl Access {
         }
         let hash = hash_password(password);
         let mut state = self.lock();
-        let old = state.stored.password_hash.replace(hash);
+        // In one write: never the new password with the old passkeys.
+        let old = (state.stored.password_hash.replace(hash), state.stored.devices.clone());
+        for device in &mut state.stored.devices {
+            device.remembered.until = 0;
+        }
         if let Err(e) = self.save(&state.stored) {
-            state.stored.password_hash = old;
+            (state.stored.password_hash, state.stored.devices) = old;
             return Err(e);
         }
         state.pairing = Pairing::Closed;
@@ -360,7 +421,6 @@ impl Access {
         // changes it because a device does not get in.
         state.device_failures.clear();
         self.end_sessions(&mut state, |_| true);
-        self.forget(&mut state, |_| true);
         info!("Web: the password was changed; every session ended");
         Ok(())
     }
@@ -410,7 +470,7 @@ impl Access {
     }
 
     /// Opens pairing by the link for PhoLink's own page: its secret.
-    pub fn open_direct(&self, now: Instant) -> Result<String, String> {
+    pub fn open_direct(&self, certs: &[String], now: Instant) -> Result<String, String> {
         let mut state = self.lock();
         if state.stored.password_hash.is_none() {
             return Err("set a password first".into());
@@ -419,22 +479,23 @@ impl Access {
             return Err("too many paired devices: revoke one first".into());
         }
         let secret = hex(&random::<16>());
-        state.pairing = Pairing::Direct { secret: secret.clone(), until: now + LINK_OPEN };
+        state.pairing = Pairing::Direct { secret: secret.clone(), certs: certs.to_vec(), until: now + LINK_OPEN };
         state.answered = None;
         info!("Web: pairing by link opened for {} s", LINK_OPEN.as_secs());
         Ok(secret)
     }
 
-    /// A browser that opened such a link: (request id, check number).
-    pub fn pair_direct(&self, secret: &str, name: &str, public_key: &str, ip: IpAddr, now: Instant) -> Result<(String, String), Denied> {
+    /// A browser that opened such a link: the request's id, and what this
+    /// computer commits to. The link is used up with it.
+    pub fn pair_begin(&self, secret: &str, name: &str, public_key: &str, ip: IpAddr, now: Instant) -> Result<(String, String), Denied> {
         let point = unhex(public_key).filter(|k| k.len() == 65 && k[0] == 4).ok_or(Denied)?;
         let public_key = hex(&point);
         let mut state = self.lock();
         if Self::address_locked(&state, ip, now) {
             return Err(Denied);
         }
-        let right = match &state.pairing {
-            Pairing::Direct { secret, until } if now < *until => secret.clone(),
+        let (right, certs) = match &state.pairing {
+            Pairing::Direct { secret, certs, until } if now < *until => (secret.clone(), certs.clone()),
             _ => return Err(Denied),
         };
         if !same(right.as_bytes(), secret.as_bytes()) {
@@ -445,7 +506,34 @@ impl Access {
         if state.stored.devices.iter().any(|d| d.public_key == public_key) {
             return Err(Denied);
         }
-        Ok(self.wait(&mut state, public_key, name, &right, ip, true, now))
+        let waiting = self.waits(public_key.clone(), name, ip, true, now);
+        let (request, nonce) = (waiting.request.clone(), hex(&random::<32>()));
+        // (What the browser adds comes between these two.)
+        let transcript = transcript(&public_key, &right, &self.cert, &certs, "{theirs}", &nonce);
+        let told = commitment(&request, &nonce);
+        state.pairing = Pairing::Committed { waiting, transcript, nonce };
+        Ok((request, told))
+    }
+
+    /// The browser's number, for this computer's: from here on it waits for
+    /// the person here.
+    pub fn pair_reveal(&self, request: &str, theirs: &str, now: Instant) -> Result<String, Denied> {
+        let mut state = self.lock();
+        let good = theirs.len() == 64 && theirs.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        match std::mem::replace(&mut state.pairing, Pairing::Closed) {
+            Pairing::Committed { mut waiting, transcript, nonce } if good && now < waiting.until && same(waiting.request.as_bytes(), request.as_bytes()) => {
+                let transcript = transcript.replacen("{theirs}", theirs, 1);
+                waiting.pending.check = six_digits(&transcript);
+                waiting.device.bind = binding(&transcript);
+                info!("Web: device {:?} from {} waits to be accepted here", waiting.pending.name, waiting.pending.address);
+                state.pairing = Pairing::Waiting(waiting);
+                Ok(nonce)
+            }
+            other => {
+                state.pairing = other;
+                Err(Denied)
+            }
+        }
     }
 
     pub fn close_pairing(&self) {
@@ -573,7 +661,7 @@ impl Access {
 
     /// For the person here: also pairing by link.
     pub fn link_open(&self, now: Instant) -> bool {
-        matches!(&self.lock().pairing, Pairing::Link { until, .. } | Pairing::Direct { until, .. } if now < *until)
+        matches!(&self.lock().pairing, Pairing::Link { until, .. } | Pairing::Direct { until, .. } | Pairing::Committed { waiting: Waiting { until, .. }, .. } if now < *until)
     }
 
     /// A browser that opened the link: (request id, check number). `local`:
@@ -606,7 +694,15 @@ impl Access {
     /// does not have.
     fn wait(&self, state: &mut State, public_key: String, name: &str, code: &str, ip: IpAddr, ticket: bool, now: Instant) -> (String, String) {
         let check = check_number(&public_key, code);
-        let request = hex(&random::<16>());
+        let mut waiting = self.waits(public_key, name, ip, ticket, now);
+        waiting.pending.check = check.clone();
+        let request = waiting.request.clone();
+        info!("Web: device {:?} from {} waits to be accepted here", waiting.pending.name, waiting.pending.address);
+        state.pairing = Pairing::Waiting(waiting);
+        (request, check)
+    }
+
+    fn waits(&self, public_key: String, name: &str, ip: IpAddr, ticket: bool, now: Instant) -> Waiting {
         let device = Device {
             id: hex(&random::<16>()),
             name: clean_name(name),
@@ -615,14 +711,14 @@ impl Access {
             added: unix_now(),
             last_used: 0,
             address: ip.to_canonical().to_string(),
+            bind: String::new(),
             terminal: Allowed::Off,
             remembered: Default::default(),
             saved: 0,
+            outs: 0,
         };
-        let pending = Pending { name: device.name.clone(), address: ip.to_canonical().to_string(), check: check.clone() };
-        info!("Web: device {:?} from {} waits to be accepted here", pending.name, pending.address);
-        state.pairing = Pairing::Waiting(Waiting { request: request.clone(), device, pending, until: now + PAIRING_ANSWER, ticket });
-        (request, check)
+        let pending = Pending { name: device.name.clone(), address: ip.to_canonical().to_string(), check: String::new() };
+        Waiting { request: hex(&random::<16>()), device, pending, until: now + PAIRING_ANSWER, ticket }
     }
 
     /// A browser gives the code and the password: (request id, check number).
@@ -729,7 +825,11 @@ impl Access {
     }
 
     fn signed(&self, state: &State, login: &Login<'_>, origin: &str, unix: u64) -> bool {
-        self.signed_by(state, login.device, login.nonce, login.signature, &login_message(origin, &self.cert, login.device, login.nonce), unix)
+        self.signed_by(state, login.device, login.nonce, login.signature, &login_message(origin, &self.cert, login.device, login.nonce, Self::bind(state, login.device)), unix)
+    }
+
+    fn bind<'s>(state: &'s State, device: &str) -> &'s str {
+        state.stored.devices.iter().find(|d| d.id == device).map_or("", |d| &d.bind)
     }
 
     /// Takes a nonce: it counts once. (One text for one nonce: hex in either
@@ -745,7 +845,7 @@ impl Access {
         let device = self.peek(token, now).ok_or(Denied)?;
         {
             let mut state = self.lock();
-            let message = resume_message(origin, &self.cert, &device.id, nonce, token);
+            let message = resume_message(origin, &self.cert, &device.id, nonce, token, &device.bind);
             if !self.signed_by(&state, &device.id, nonce, signature, &message, unix) || !Self::use_nonce(&mut state, nonce, unix) {
                 warn!("Web: a session of device {} was asked for without its key", device.id);
                 return Err(Denied);
@@ -774,7 +874,7 @@ impl Access {
 
     /// Signs a device in: the session's token.
     pub async fn login(&self, login: Login<'_>, origin: &str, ip: IpAddr, unix: u64, now: Instant) -> Result<String, Denied> {
-        let hash = {
+        let (hash, outs) = {
             let mut state = self.lock();
             if !self.signed(&state, &login, origin, unix) {
                 if !Self::address_locked(&state, ip, now) {
@@ -793,7 +893,7 @@ impl Access {
                     return Err(Denied);
                 }
                 state.ticket = None;
-                return self.sign_in(&mut state, login.device, ip, unix, now);
+                return self.sign_in(&mut state, login.device, ip, origin, unix, now);
             }
             // Counted apart: getting in by the one clears no wrong tries of the
             // other, and those shut the other out neither.
@@ -810,7 +910,7 @@ impl Access {
             // Counted in advance: tries sent at once count too.
             *failures = (failures.0.saturating_add(1), now);
             if let Some(passkey) = login.passkey {
-                let challenge = super::passkey::challenge(origin, &self.cert, login.device, login.nonce);
+                let challenge = super::passkey::challenge(&passkey_message(origin, &self.cert, login.device, login.nonce, Self::bind(&state, login.device)));
                 let device = state.stored.devices.iter().find(|d| d.id == login.device).ok_or(Denied)?;
                 let good = device.remembered.fresh(unix) && device.remembered.key.as_ref().is_some_and(|k| super::passkey::verify(k, passkey, &challenge, origin));
                 if !good {
@@ -818,9 +918,10 @@ impl Access {
                     return Err(Denied);
                 }
                 state.device_failures.remove(&counted);
-                return self.sign_in(&mut state, login.device, ip, unix, now);
+                return self.sign_in(&mut state, login.device, ip, origin, unix, now);
             }
-            state.stored.password_hash.clone().ok_or(Denied)?
+            let outs = state.stored.devices.iter().find(|d| d.id == login.device).map_or(0, |d| d.outs);
+            (state.stored.password_hash.clone().ok_or(Denied)?, outs)
         };
         if !self.password_ok(hash.clone(), login.password).await {
             warn!("Web: wrong password from device {} at {ip}", login.device);
@@ -832,7 +933,11 @@ impl Access {
             return Err(Denied);
         }
         state.device_failures.remove(login.device);
-        let token = self.sign_in(&mut state, login.device, ip, unix, now)?;
+        // Or signed out: what was asked for before that is over, too.
+        if state.stored.devices.iter().find(|d| d.id == login.device).is_none_or(|d| d.outs != outs) {
+            return Err(Denied);
+        }
+        let token = self.sign_in(&mut state, login.device, ip, origin, unix, now)?;
         if let (Some(key), Some(device)) = (login.remember, state.stored.devices.iter_mut().find(|d| d.id == login.device)) {
             let before = device.remembered.clone();
             if device.remembered.renew(key, unix) {
@@ -875,20 +980,36 @@ impl Access {
 
     /// The password is asked for again. (In memory also when it cannot be
     /// written.)
-    fn forget(&self, state: &mut State, which: impl Fn(&Device) -> bool) {
-        let mut some = false;
+    fn forget(&self, state: &mut State, which: impl Fn(&Device) -> bool) -> Result<(), String> {
+        let mut some = state.unsaved;
+        for device in state.stored.devices.iter_mut().filter(|d| which(d)) {
+            device.outs += 1;
+        }
         for device in state.stored.devices.iter_mut().filter(|d| d.remembered.until > 0 && which(d)) {
             device.remembered.until = 0;
             some = true;
         }
-        if some {
-            if let Err(e) = self.save(&state.stored) {
-                warn!("Web: the list of devices could not be saved: {e}");
-            }
+        if !some {
+            return Ok(());
+        }
+        let saved = self.save(&state.stored);
+        state.unsaved = saved.is_err();
+        if let Err(e) = &saved {
+            warn!("Web: the list of devices could not be saved: {e}");
+        }
+        saved
+    }
+
+    /// What was taken back but could not be written, tried again.
+    pub fn save_again(&self) {
+        let mut state = self.lock();
+        if state.unsaved && self.save(&state.stored).is_ok() {
+            state.unsaved = false;
+            info!("Web: the list of devices is saved now");
         }
     }
 
-    fn sign_in(&self, state: &mut State, id: &str, ip: IpAddr, unix: u64, now: Instant) -> Result<String, Denied> {
+    fn sign_in(&self, state: &mut State, id: &str, ip: IpAddr, origin: &str, unix: u64, now: Instant) -> Result<String, Denied> {
         let Some(device) = state.stored.devices.iter_mut().find(|d| d.id == id) else { return Err(Denied) };
         // (Seldom written: signing in is not slowed by the disk.)
         let write = device.seen(ip, unix);
@@ -906,13 +1027,22 @@ impl Access {
             self.ended.send_modify(|n| *n += 1);
         }
         let token = hex(&random::<32>());
-        state.sessions.insert(sha256(token.as_bytes()), Session { device: id.to_string(), started: now, used: now });
+        state.sessions.insert(sha256(token.as_bytes()), Session { device: id.to_string(), started: now, used: now, page: origin == super::direct::PAGE_ORIGIN });
         Ok(token)
     }
 
     /// The device a session token stands for, or None; using it keeps it.
     pub fn session(&self, token: &str, now: Instant) -> Option<Device> {
         self.look_up(token, now, true)
+    }
+
+    /// Of the page served here, by its cookie. A token of PhoLink's own page
+    /// is none: that one has to show its key (`resume`).
+    pub fn served(&self, token: &str, now: Instant) -> Option<Device> {
+        if self.lock().sessions.get(&sha256(token.as_bytes()))?.page {
+            return None;
+        }
+        self.session(token, now)
     }
 
     /// As `session`, without counting as use: an open page alone must not
@@ -937,18 +1067,32 @@ impl Access {
     }
 
     /// Ends every session of a device; it stays paired.
-    pub fn sign_out(&self, device: &str) {
+    /// (Ended at once, also when that cannot be written.)
+    pub fn sign_out(&self, device: &str) -> Result<(), String> {
         let mut state = self.lock();
         self.end_sessions(&mut state, |s| s.device == device);
-        self.forget(&mut state, |d| d.id == device);
-        info!("Web: device {device} signed out at this computer");
+        info!("Web: device {device} signed out");
+        self.forget(&mut state, |d| d.id == device)
+    }
+
+    /// The device signs itself out, also when its session has ended already.
+    pub fn sign_out_signed(&self, device: &str, nonce: &str, signature: &str, origin: &str, unix: u64) -> Result<(), Denied> {
+        {
+            let mut state = self.lock();
+            let message = logout_message(origin, &self.cert, device, nonce, Self::bind(&state, device));
+            if !self.signed_by(&state, device, nonce, signature, &message, unix) || !Self::use_nonce(&mut state, nonce, unix) {
+                return Err(Denied);
+            }
+        }
+        let _ = self.sign_out(device);
+        Ok(())
     }
 
     pub fn logout(&self, token: &str) {
         let key = sha256(token.as_bytes());
         let mut state = self.lock();
         if let Some(session) = state.sessions.remove(&key) {
-            self.forget(&mut state, |d| d.id == session.device);
+            let _ = self.forget(&mut state, |d| d.id == session.device);
         }
         self.ended.send_modify(|n| *n += 1);
     }
@@ -969,29 +1113,47 @@ pub(crate) mod tests {
     pub struct Browser {
         key: EcdsaKeyPair,
         pub id: String,
+        pub bind: String,
     }
 
     impl Browser {
         pub fn new() -> Self {
             let rng = SystemRandom::new();
             let doc = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-            Self { key: EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, doc.as_ref(), &rng).unwrap(), id: String::new() }
+            Self { key: EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, doc.as_ref(), &rng).unwrap(), id: String::new(), bind: String::new() }
         }
         pub fn public(&self) -> String {
             hex(self.key.public_key().as_ref())
         }
         pub fn sign(&self, origin: &str, cert: &str, nonce: &str) -> String {
-            let message = login_message(origin, cert, &self.id, nonce);
+            let message = login_message(origin, cert, &self.id, nonce, &self.bind);
             hex(self.key.sign(&SystemRandom::new(), message.as_bytes()).unwrap().as_ref())
         }
         pub fn sign_resume(&self, origin: &str, cert: &str, nonce: &str, token: &str) -> String {
-            hex(self.key.sign(&SystemRandom::new(), resume_message(origin, cert, &self.id, nonce, token).as_bytes()).unwrap().as_ref())
+            hex(self.key.sign(&SystemRandom::new(), resume_message(origin, cert, &self.id, nonce, token, &self.bind).as_bytes()).unwrap().as_ref())
+        }
+        pub fn sign_logout(&self, origin: &str, cert: &str, nonce: &str) -> String {
+            hex(self.key.sign(&SystemRandom::new(), logout_message(origin, cert, &self.id, nonce, &self.bind).as_bytes()).unwrap().as_ref())
+        }
+        /// Pairs by a link of PhoLink's page, as a browser does: the six
+        /// digits it shows, worked out from what it knows itself.
+        pub fn begin(&self, a: &Access, secret: &str, certs: &[String], now: Instant) -> Result<(String, String, String), Denied> {
+            let (request, told) = a.pair_begin(secret, "Chrome", &self.public(), ip(), now)?;
+            let theirs = hex(&random::<32>());
+            let ours = a.pair_reveal(&request, &theirs, now)?;
+            assert_eq!(commitment(&request, &ours), told, "what it committed to");
+            let t = transcript(&self.public(), secret, &a.cert, certs, &theirs, &ours);
+            Ok((request, six_digits(&t), binding(&t)))
         }
         pub async fn login(&self, a: &Access, password: &str, now: Instant) -> Result<String, Denied> {
             let nonce = a.nonce(unix_now());
             let signature = self.sign(ORIGIN, &a.cert, &nonce);
             a.login(Login { device: &self.id, nonce: &nonce, signature: &signature, password, ticket: None, ..Default::default() }, ORIGIN, ip(), unix_now(), now).await
         }
+    }
+
+    pub fn bind_of(b: &Browser, secret: &str, cert: &str, certs: &[String], theirs: &str, ours: &str) -> String {
+        binding(&transcript(&b.public(), secret, cert, certs, theirs, ours))
     }
 
     pub fn ip() -> IpAddr {
@@ -1050,7 +1212,7 @@ pub(crate) mod tests {
         assert_eq!(try_it(&b, &nonce, &token, ORIGIN, &token).unwrap().id, b.id);
         assert_eq!(try_it(&b, &nonce, &token, ORIGIN, &token), Err(Denied), "once");
         assert_eq!(try_it(&b, &nonce.to_uppercase(), &token, ORIGIN, &token), Err(Denied));
-        a.sign_out(&b.id);
+        let _ = a.sign_out(&b.id);
         assert_eq!(try_it(&b, &n(), &token, ORIGIN, &token), Err(Denied));
     }
 
@@ -1070,7 +1232,7 @@ pub(crate) mod tests {
             let (b, phone) = (if by == "b" { &b } else { &other }, &phone);
             async move {
                 let nonce = a.nonce(unix);
-                let answer = phone.answers(&challenge(PAGE, &a.cert, &b.id, &nonce));
+                let answer = phone.answers(&challenge(&passkey_message(PAGE, &a.cert, &b.id, &nonce, &b.bind)));
                 try_it(a, b, unix, "", Some(&answer), None, &nonce).await
             }
         };
@@ -1094,7 +1256,7 @@ pub(crate) mod tests {
         // The passkey without the device's key, and an answer to something else.
         let thief = Browser { id: b.id.clone(), ..Browser::new() };
         let nonce = a.nonce(t);
-        let answer = phone.answers(&challenge(PAGE, &a.cert, &b.id, &nonce));
+        let answer = phone.answers(&challenge(&passkey_message(PAGE, &a.cert, &b.id, &nonce, &b.bind)));
         assert_eq!(try_it(a, &thief, t, "", Some(&answer), None, &nonce).await, Err(Denied));
         assert_eq!(try_it(a, &b, t, "", Some(&answer), None, &a.nonce(t)).await, Err(Denied));
         assert!(try_it(a, &b, t, "", Some(&answer), None, &nonce).await.is_ok());
@@ -1108,7 +1270,7 @@ pub(crate) mod tests {
         assert!(by_key("b", t + LASTS).await.is_ok());
         for _ in 0..DEVICE_TRIES {
             let nonce = a.nonce(t + LASTS);
-            let answer = another.answers(&challenge(PAGE, &a.cert, &b.id, &nonce));
+            let answer = another.answers(&challenge(&passkey_message(PAGE, &a.cert, &b.id, &nonce, &b.bind)));
             assert_eq!(try_it(a, &b, t + LASTS, "", Some(&answer), None, &nonce).await, Err(Denied));
         }
         assert_eq!(by_key("b", t + LASTS).await, Err(Denied), "after five it waits");
@@ -1132,7 +1294,7 @@ pub(crate) mod tests {
             let token = with_password(PW, t).await.unwrap();
             assert!(by_key("b", t).await.is_ok());
             match how {
-                "disconnect" => a.sign_out(&b.id),
+                "disconnect" => a.sign_out(&b.id).unwrap(),
                 "password" => a.set_password(PW).unwrap(),
                 "logout" => a.logout(&token),
                 "off" => a.allow_passkey(&b.id, false).unwrap(),
@@ -1145,6 +1307,167 @@ pub(crate) mod tests {
         // A list of before has none.
         let old: Device = serde_json::from_str(r#"{"id":"1","name":"Chrome","public_key":"04","cert":"c","added":5}"#).unwrap();
         assert_eq!(old.remembered.state(t), "off");
+    }
+
+    fn by_direct_link(a: &Access, now: Instant) -> Browser {
+        let certs = ["aa".to_string(), "bb".into()];
+        let secret = a.open_direct(&certs, now).unwrap();
+        let mut b = Browser::new();
+        let (request, check, bind) = b.begin(a, &secret, &certs, now).unwrap();
+        assert_eq!(a.pending(now).unwrap().check, check, "the same on both screens");
+        a.answer(&check, true, now).unwrap();
+        let PairStatus::Accepted { device, .. } = a.pair_status(&request, now) else { panic!() };
+        (b.id, b.bind) = (device, bind);
+        b
+    }
+
+    /// Somebody in between who knows the link: their certificate in it, or
+    /// their own key, and the digits differ; nothing is told before they have
+    /// said their number.
+    #[tokio::test]
+    async fn a_pairing_that_is_relayed_shows_other_digits() {
+        let a = access();
+        let now = Instant::now();
+        let certs = ["aa".to_string(), "bb".into()];
+        for changed in [vec!["ee".to_string(), "bb".into()], vec!["aa".into()], vec!["aa".into(), "bb".into(), "ee".into()], vec!["bb".into(), "aa".into()]] {
+            let secret = a.open_direct(&certs, now).unwrap();
+            let (request, check, _) = Browser::new().begin(&a, &secret, &changed, now).unwrap();
+            assert_ne!(a.pending(now).unwrap().check, check, "{changed:?}");
+            assert!(a.pair_begin(&secret, "x", &Browser::new().public(), ip(), now).is_err(), "once");
+            assert!(a.pair_reveal(&request, &"00".repeat(32), now).is_err(), "once");
+            a.close_pairing();
+        }
+        // The number is committed to before the browser's is heard.
+        let secret = a.open_direct(&certs, now).unwrap();
+        let b = Browser::new();
+        let (request, told) = a.pair_begin(&secret, "x", &b.public(), ip(), now).unwrap();
+        assert!(a.pending(now).is_none() && a.answer("", true, now).is_err(), "nothing to say yes to yet");
+        assert_eq!(a.pair_status(&request, now), PairStatus::Refused);
+        for bad in ["", "00", &"0g".repeat(32), &"AA".repeat(32), &"{theirs}".repeat(8)] {
+            assert!(a.pair_reveal(&request, bad, now).is_err());
+        }
+        assert!(a.pair_reveal(&"00".repeat(16), &"00".repeat(32), now).is_err(), "another's request");
+        let ours = a.pair_reveal(&request, &"00".repeat(32), now).unwrap();
+        assert_eq!(commitment(&request, &ours), told);
+        // Another number of the browser's, another picture: both count.
+        let digits = |theirs: &str, ours: &str| transcript(&b.public(), &secret, &a.cert, &certs, theirs, ours);
+        assert_ne!(binding(&digits(&"00".repeat(32), &ours)), binding(&digits(&"11".repeat(32), &ours)));
+        assert_eq!(a.pending(now).unwrap().check, six_digits(&digits(&"00".repeat(32), &ours)));
+        a.close_pairing();
+        let secret = a.open_direct(&certs, now).unwrap();
+        let (request, _) = a.pair_begin(&secret, "x", &b.public(), ip(), now).unwrap();
+        assert!(a.pair_reveal(&request, &"00".repeat(32), now + PAIRING_ANSWER).is_err(), "late");
+    }
+
+    /// What one computer is given is of no use at another, whatever that one
+    /// says its certificate, the device's id and the nonce are.
+    #[tokio::test]
+    async fn what_is_signed_is_for_one_pairing() {
+        let a = access();
+        let now = Instant::now();
+        let mut b = by_direct_link(&a, now);
+        assert_eq!(b.bind.len(), 64);
+        assert!(b.login(&a, PW, now).await.is_ok());
+        let right = std::mem::replace(&mut b.bind, "00".repeat(32));
+        assert_eq!(b.login(&a, PW, now).await, Err(Denied), "another pairing's");
+        b.bind = String::new();
+        assert_eq!(b.login(&a, PW, now).await, Err(Denied), "nor as one without");
+        b.bind = right;
+        let token = b.login(&a, PW, now).await.unwrap();
+        let nonce = a.nonce(unix_now());
+        let stripped = Browser { key: EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new()).unwrap().as_ref(), &SystemRandom::new()).unwrap(), id: b.id.clone(), bind: b.bind.clone() };
+        assert!(a.resume(&token, &nonce, &stripped.sign_resume(ORIGIN, &a.cert, &nonce, &token), ORIGIN, unix_now(), now).is_err());
+        assert_ne!(passkey_message("o", "c", "d", "n", "x"), passkey_message("o", "c", "d", "n", "y"));
+        // One paired before goes on as it was.
+        let old = paired(&a).await;
+        assert!(old.bind.is_empty() && old.login(&a, PW, now).await.is_ok());
+    }
+
+    /// A token of PhoLink's own page is no cookie.
+    #[tokio::test]
+    async fn a_token_of_the_page_opens_the_other_door_neither() {
+        let a = access();
+        let b = paired(&a).await;
+        let now = Instant::now();
+        let nonce = a.nonce(unix_now());
+        let page = super::super::direct::PAGE_ORIGIN;
+        let token = a.login(Login { device: &b.id, nonce: &nonce, signature: &b.sign(page, &a.cert, &nonce), password: PW, ..Default::default() }, page, ip(), unix_now(), now).await.unwrap();
+        assert!(a.peek(&token, now).is_some() && a.served(&token, now).is_none());
+        let token = b.login(&a, PW, now).await.unwrap();
+        assert!(a.served(&token, now).is_some());
+    }
+
+    #[tokio::test]
+    async fn a_device_signs_itself_out_also_when_its_session_is_over() {
+        let a = access();
+        let b = paired(&a).await;
+        let now = Instant::now();
+        a.allow_passkey(&b.id, true).unwrap();
+        let key = super::super::passkey::tests::Phone::new().key();
+        let nonce = a.nonce(unix_now());
+        let token = a.login(Login { device: &b.id, nonce: &nonce, signature: &b.sign(ORIGIN, &a.cert, &nonce), password: PW, remember: Some(&key), ..Default::default() }, ORIGIN, ip(), unix_now(), now).await.unwrap();
+        assert!(a.peek(&token, now + SESSION_MAX).is_none());
+        let nonce = a.nonce(unix_now());
+        let out = |by: &Browser, nonce: &str| a.sign_out_signed(&b.id, nonce, &by.sign_logout(ORIGIN, &a.cert, nonce), ORIGIN, unix_now());
+        assert!(out(&Browser { id: b.id.clone(), ..Browser::new() }, &nonce).is_err());
+        assert!(a.sign_out_signed(&b.id, &nonce, &b.sign(ORIGIN, &a.cert, &nonce), ORIGIN, unix_now()).is_err(), "signed for something else");
+        assert_eq!(a.passkey(&b.id, unix_now()), "ready");
+        assert!(out(&b, &nonce).is_ok() && out(&b, &nonce).is_err(), "once");
+        assert_eq!(a.passkey(&b.id, unix_now()), "expired");
+    }
+
+    /// Signed out while its password is looked at: it stays out.
+    #[tokio::test]
+    async fn signing_out_ends_a_sign_in_under_way() {
+        let a = std::sync::Arc::new(access());
+        let b = paired(&a).await;
+        a.allow_passkey(&b.id, true).unwrap();
+        let key = super::super::passkey::tests::Phone::new().key();
+        // (Nobody's password is looked at until these are given back.)
+        let busy = a.hashing.acquire_many(2).await.unwrap();
+        let nonce = a.nonce(unix_now());
+        let signature = b.sign(ORIGIN, &a.cert, &nonce);
+        let login = a.login(Login { device: &b.id, nonce: &nonce, signature: &signature, password: PW, remember: Some(&key), ..Default::default() }, ORIGIN, ip(), unix_now(), Instant::now());
+        tokio::pin!(login);
+        assert!(futures_util::poll!(&mut login).is_pending());
+        a.sign_out(&b.id).unwrap();
+        drop(busy);
+        assert_eq!(login.await, Err(Denied));
+        assert_eq!(a.passkey(&b.id, unix_now()), "allowed");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn what_was_taken_back_stays_so_after_a_restart() {
+        use super::super::passkey::{tests::Phone, Remembered, LASTS};
+        let dir = std::env::temp_dir().join(format!("pholink-back-{}", hex(&random::<8>())));
+        let (here, gone) = (dir.join("here"), dir.join("gone"));
+        std::fs::create_dir_all(&here).unwrap();
+        let file = here.join("devices.json");
+        let a = Access::open(Some(file.clone()), "ab".repeat(32)).unwrap();
+        a.set_password(PW).unwrap();
+        let b = paired(&a).await;
+        let fresh = || Remembered { allowed: true, key: Some(Phone::new().key()), until: unix_now() + LASTS };
+        let remember = || { let mut s = a.lock(); s.stored.devices[0].remembered = fresh(); a.save(&s.stored).unwrap(); };
+        let restarted = || Access::open(Some(file.clone()), "ab".repeat(32)).unwrap().passkey(&b.id, unix_now());
+        remember();
+        assert_eq!(restarted(), "ready");
+        // The folder is away: nothing can be written.
+        std::fs::rename(&here, &gone).unwrap();
+        std::fs::write(&here, "").unwrap();
+        assert!(a.sign_out(&b.id).is_err(), "and that is said");
+        assert_eq!(a.passkey(&b.id, unix_now()), "expired", "at once all the same");
+        assert!(a.set_password("another-long-password").is_err());
+        std::fs::remove_file(&here).unwrap();
+        std::fs::rename(&gone, &here).unwrap();
+        assert_eq!(restarted(), "ready", "not written yet");
+        a.save_again();
+        assert_eq!(restarted(), "expired");
+        // The password and what it ends: in one write.
+        remember();
+        a.set_password("another-long-password").unwrap();
+        assert_eq!(restarted(), "expired");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
@@ -1334,13 +1657,13 @@ pub(crate) mod tests {
         let a = access();
         let now = Instant::now();
         for (bad, good) in [("fd00:1:2:3::1", "fd00:1:2:3::2"), ("fe80::1", "fe80::2"), ("192.168.1.66", "192.168.1.5")] {
-            let secret = a.open_direct(now).unwrap();
+            let secret = a.open_direct(&["aa".into()], now).unwrap();
             let (bad, good): (IpAddr, IpAddr) = (bad.parse().unwrap(), good.parse().unwrap());
             for _ in 0..20 {
-                assert!(a.pair_direct(&"00".repeat(16), "x", &Browser::new().public(), bad, now).is_err());
+                assert!(a.pair_begin(&"00".repeat(16), "x", &Browser::new().public(), bad, now).is_err());
             }
             assert!(Access::address_locked(&a.lock(), bad, now));
-            assert!(a.pair_direct(&secret, "x", &Browser::new().public(), good, now).is_ok(), "{good}");
+            assert!(a.pair_begin(&secret, "x", &Browser::new().public(), good, now).is_ok(), "{good}");
         }
     }
 
@@ -1462,7 +1785,7 @@ pub(crate) mod tests {
         let (b, c) = (paired(&a).await, paired(&a).await);
         let now = Instant::now();
         let (tb, tc) = (b.login(&a, PW, now).await.unwrap(), c.login(&a, PW, now).await.unwrap());
-        a.sign_out(&b.id);
+        let _ = a.sign_out(&b.id);
         assert!(a.session(&tb, now).is_none() && a.session(&tc, now).is_some());
         assert!(b.login(&a, PW, now).await.is_ok(), "still paired");
     }

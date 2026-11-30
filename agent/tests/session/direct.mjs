@@ -59,7 +59,8 @@ check('and in short later', await ev(`!(${on('guide')}) && !(${on('pitch')}) && 
 check('the link is out of the address bar', await ev('location.hash') === '');
 check('GitHub is not told what the link says', asked.every((u) => !u.includes('#') && !u.includes('?')));
 const { pending } = await ctl({ cmd: 'pending' });
-check('the same number on both', await text('number') === pending?.check);
+check('the same number on both', await text('number') === pending?.check && /^[0-9]{6}$/.test(pending.check));
+check('the link says how it is paired', JSON.parse(Buffer.from(link.split('#')[1], 'base64url')).v === 2);
 await ctl({ cmd: 'answer', check: pending.check, accept: true });
 check('in, without a password', await until(PICTURE), await text('state'));
 check('nothing of it is over the picture', await ev(`[[10,10],[640,700],[1270,400]].every(([x,y])=>!!document.elementFromPoint(x,y).closest('#session'))&&document.documentElement.scrollHeight<=innerHeight`)); await sleep(500); await shot('session');
@@ -207,11 +208,11 @@ await c('WebAuthn.setUserVerified', { authenticatorId: finger, isUserVerified: t
 await pressOn('usePasskey'); check('passkey: again, by its button', await until(PICTURE), await text('message'));
 // What it answered is of no use a second time.
 const replayed = await ev(`(async () => {
-  const { Direct } = await import('./way.js'); const pk = await import('./passkey.js');
+  const { Direct } = await import('./way.js'); const pk = await import('./passkey.js'); const { message } = await import('./bind.js');
   const me = (await new Promise((r) => { const o = indexedDB.open('pholink', 1); o.onsuccess = () => { const q = o.result.transaction('device').objectStore('device').getAll(); q.onsuccess = () => { o.result.close(); r(q.result); }; }; }))[0];
   const hex = (b) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('');
-  const login = async (d, nonce, said) => { const signature = hex(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, me.key, new TextEncoder().encode(['pholink login v1', d.origin, me.cert, me.id, nonce].join(String.fromCharCode(10))))); return !!(await d.ask('login', { device: me.id, nonce, signature, passkey: said })); };
-  const d = new Direct(me); const nonce = await d.nonce(); const said = await pk.answer({ origin: d.origin, cert: me.cert, device: me.id, nonce }, new AbortController().signal);
+  const login = async (d, nonce, said) => { const signature = hex(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, me.key, new TextEncoder().encode(message('login', { origin: d.origin, cert: me.cert, device: me.id, nonce, bind: me.bind })))); return !!(await d.ask('login', { device: me.id, nonce, signature, passkey: said })); };
+  const d = new Direct(me); const nonce = await d.nonce(); const said = await pk.answer({ origin: d.origin, cert: me.cert, device: me.id, nonce, bind: me.bind }, new AbortController().signal);
   const out = [await login(d, await d.nonce(), said), await login(d, nonce, said)]; d.close();
   const e = new Direct(me); out.push(await login(e, nonce, said), await login(e, await e.nonce(), undefined)); e.close(); return out.join();
 })()`);
@@ -243,7 +244,7 @@ const stolen = await ev(`(async () => {
   const { Direct } = await import('./way.js');
   const all = await new Promise((r) => { const o = indexedDB.open('pholink', 1); o.onsuccess = () => { const q = o.result.transaction('device').objectStore('device').getAll(); q.onsuccess = () => { o.result.close(); r(q.result); }; }; });
   const seen = []; const before = Direct.prototype.ask; let token;
-  Direct.prototype.ask = function (op, f) { if (op === 'resume') { token = f.token; seen.push(!!f.signature); } return before.call(this, op, f); };
+  Direct.prototype.ask = function (op, f) { if (op === 'resume') { token = f.token; window.tokenOfTest = token; seen.push(!!f.signature); } return before.call(this, op, f); };
   used.close(); for (let i = 0; i < 50 && !token; i++) await new Promise((r) => setTimeout(r, 200));
   Direct.prototype.ask = before;
   const d = new Direct(all[0]); const alone = await d.ask('resume', { token }); d.close();
@@ -254,6 +255,13 @@ const stolen = await ev(`(async () => {
 })()`);
 check('a session goes on with the key, and not without', stolen === '{"signed":[true],"alone":null,"other":null}', stolen);
 check('and this browser is in', await until(PICTURE));
+// Nor is it a cookie at the page the computer serves itself.
+const token = await ev('tokenOfTest');
+const https = await import('node:https');
+const cookie = (path, headers = {}) => new Promise((r) => { const q = https.request({ host: '127.0.0.1', port: 16868, path, rejectUnauthorized: false, headers: { Cookie: `__Host-lm=${token}`, Origin: 'https://127.0.0.1:16868', ...headers } }, (a) => { a.resume(); r(a.statusCode); }); q.on('upgrade', (a, so) => { so.destroy(); r(a.statusCode); }); q.on('error', () => r('error')); q.end(); });
+const doors = [await cookie('/api/session'), await cookie('/ws', { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==' })];
+check('its token opens the other door neither', /^[0-9a-f]{64}$/.test(token) && doors.join() === '401,401', `${doors.join()} ${token}`);
+check('the pairing has a binding', await until(PICTURE) && /^[0-9a-f]{64}$/.test(await ev(`(async()=>{const b=await new Promise(r=>{const o=indexedDB.open('pholink',1);o.onsuccess=()=>r(o.result)});const a=await new Promise(r=>{const q=b.transaction('device').objectStore('device').getAll();q.onsuccess=()=>r(q.result)});b.close();return a[0].bind})()`)));
 // A browser that refuses what it is offered.
 await ev(`(()=>{window.wasSet=RTCPeerConnection.prototype.setRemoteDescription;RTCPeerConnection.prototype.setRemoteDescription=function(){return Promise.reject(new Error('refused'))};const q=document.getElementById('quality');q.dispatchEvent(new Event('change'))})()`);
 check('a format that is refused is said to be', await until(`document.getElementById('state').textContent.length>20`), await text('state'));

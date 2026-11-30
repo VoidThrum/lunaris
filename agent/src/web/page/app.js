@@ -4,9 +4,9 @@ import { t, language } from './text.js';
 import { DIRECT, Direct, Served, Unreachable, localNetwork, readLink, readPlace } from './way.js';
 import { Viewer } from './viewer.js';
 import * as passkey from './passkey.js';
+import { agreed, hex, message, oldNumber, ownHashes, owners } from './bind.js';
 
 const $ = (id) => document.getElementById(id);
-const hex = (buffer) => [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, '0')).join('');
 const say = (text) => { $('message').textContent = text; };
 const show = (id) => {
   for (const s of ['home', 'wait', 'none', 'pair', 'check', 'login', 'in']) $(s).hidden = s !== id;
@@ -85,9 +85,8 @@ const newKey = async () => {
 
 /** Shows the number and waits for the person at the computer. Worked out
  *  here, from the key made here. */
-const accepted = async (w, request, publicKey, code, mine) => {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`pholink pair v1\n${publicKey}\n${code}`));
-  $('number').textContent = String(new DataView(digest).getUint32(0) % 1000000).padStart(6, '0');
+const accepted = async (w, request, number, mine) => {
+  $('number').textContent = number;
   still(mine);
   show('check');
   for (const until = Date.now() + 600000; mine === turn && Date.now() < until;) {
@@ -105,7 +104,7 @@ const signIn = async (w, who, proof, mine, made) => {
   const nonce = made ?? await w.nonce();
   still(mine);
   if (!nonce) return null;
-  const text = `pholink login v1\n${w.origin}\n${who.cert}\n${who.id}\n${nonce}`;
+  const text = message('login', { origin: w.origin, cert: who.cert, device: who.id, nonce, bind: who.bind });
   const signature = hex(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, who.key, new TextEncoder().encode(text)));
   still(mine);
   return w.login({ device: who.id, nonce, signature, ...proof });
@@ -131,7 +130,7 @@ const askPassword = (text = '') => {
 const byPasskey = async (w, who, mine) => {
   const nonce = await w.nonce();
   still(mine);
-  const said = nonce && await passkey.answer({ origin: w.origin, cert: who.cert, device: who.id, nonce }, touch.signal);
+  const said = nonce && await passkey.answer({ origin: w.origin, cert: who.cert, device: who.id, nonce, bind: who.bind }, touch.signal);
   still(mine);
   if (!said) { askPassword(t('Chưa nhận được vân tay. Thử lại, hoặc nhập mật khẩu.')); return; }
   const about = await signIn(w, who, { passkey: said }, mine, nonce);
@@ -197,13 +196,24 @@ const byLink = async (link, mine) => {
   }
   const { key, publicKey } = await newKey();
   still(mine);
-  const asked = await w.pairLink(secret, browserName(), publicKey);
-  const status = asked && await accepted(w, asked.request, publicKey, secret, mine);
+  const asked = await w.pairLink(secret, browserName(), publicKey, link.version);
+  still(mine);
+  // The certificates are the link's, which the browser held the computer to.
+  const both = asked && link.version === 2
+    ? await agreed({ publicKey, secret, certs: link.hashes }, asked, (theirs) => w.reveal(asked.request, theirs))
+    : asked && { number: await oldNumber(publicKey, secret), bind: '' };
+  still(mine);
+  const status = both && await accepted(w, asked.request, both.number, mine);
   still(mine);
   if (!status) { await begin(asked ? t('Máy kia đã từ chối, hoặc hết giờ.') : t('Link đã dùng, hết hạn hoặc sai. Xin link mới từ máy kia.')); return; }
-  const who = { id: status.device, cert: status.cert, key };
+  // (The certificate the digits were of, not one that is said afterwards.)
+  const who = { id: status.device, cert: link.version === 2 ? asked.cert : status.cert, key, bind: both.bind };
   if (DIRECT) {
-    Object.assign(who, { place: crypto.randomUUID(), name: link.name, addresses: link.addresses, port: link.port, hashes: link.hashes });
+    const others = (await all()).filter((m) => !same(m, link));
+    still(mine);
+    // (Two of one name are told apart: what a computer is called is its word.)
+    const name = others.some((m) => m.name === link.name) ? `${link.name} (${link.addresses[0]})` : link.name;
+    Object.assign(who, { place: crypto.randomUUID(), name, addresses: link.addresses, port: link.port, hashes: link.hashes });
     // Paired again: in the place of the old one. The same computer is who has
     // a certificate of it, which the browser just checked; not who says so.
     for (const old of await all()) if (same(old, link)) await forget(old);
@@ -219,14 +229,16 @@ const byLink = async (link, mine) => {
 
 /** Whether `who` is the computer a link names: by its certificates, all of
  *  them, not by what it calls itself. */
-const same = (who, link) => link.hashes.every((h) => who.hashes.includes(h));
+const same = (who, link) => owners([who], link.hashes).length > 0;
 
 /** A link that only says where a paired computer is now. Kept once the
  *  computer was reached there (the browser checked its certificate): such a
  *  link can come from anybody. */
 const newAddress = async (link, mine) => {
-  const who = (await all()).find((m) => same(m, link));
+  // (More than one: not for this page to guess which.)
+  const [who, more] = owners(await all(), link.hashes);
   still(mine);
+  if (more) { await begin(t('Link này hỏng. Xin link mới từ máy kia.')); return; }
   if (!who) { await begin(t('Trình duyệt này chưa được ghép với {0}. Ở máy đó, bấm “Cho máy khác điều khiển”.', link.name)); return; }
   const found = { ...who, addresses: link.addresses, port: link.port };
   const w = await reach(found, mine);
@@ -304,7 +316,7 @@ $('pair').addEventListener('submit', (e) => {
     const code = $('code').value.replace(/[\s-]/g, '').toUpperCase();
     $('pairPassword').value = '';
     $('code').value = '';
-    const status = asked && await accepted(w, asked.request, publicKey, code, mine);
+    const status = asked && await accepted(w, asked.request, await oldNumber(publicKey, code), mine);
     still(mine);
     if (!status) { await begin(asked ? t('Máy kia đã từ chối, hoặc hết giờ.') : WRONG()); return; }
     const who = { id: status.device, cert: status.cert, key };
@@ -375,7 +387,11 @@ const control = (w, who, about) => {
 const entered = async (w, who, about, mine) => {
   if (DIRECT) {
     // Where it is now, and the certificates to come.
-    const now = readPlace({ n: who.name, p: about.port, a: about.addresses, h: about.hashes });
+    // (Not those another computer here has: it would pass for that one.)
+    const others = (await all()).filter((m) => m.place !== who.place);
+    still(mine);
+    const hashes = Array.isArray(about.hashes) ? ownHashes(about.hashes, others) : [];
+    const now = readPlace({ n: who.name, p: about.port, a: about.addresses, h: hashes });
     const found = now ? { ...who, ...now } : who;
     await keep(found);
     still(mine);

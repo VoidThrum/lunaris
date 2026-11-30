@@ -430,8 +430,12 @@ pub(super) async fn line_out(out: &mut SendStream, text: &str) -> Result<(), ()>
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Ask {
-    /// What a link gives, or (with the password) a code typed from the screen.
-    Pair { id: u32, secret: String, name: String, public_key: String },
+    /// What a link gives; then the browser's number for this computer's.
+    PairBegin { id: u32, secret: String, name: String, public_key: String },
+    PairReveal { id: u32, request: String, nonce: String },
+    /// Of a page of before 0.9.6: that pairing can be relayed.
+    #[serde(alias = "pair")]
+    PairOld { id: u32, #[serde(rename = "secret")] _secret: String, #[serde(rename = "name")] _name: String, #[serde(rename = "public_key")] _key: String },
     Status { id: u32, request: String },
     Known { id: u32, device: String },
     Nonce { id: u32 },
@@ -446,7 +450,18 @@ enum Ask {
         #[serde(default)]
         signature: String,
     },
-    Logout { id: u32, token: String },
+    /// (`device` and what follows: it shows its key, so that it is forgotten
+    /// also when its session has ended.)
+    Logout {
+        id: u32,
+        token: String,
+        #[serde(default)]
+        device: String,
+        #[serde(default)]
+        nonce: String,
+        #[serde(default)]
+        signature: String,
+    },
     Login {
         id: u32,
         device: String,
@@ -470,10 +485,15 @@ async fn respond(shared: &Shared, ip: std::net::IpAddr, line: &str) -> (String, 
     let Ok(ask) = serde_json::from_str::<Ask>(line) else { return (json!({ "error": "denied" }).to_string(), None) };
     let refused = |id: u32| json!({ "id": id, "error": "denied" });
     let (answer, token): (Value, _) = match ask {
-        Ask::Pair { id, secret, name, public_key } => match access.pair_direct(&secret, &name, &public_key, ip, now) {
-            Ok((request, _)) => (json!({ "id": id, "request": request }), None),
+        Ask::PairBegin { id, secret, name, public_key } => match access.pair_begin(&secret, &name, &public_key, ip, now) {
+            Ok((request, commitment)) => (json!({ "id": id, "request": request, "commitment": commitment, "cert": access.cert }), None),
             Err(_) => (refused(id), None),
         },
+        Ask::PairReveal { id, request, nonce } => match access.pair_reveal(&request, &nonce, now) {
+            Ok(nonce) => (json!({ "id": id, "nonce": nonce }), None),
+            Err(_) => (refused(id), None),
+        },
+        Ask::PairOld { id, .. } => (refused(id), None),
         Ask::Status { id, request } => match access.pair_status(&request, now) {
             PairStatus::Waiting => (json!({ "id": id, "state": "waiting" }), None),
             PairStatus::Refused => (json!({ "id": id, "state": "refused" }), None),
@@ -486,12 +506,16 @@ async fn respond(shared: &Shared, ip: std::net::IpAddr, line: &str) -> (String, 
                 let mut answer = shared.web.about(&device.id);
                 answer["id"] = json!(id);
                 answer["bound"] = json!(true);
+                answer["signout"] = json!(true);
                 (answer, Some((token, device.id)))
             }
             Err(_) => (refused(id), None),
         },
-        Ask::Logout { id, token } => {
+        Ask::Logout { id, token, device, nonce, signature } => {
             access.logout(&token);
+            if !device.is_empty() && access.sign_out_signed(&device, &nonce, &signature, PAGE_ORIGIN, unix_now()).is_err() {
+                return (refused(id).to_string(), None);
+            }
             (json!({ "id": id }), None)
         }
         Ask::Login { id, device, nonce, signature, password, ticket, passkey, remember } => {
@@ -506,6 +530,7 @@ async fn respond(shared: &Shared, ip: std::net::IpAddr, line: &str) -> (String, 
                     }
                     // Coming back takes a signature (way.js).
                     answer["bound"] = json!(true);
+                answer["signout"] = json!(true);
                     (answer, Some((token, device)))
                 }
                 Err(_) => (refused(id), None),
@@ -608,7 +633,7 @@ mod tests {
     }
 
     fn pair(secret: &str, b: &Browser) -> Value {
-        json!({ "op": "pair", "id": 1, "secret": secret, "name": "Chrome", "public_key": b.public() })
+        json!({ "op": "pair_begin", "id": 1, "secret": secret, "name": "Chrome", "public_key": b.public() })
     }
 
     async fn hears(rx: &mut mpsc::UnboundedReceiver<SignalingMessage>) -> Option<SignalingMessage> {
@@ -621,8 +646,15 @@ mod tests {
         let mut page = s.page().await;
         let mut b = Browser::new();
         assert_eq!(page.ask(pair(&"00".repeat(16), &b)).await["error"], "denied", "no link was made");
-        let secret = s.web.access.open_direct(Instant::now()).unwrap();
-        let request = page.ask(pair(&secret, &b)).await["request"].as_str().unwrap().to_string();
+        let secret = s.web.access.open_direct(&["aa".into()], Instant::now()).unwrap();
+        let old = json!({ "op": "pair", "id": 9, "secret": secret, "name": "Chrome", "public_key": b.public() });
+        assert_eq!(page.ask(old).await, json!({ "id": 9, "error": "denied" }), "a page of before is told, and uses nothing up");
+        let begun = page.ask(pair(&secret, &b)).await;
+        assert_eq!(begun["cert"], s.web.access.cert.as_str());
+        let request = begun["request"].as_str().unwrap().to_string();
+        assert_eq!(page.ask(json!({ "op": "pair_reveal", "id": 5, "request": request, "nonce": "x" })).await["error"], "denied");
+        let ours = page.ask(json!({ "op": "pair_reveal", "id": 6, "request": request, "nonce": "00".repeat(32) })).await["nonce"].as_str().unwrap().to_string();
+        b.bind = super::super::access::tests::bind_of(&b, &secret, &s.web.access.cert, &["aa".into()], &"00".repeat(32), &ours);
         assert_eq!(page.ask(pair(&secret, &Browser::new())).await["error"], "denied", "once");
         assert_eq!(page.ask(json!({ "op": "status", "id": 3, "request": request })).await["state"], "waiting");
         let pending = s.web.access.pending(Instant::now()).unwrap();
@@ -660,7 +692,7 @@ mod tests {
         let other = paired(&s.web.access).await;
         assert_eq!(page.ask(resume(&other, &token)).await["error"], "denied", "another device's");
         assert_eq!(page.ask(resume(&b, &token)).await["computer"], "den-pc");
-        s.web.access.sign_out(&b.id);
+        s.web.access.sign_out(&b.id).unwrap();
         page.gone().await;
         let mut page = s.page().await;
         assert_eq!(page.ask(resume(&b, &token)).await["error"], "denied");
@@ -728,24 +760,24 @@ mod tests {
         let s = site().await;
         let a = &s.web.access;
         let now = Instant::now();
-        let secret = a.open_direct(now).unwrap();
+        let secret = a.open_direct(&["aa".into()], now).unwrap();
         let ip = "192.168.1.5".parse().unwrap();
         assert!(a.pair_link(&secret, "x", &Browser::new().public(), ip, ip, true, now).is_err());
         assert!(a.pair(&secret, PW, "x", &Browser::new().public(), ip, now).await.is_err());
         assert!(!a.pairing_open(now), "strangers are not told");
         // And the other way round.
         let other = a.open_link(&[ip], true, now).unwrap();
-        assert!(a.pair_direct(&other[0].1, "x", &Browser::new().public(), ip, now).is_err());
-        assert!(a.pair_direct(&secret, "x", &Browser::new().public(), ip, now).is_err(), "replaced");
-        let secret = a.open_direct(now).unwrap();
-        assert!(a.pair_direct(&secret, "x", &Browser::new().public(), ip, now + Duration::from_secs(600)).is_err(), "late");
+        assert!(a.pair_begin(&other[0].1, "x", &Browser::new().public(), ip, now).is_err());
+        assert!(a.pair_begin(&secret, "x", &Browser::new().public(), ip, now).is_err(), "replaced");
+        let secret = a.open_direct(&["aa".into()], now).unwrap();
+        assert!(a.pair_begin(&secret, "x", &Browser::new().public(), ip, now + Duration::from_secs(600)).is_err(), "late");
         let stranger = "192.168.9.9".parse().unwrap();
         for _ in 0..100 {
-            assert!(a.pair_direct(&"00".repeat(16), "x", &Browser::new().public(), stranger, now).is_err());
+            assert!(a.pair_begin(&"00".repeat(16), "x", &Browser::new().public(), stranger, now).is_err());
         }
-        assert!(a.pair_direct(&secret, "x", &Browser::new().public(), stranger, now).is_err(), "locked");
+        assert!(a.pair_begin(&secret, "x", &Browser::new().public(), stranger, now).is_err(), "locked");
         a.close_pairing();
-        assert!(a.pair_direct(&secret, "x", &Browser::new().public(), ip, now).is_err(), "closed");
+        assert!(a.pair_begin(&secret, "x", &Browser::new().public(), ip, now).is_err(), "closed");
     }
 
     #[tokio::test]
@@ -840,7 +872,7 @@ mod tests {
         assert!(s.web.access.link_open(Instant::now()));
         // Made while somebody is being invited, it takes nothing from them.
         answer(&s.web, Request::Address);
-        assert!(s.web.access.pair_direct(invite["s"].as_str().unwrap(), "x", &Browser::new().public(), "192.168.1.5".parse().unwrap(), Instant::now()).is_ok());
+        assert!(s.web.access.pair_begin(invite["s"].as_str().unwrap(), "x", &Browser::new().public(), "192.168.1.5".parse().unwrap(), Instant::now()).is_ok());
     }
 
     #[tokio::test]

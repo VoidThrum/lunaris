@@ -96,8 +96,9 @@ fn sha256(data: &[u8]) -> Vec<u8> {
 }
 
 /// What it has to have signed: for this computer, this device, this once.
-pub fn challenge(origin: &str, cert: &str, device: &str, nonce: &str) -> String {
-    B64.encode(sha256(format!("pholink passkey v1\n{origin}\n{cert}\n{device}\n{nonce}").as_bytes()))
+/// (`access::passkey_message`)
+pub fn challenge(message: &str) -> String {
+    B64.encode(sha256(message.as_bytes()))
 }
 
 /// Whether `key` answered `challenge` at `origin`, with the person there
@@ -158,7 +159,7 @@ pub(crate) mod tests {
     #[test]
     fn only_the_verified_person_at_this_page_answers() {
         let (p, other) = (Phone::new(), Phone::new());
-        let c = challenge(ORIGIN, "cert", "device", "nonce");
+        let c = challenge("this");
         let says = |client: String, rp: &str, flags: u8| verify(&p.key(), &p.answers_as(&client, rp, flags), &c, ORIGIN);
         assert!(verify(&p.key(), &p.answers(&c), &c, ORIGIN));
         assert!(says(client(&c, ORIGIN, "webauthn.get", r#","more":1"#), RP, 0x1d), "what is unknown is let be");
@@ -170,7 +171,7 @@ pub(crate) mod tests {
         assert!(!says(client(&c, ORIGIN, "webauthn.get", ""), "evil.example", 5));
         assert!(!says(client(&c, ORIGIN, "webauthn.get", r#","topOrigin":"https://evil.example""#), RP, 5));
         assert!(!says(client(&c, ORIGIN, "webauthn.get", "").replace("false", "true"), RP, 5));
-        for wrong in [challenge(ORIGIN, "cert2", "device", "nonce"), challenge(ORIGIN, "cert", "device2", "nonce"), challenge(ORIGIN, "cert", "device", "nonce2"), challenge("x", "cert", "device", "nonce")] {
+        for wrong in [challenge("that"), String::new(), c.to_lowercase() + "x"] {
             assert!(!says(client(&wrong, ORIGIN, "webauthn.get", ""), RP, 5));
         }
         // Nonsense of any kind.

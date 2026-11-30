@@ -4,7 +4,7 @@
 
 export const DIRECT = location.origin === 'https://voidthrum.github.io';
 
-const hex = (buffer) => [...new Uint8Array(buffer)].map((b) => b.toString(16).padStart(2, '0')).join('');
+import { hex, local, message } from './bind.js';
 
 /** Nobody answers; `null` results mean the computer said no. */
 export class Unreachable extends Error {}
@@ -162,7 +162,9 @@ export class Direct {
 
   async ask(op, fields) { return (await this.wire()).ask(op, fields); }
 
-  pairLink(secret, name, key) { return this.ask('pair', { secret, name, public_key: key }); }
+  /** `version`: what the link says (a computer before 0.9.6: nothing). */
+  pairLink(secret, name, key, version) { return this.ask(version === 2 ? 'pair_begin' : 'pair', { secret, name, public_key: key }); }
+  reveal(request, nonce) { return this.ask('pair_reveal', { request, nonce }).then((r) => r?.nonce); }
   status(request) { return this.ask('status', { request }); }
   /** `passkey`: what this device may do there with one (an older PhoLink
    *  knows none). */
@@ -182,13 +184,16 @@ export class Direct {
    *  out of a page is worth nothing elsewhere. (An older PhoLink takes none.) */
   async proof() {
     if (!this.about?.bound) return {};
-    const { id, cert, key } = this.computer;
-    const bytes = (text) => new TextEncoder().encode(text);
+    const of = hex(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(this.token)));
+    return this.signed('resume', [of]);
+  }
+
+  async signed(what, more) {
+    const { id: device, cert, key, bind } = this.computer;
     const { nonce } = await this.ask('nonce') ?? {};
     if (!nonce) return {};
-    const of = hex(await crypto.subtle.digest('SHA-256', bytes(this.token)));
-    const text = `pholink resume v1\n${this.origin}\n${cert}\n${id}\n${nonce}\n${of}`;
-    return { nonce, signature: hex(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, bytes(text))) };
+    const text = message(what, { origin: this.origin, cert, device, nonce, bind, more });
+    return { nonce, signature: hex(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, key, new TextEncoder().encode(text))) };
   }
 
   entered(about) {
@@ -221,7 +226,11 @@ export class Direct {
     this.drop();
     const token = this.token;
     this.token = null;
-    if (token) await this.ask('logout', { token }).catch(() => {});
+    if (!token) return;
+    // (With the key: so that it is forgotten there also when the session has
+    // ended already.)
+    const proof = this.about?.signout === true ? { device: this.computer.id, ...await this.signed('logout').catch(() => ({})) } : {};
+    await this.ask('logout', { token, ...(proof.signature && proof) }).catch(() => {});
   }
 
   async connect(message, closed) {
@@ -242,7 +251,7 @@ export class Direct {
  *  computer itself says it; null for anything else. */
 export const readPlace = ({ n, p, a, h }) => {
   const good = typeof n === 'string' && Number.isInteger(p) && p > 0 && p < 65536
-    && Array.isArray(a) && a.length > 0 && a.length <= 16 && a.every((x) => typeof x === 'string' && /^[0-9a-fA-F.:]{2,45}$/.test(x))
+    && Array.isArray(a) && a.length > 0 && a.length <= 16 && a.every((x) => typeof x === 'string' && /^[0-9a-fA-F.:]{2,45}$/.test(x) && local(x))
     && Array.isArray(h) && h.length > 0 && h.length <= 128 && h.every((x) => typeof x === 'string' && /^[0-9a-f]{64}$/.test(x));
   return good ? { name: n.slice(0, 64), port: p, addresses: a, hashes: h } : null;
 };
@@ -255,6 +264,6 @@ export const readLink = (hash) => {
     const place = readPlace(link);
     // Without a secret it only says where a computer is now.
     if (place && link.s === undefined) return { ...place, secret: null };
-    return place && /^[0-9a-f]{32}$/.test(link.s) ? { ...place, secret: link.s } : null;
+    return place && /^[0-9a-f]{32}$/.test(link.s) ? { ...place, secret: link.s, version: link.v === 2 ? 2 : 1 } : null;
   } catch { return null; }
 };

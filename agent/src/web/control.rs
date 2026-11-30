@@ -108,9 +108,9 @@ pub fn answer(web: &Web, request: Request) -> Value {
             // the link is opened).
             let hashes: Vec<String> = certs.hashes(super::access::unix_now()).into_iter().take(3).collect();
             let ips: Vec<String> = ips.iter().take(super::listener::MAX_ADDRESSES_TOLD).map(|ip| ip.to_string()).collect();
-            let mut link = json!({ "n": web.computer, "p": port, "a": ips, "h": hashes });
+            let mut link = json!({ "n": web.computer, "p": port, "a": ips, "h": &hashes, "v": 2 });
             if matches!(request, Request::Invite) {
-                match web.access.open_direct(now) {
+                match web.access.open_direct(&hashes, now) {
                     Ok(secret) => link["s"] = json!(secret),
                     Err(e) => return json!({ "error": e }),
                 }
@@ -195,11 +195,13 @@ pub fn answer(web: &Web, request: Request) -> Value {
         }
         Request::Disconnect => {
             // Also the one whose terminal waits for a lost connection.
+            let mut saved = Ok(());
             for device in [web.controller.device(), web.terminal.device()].into_iter().flatten() {
-                web.access.sign_out(&device);
+                saved = saved.and(web.access.sign_out(&device));
             }
             web.terminal.close("closed");
-            json!({ "ok": true })
+            // (It is over either way. After a restart its passkey may not be.)
+            done(saved)
         }
         Request::Status => {
             let known = web.access.devices();
