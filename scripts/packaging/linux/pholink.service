@@ -14,6 +14,10 @@ PartOf=graphical-session.target
 [Service]
 Type=simple
 ExecStart=/usr/bin/pholink --cli
+# A terminal in the browser gets a cgroup of its own in this service's, so
+# that closing it ends all that was started there. pids only: nothing is
+# shared out otherwise than without it.
+Delegate=pids
 # always: a stray kill brings it back; `systemctl stop` still stops it.
 Restart=always
 RestartSec=5

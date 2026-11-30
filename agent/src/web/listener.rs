@@ -2959,6 +2959,136 @@ mod tests {
             crate::approval::detach();
         }
 
+        /// Something deaf in a session of its own: it takes a while to end.
+        async fn deaf(r: &mut Run) -> String {
+            let pid = run(&mut r.ws, "setsid sh -c 'trap \"\" HUP; echo $$; exec sleep 60 >/dev/null 2>&1' & sleep 0.3").await;
+            assert!(alive(pid.trim()), "{pid}");
+            pid.trim().to_string()
+        }
+
+        #[tokio::test]
+        async fn closing_now_waits_also_for_what_is_being_closed() {
+            for closing in [false, true] {
+                let mut r = with(Allowed::Always).await;
+                opened(&mut r).await;
+                let pid = deaf(&mut r).await;
+                if closing {
+                    r.s.web.terminal.close("closed");
+                }
+                let began = std::time::Instant::now();
+                r.s.web.terminal.close_now();
+                assert!(!alive(&pid), "closing: {closing}");
+                assert!(began.elapsed() < Duration::from_secs(7));
+            }
+        }
+
+        #[tokio::test]
+        async fn none_is_opened_once_the_program_is_to_be_replaced() {
+            // (Alone in its process: the terminal of this program is one.)
+            if std::env::var_os("TERMINAL_TEST_INNER").is_none() {
+                let text = inner("none_is_opened_once", "1");
+                return assert!(text.contains("1 passed"), "{text}");
+            }
+            assert!(!crate::web::terminal::busy());
+            let mut r = with(Allowed::Always).await;
+            r.s.web.terminal.is_this();
+            assert!(!crate::web::terminal::busy());
+            opened(&mut r).await;
+            let pid = deaf(&mut r).await;
+            assert!(crate::web::terminal::busy());
+            r.s.web.terminal.close("closed");
+            assert!(crate::web::terminal::busy(), "also while it is being closed");
+            tokio::task::spawn_blocking(crate::web::terminal::stop).await.unwrap();
+            assert!(!alive(&pid) && !crate::web::terminal::busy());
+            while status(&mut r.ws).await != "ended closed" {}
+            tokio::time::sleep(Duration::from_millis(1100)).await;
+            say(&mut r.ws, term("open", "")).await;
+            assert_eq!(status(&mut r.ws).await, "refused busy");
+            crate::web::terminal::go_on();
+            opened(&mut r).await;
+        }
+
+        fn inner(name: &str, what: &str) -> String {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([name, "--nocapture", "--test-threads=1"])
+                .env("TERMINAL_TEST_INNER", what)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+        }
+
+        /// Started again by exec: in the new program nothing of it is left.
+        #[tokio::test]
+        async fn a_restart_closes_it_first() {
+            let again = std::env::var("TERMINAL_TEST_AGAIN");
+            if let Ok(pid) = again {
+                return println!("after: {}", alive(&pid));
+            }
+            let Ok(what) = std::env::var("TERMINAL_TEST_INNER") else {
+                let text = inner("a_restart_closes_it_first", "restart");
+                return assert!(text.contains("after: false"), "{text}");
+            };
+            assert_eq!(what, "restart");
+            let mut r = with(Allowed::Always).await;
+            r.s.web.terminal.is_this();
+            opened(&mut r).await;
+            let pid = deaf(&mut r).await;
+            updater::restart::set_relaunch_env("TERMINAL_TEST_AGAIN", &pid);
+            tokio::task::spawn_blocking(crate::approval::restart_agent).await.unwrap();
+        }
+
+        /// The program's file is replaced while a terminal is open: it is
+        /// waited for, and what is left when it is closed is closed first.
+        #[tokio::test]
+        async fn an_upgrade_waits_for_it() {
+            use crate::web::terminal::{busy, go_on, stop};
+            use std::os::unix::fs::PermissionsExt;
+            let Ok(dir) = std::env::var("TERMINAL_TEST_INNER") else {
+                for patient in ["1", ""] {
+                    let dir = std::env::temp_dir().join(format!("pholink-up-{}", std::process::id()));
+                    std::fs::create_dir_all(&dir).unwrap();
+                    std::fs::copy(std::env::current_exe().unwrap(), dir.join("old")).unwrap();
+                    // (Busy as long as a child another test is making has it open.)
+                    let out = loop {
+                        let out = std::process::Command::new(dir.join("old"))
+                            .args(["an_upgrade_waits_for_it", "--nocapture", "--test-threads=1"])
+                            .env("TERMINAL_TEST_INNER", &dir)
+                            .env("TERMINAL_TEST_PATIENT", patient)
+                            .output();
+                        match out {
+                            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => std::thread::sleep(Duration::from_millis(10)),
+                            out => break out.unwrap(),
+                        }
+                    };
+                    let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+                    let _ = std::fs::remove_dir_all(&dir);
+                    let new = text.find("new program").expect(&text);
+                    assert_eq!(text.find("stayed").is_some_and(|s| s < new), !patient.is_empty(), "{text}");
+                    assert!(text.contains("left: no"), "{text}");
+                }
+                return;
+            };
+            // (Without patience: as when it waited long enough.)
+            let patient = std::env::var("TERMINAL_TEST_PATIENT").is_ok_and(|p| !p.is_empty());
+            let busy: fn() -> bool = if patient { busy } else { || false };
+            let dir = std::path::PathBuf::from(dir);
+            let mut r = with(Allowed::Always).await;
+            r.s.web.terminal.is_this();
+            opened(&mut r).await;
+            let pid = deaf(&mut r).await;
+            updater::restart::watch_executable(Duration::from_millis(50), updater::restart::Open { busy, stop, go_on });
+            let script = format!("#!/bin/sh\necho new program\ngrep -q '^State:.[^Z]' /proc/{pid}/status 2>/dev/null && echo left: yes || echo left: no\n");
+            std::fs::write(dir.join("new"), script).unwrap();
+            std::fs::set_permissions(dir.join("new"), std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::rename(dir.join("new"), dir.join("old")).unwrap();
+            tokio::time::sleep(Duration::from_millis(1000)).await;
+            assert!(alive(&pid));
+            println!("stayed");
+            r.s.web.terminal.close("closed");
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            panic!("not started again");
+        }
+
         #[tokio::test]
         async fn nonsense_does_nothing() {
             let mut r = with(Allowed::Always).await;

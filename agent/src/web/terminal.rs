@@ -6,7 +6,8 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -26,6 +27,9 @@ const MAX_INPUT: usize = 8 * 1024;
 /// A device that was not let in is not asked about again at once.
 const ASK_AGAIN: Duration = Duration::from_secs(30);
 const ASK_AGAIN_MAX: Duration = Duration::from_secs(3600);
+/// Before this program is replaced: for what is being killed. (A shell that
+/// ended by itself has a second to say its last, and 2.6 to be killed.)
+const REPLACED: Duration = Duration::from_secs(6);
 /// New shells: one in this time.
 const APART: Duration = Duration::from_secs(1);
 
@@ -52,8 +56,10 @@ struct Held {
 #[derive(Default)]
 struct State {
     held: Option<Held>,
-    /// Shells being killed: by their tag, so no new one may start meanwhile.
+    /// Shells being killed: no new one starts meanwhile.
     ending: u32,
+    /// The program is about to be replaced: no new one starts any more.
+    stopping: bool,
     asking: bool,
     started: Option<Instant>,
     refused: HashMap<String, (u32, Instant)>,
@@ -62,12 +68,64 @@ struct State {
 #[derive(Default)]
 pub struct Terminal {
     state: Arc<Mutex<State>>,
-    /// Marks what our shells start, also after a restart of this program.
-    tag: std::sync::OnceLock<String>,
+    /// Where the shells there are are noted, for the next run (shell.rs).
+    notes: OnceLock<PathBuf>,
 }
 
 fn lock(state: &Mutex<State>) -> std::sync::MutexGuard<'_, State> {
     state.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The terminal of this program, for what restarts it.
+static THIS: Mutex<Weak<Mutex<State>>> = Mutex::new(Weak::new());
+
+fn this() -> Option<Arc<Mutex<State>>> {
+    THIS.lock().unwrap_or_else(|p| p.into_inner()).upgrade()
+}
+
+/// A terminal is open, or just being closed: an upgrade may run in it.
+pub fn busy() -> bool {
+    this().is_some_and(|state| {
+        let state = lock(&state);
+        state.held.is_some() || state.ending > 0
+    })
+}
+
+/// Before this program is replaced (exec closes nothing by itself): closes the
+/// terminal, waits for that for a bounded time, and lets none be opened.
+pub fn stop() {
+    if let Some(state) = this() {
+        lock(&state).stopping = true;
+        end_all(&state);
+    }
+}
+
+/// It was not replaced after all.
+pub fn go_on() {
+    if let Some(state) = this() {
+        lock(&state).stopping = false;
+    }
+}
+
+fn end_all(state: &Arc<Mutex<State>>) {
+    let until = Instant::now() + REPLACED;
+    let held = {
+        let mut state = lock(state);
+        let held = state.held.take();
+        state.ending += u32::from(held.is_some());
+        held
+    };
+    if let Some(held) = held {
+        let _ended = Ending(state.clone());
+        if let Some((_, attach, tx)) = &held.shown {
+            held.shell.detach(*attach);
+            let _ = tx.send(message("ended", "closed", b"", 0));
+        }
+        held.shell.kill();
+    }
+    while lock(state).ending > 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn message(action: &str, status: &str, data: &[u8], n: u64) -> SignalingMessage {
@@ -98,15 +156,14 @@ pub enum Next {
 }
 
 impl Terminal {
-    /// `name`: of this installation, so that another one's shells are not ours.
-    pub fn set_tag(&self, name: &str) {
-        let digest = ring::digest::digest(&ring::digest::SHA256, name.as_bytes());
-        let _ = self.tag.set(crate::pairing::to_hex(&digest.as_ref()[..16]));
+    /// `dir`: of the settings.
+    pub fn keep_notes_in(&self, dir: &std::path::Path) {
+        let _ = self.notes.set(dir.join("terminal.json"));
     }
 
-    /// Of tests: a tag that is nobody else's.
-    pub fn tag(&self) -> &str {
-        self.tag.get_or_init(|| crate::pairing::to_hex(&crate::pairing::random_bytes(16)))
+    /// The one that `busy`, `stop` and `go_on` are about.
+    pub fn is_this(&self) {
+        *THIS.lock().unwrap_or_else(|p| p.into_inner()) = Arc::downgrade(&self.state);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -268,12 +325,12 @@ impl Terminal {
             self.close("closed");
         }
         let mut state = self.lock();
-        if state.ending > 0 || state.held.is_some() || state.started.is_some_and(|at| at.elapsed() < APART) {
+        if state.stopping || state.ending > 0 || state.held.is_some() || state.started.is_some_and(|at| at.elapsed() < APART) {
             drop(state);
             return refused(from.tx, "busy");
         }
         state.started = Some(Instant::now());
-        let shell = match Shell::spawn(cols, rows, self.tag()) {
+        let shell = match Shell::spawn(cols, rows, self.notes.get().map(PathBuf::as_path)) {
             Ok(shell) => shell,
             Err(e) => {
                 drop(state);
@@ -315,12 +372,10 @@ impl Terminal {
         });
     }
 
-    /// As `close`, and waits until it is done (the program ends).
+    /// As `close`, and waits until it and those that were being closed are
+    /// gone (the program ends).
     pub fn close_now(&self) {
-        let held = self.lock().held.take();
-        if let Some(held) = held {
-            held.shell.kill();
-        }
+        end_all(&self.state);
     }
 
     /// Whether what is open may stay so; ends it if not.
@@ -407,11 +462,10 @@ fn show(held: &mut Held, from: &From<'_>, status: &str) {
     held.shown = Some((from.conn.into(), attach, tx));
 }
 
-/// Ends the shells of before a crash or an update of this program. Before any
-/// new one: it has the same tag.
+/// Ends the shells of before a crash or an update of this program.
 pub async fn sweep(web: &Web) {
-    let tag = web.terminal.tag().to_string();
-    let _ = tokio::task::spawn_blocking(move || super::shell::kill_tagged(&tag)).await;
+    let Some(notes) = web.terminal.notes.get().cloned() else { return };
+    let _ = tokio::task::spawn_blocking(move || super::shell::sweep(&notes)).await;
 }
 
 /// Runs as long as the agent does.
