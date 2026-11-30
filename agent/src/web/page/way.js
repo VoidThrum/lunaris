@@ -251,7 +251,14 @@ export class Direct {
     await this.ask('logout', { token, ...(proof.signature && proof) }).catch(() => {});
   }
 
-  async connect(message, closed) {
+  /** (One after the other: each takes the wire it opened.) */
+  connect(message, closed) {
+    const next = (this.connecting ?? Promise.resolve()).catch(() => {}).then(() => this.connectNow(message, closed));
+    this.connecting = next;
+    return next;
+  }
+
+  async connectNow(message, closed) {
     if (!await this.resume()) throw new Unreachable();
     const wire = this.open;
     this.ready = false;

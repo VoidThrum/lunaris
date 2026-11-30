@@ -48,7 +48,3 @@ export const local = (address) => {
 
 /** The computers a link with these certificates can be of. */
 export const owners = (all, hashes) => all.filter((m) => hashes.every((h) => m.hashes.includes(h)));
-
-/** `found`, without the certificates another computer here has: what it says
- *  of itself must not make it that one. */
-export const ownHashes = (found, all) => found.filter((h) => !all.some((m) => m.hashes.includes(h)));

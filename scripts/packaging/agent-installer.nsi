@@ -11,7 +11,6 @@
 ; added by an administrator, in the window or with pholink.exe --system pair.
 
 !include "MUI2.nsh"
-!include "FileFunc.nsh"
 
 !ifndef VERSION
   !define VERSION "0.0.0"
@@ -53,8 +52,6 @@ Unicode true
 ; stops it before copying and starts it again afterwards when it was running.
 Var ServiceWasRunning
 Var ServiceExisted
-; What was there before: a previous install, or somebody's folder.
-Var OldDir
 
 ; ---- Safe install / uninstall -------------------------------------------------
 ; The uninstaller removes only what the installer put there (install.log), never a
@@ -94,48 +91,6 @@ Function .onVerifyInstDir
   Call CheckInstDir
   StrCmp $InstDirOk 1 +2
     Abort
-FunctionEnd
-
-; Whose the folder on the stack is: "" for nobody else's than this computer's
-; (SYSTEM, Administrators, TrustedInstaller), and no way to somewhere else (a
-; junction); else what is wrong with it.
-Function NotOurs
-  Exch $R0
-  Push $R1
-  Push $R2
-  Push $R3
-  Push $R4
-  Push $R5
-  StrCpy $R5 "It cannot be told who owns it."
-  System::Call 'kernel32::GetFileAttributesW(w R0) i .R1'
-  StrCmp $R1 "-1" no_done
-  IntOp $R1 $R1 & 0x400
-  StrCmp $R1 0 no_link
-    StrCpy $R5 "It is a link to another folder."
-    Goto no_done
-  no_link:
-  ; SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION
-  System::Call 'advapi32::GetNamedSecurityInfoW(w R0, i 1, i 1, *p .R2, p 0, p 0, p 0, *p .R3) i .R1'
-  StrCmp $R1 0 0 no_done
-  System::Call 'advapi32::ConvertSidToStringSidW(p R2, *p .R4) i .R1'
-  StrCmp $R1 0 no_free
-  System::Call 'kernel32::lstrcpynW(w .R1, p R4, i 200) p'
-  System::Call 'kernel32::LocalFree(p R4) p'
-  StrCpy $R5 ""
-  StrCmp $R1 "S-1-5-18" no_free
-  StrCmp $R1 "S-1-5-32-544" no_free
-  StrCmp $R1 "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464" no_free
-  StrCpy $R5 "It belongs to somebody else ($R1)."
-  no_free:
-  System::Call 'kernel32::LocalFree(p R3) p'
-  no_done:
-  StrCpy $R0 $R5
-  Pop $R5
-  Pop $R4
-  Pop $R3
-  Pop $R2
-  Pop $R1
-  Exch $R0
 FunctionEnd
 
 ; Writes every file ("F|rel") and folder ("D|rel", after its contents) under
@@ -217,21 +172,38 @@ Section "PhoLink (service)" SecAgent
   StrCmp $InstDirOk 1 +3
     MessageBox MB_OK|MB_ICONSTOP "The install folder $INSTDIR is not empty and is not a previous install. Choose an empty folder." /SD IDOK
     Abort
+  ; Only below Program Files, where nobody but an administrator can have made
+  ; the folder, or one above it, beforehand: what is in it runs as SYSTEM.
+  ; (Looked at before anything is stopped.)
+  StrLen $0 "$PROGRAMFILES64\"
+  StrCpy $1 $INSTDIR $0
+  StrCmp $1 "$PROGRAMFILES64\" 0 dir_bad
+  StrCpy $0 0
+  dir_dots:
+    StrCpy $1 $INSTDIR 2 $0
+    StrCmp $1 "" dir_ok
+    StrCmp $1 ".." dir_bad
+    IntOp $0 $0 + 1
+    Goto dir_dots
+  dir_bad:
+    MessageBox MB_OK|MB_ICONSTOP "PhoLink runs as a service, so it has to be installed in a folder below $PROGRAMFILES64. If it was installed elsewhere before, uninstall it there first (its settings are kept)." /SD IDOK
+    Abort
+  dir_ok:
   ; Stop the agent service (if installed and running) so its files can be replaced.
   StrCpy $ServiceWasRunning 0
   StrCpy $ServiceExisted 0
-  nsExec::Exec '"$SYSDIR\sc.exe" query PhoLinkService'
+  nsExec::Exec 'sc query PhoLinkService'
   Pop $0
   StrCmp $0 0 0 +2
     StrCpy $ServiceExisted 1
-  nsExec::Exec '"$SYSDIR\net.exe" stop PhoLinkService'
+  nsExec::Exec 'net stop PhoLinkService'
   Pop $0
   StrCmp $0 0 0 svc_not_running
     StrCpy $ServiceWasRunning 1
   svc_not_running:
   ; Replace a running copy on upgrade.
-  nsExec::Exec '"$SYSDIR\taskkill.exe" /IM "${EXE}" /F'
-  nsExec::Exec '"$SYSDIR\taskkill.exe" /IM "pholink-helper.exe" /F'
+  nsExec::Exec 'taskkill /IM "${EXE}" /F'
+  nsExec::Exec 'taskkill /IM "pholink-helper.exe" /F'
 
   ; A first install: settings found already may be another user's plant (any
   ; user can create a folder there, and keep it open). Set aside, not used.
@@ -245,92 +217,15 @@ Section "PhoLink (service)" SecAgent
       Abort
   data_ok:
 
-  ; Whoever owns a folder above this one could put another in its place.
-  StrCpy $0 $INSTDIR 2
-  StrCmp $0 "\\" 0 +3
-    MessageBox MB_OK|MB_ICONSTOP "PhoLink runs as a service: install it on a drive of this computer." /SD IDOK
-    Abort
-  StrCpy $1 $INSTDIR
-  above:
-    ${GetParent} "$1" $1
-    StrCmp $1 "" above_done
-    StrCpy $2 $1
-    StrLen $3 $1
-    ; ("C:" is the folder one is in there.)
-    IntCmp $3 2 0 0 +2
-      StrCpy $2 "$1\"
-    Push $2
-    Call NotOurs
-    Pop $3
-    StrCmp $3 "" above
-      MessageBox MB_OK|MB_ICONSTOP "PhoLink cannot be installed in $INSTDIR: the folder $2 could be changed by somebody who is not an administrator. $3" /SD IDOK
-      Abort
-  above_done:
-
-  ; A folder that is there already is not used, whatever its rights are made
-  ; now: somebody may have made it, and keep it (or a file in it) open with
-  ; rights they had before. It is set aside, and a new one made. The parent of
-  ; what was installed before is an administrator's, as checked above.
-  StrCpy $OldDir ""
-  ClearErrors
-  FindFirst $0 $1 "$INSTDIR"
-  FindClose $0
-  StrCmp $1 "" dir_new
-    System::Call 'kernel32::GetTickCount()i.r0'
-    StrCpy $OldDir "$INSTDIR.old.$0"
-    ; (Not kept open by this program.)
-    SetOutPath "$TEMP"
-    ; (What was stopped above may take a moment to be gone.)
-    StrCpy $2 0
-  dir_rename:
-    ClearErrors
-    Rename "$INSTDIR" "$OldDir"
-    IfErrors 0 dir_new
-      IntOp $2 $2 + 1
-      Sleep 500
-      IntCmp $2 20 0 dir_rename 0
-      MessageBox MB_OK|MB_ICONSTOP "The folder $INSTDIR is in use. Close what uses it (or restart the computer), and install again." /SD IDOK
-      Abort
-  dir_new:
-
-  ; Made by this program alone: CreateDirectory of NSIS says nothing when one
-  ; is there already.
-  System::Call 'kernel32::CreateDirectoryW(w "$INSTDIR", p 0) i .r0'
-  StrCmp $0 0 0 +3
-    MessageBox MB_OK|MB_ICONSTOP "The folder $INSTDIR could not be made." /SD IDOK
-    Abort
-  ; Restricted before anything is in it. (Administrators own it whoever of
-  ; them installs: an owner may change the rights.)
-  nsExec::ExecToLog '"$SYSDIR\icacls.exe" "$INSTDIR" /setowner *S-1-5-32-544'
-  Pop $0
-  StrCmp $0 0 +2 0
-    Abort "Could not take $INSTDIR over"
+  ; Restricted before anything is in it.
+  SetOutPath "$INSTDIR"
   ; The service runs this folder's exe as SYSTEM and the approval channel
   ; trusts its folder: only SYSTEM and Administrators may change it, even
   ; when a custom folder was chosen (/D=).
-  nsExec::ExecToLog '"$SYSDIR\icacls.exe" "$INSTDIR" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX'
+  nsExec::ExecToLog 'icacls "$INSTDIR" /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F *S-1-5-32-545:(OI)(CI)RX'
   Pop $0
   StrCmp $0 0 +2 0
     Abort "Could not restrict access to $INSTDIR"
-  ; Nobody put anything there in between, and nobody's it is.
-  Push "$INSTDIR"
-  Call NotOurs
-  Pop $0
-  StrCmp $0 "" +2
-    Abort "$INSTDIR: $0"
-  FindFirst $0 $1 "$INSTDIR\*.*"
-  dir_entries:
-    StrCmp $1 "" dir_empty
-    StrCmp $1 "." dir_next
-    StrCmp $1 ".." dir_next
-    FindClose $0
-    Abort "Somebody puts files into $INSTDIR"
-  dir_next:
-    FindNext $0 $1
-    Goto dir_entries
-  dir_empty:
-  FindClose $0
-  SetOutPath "$INSTDIR"
   File /r "..\..\pholink\*"
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKLM "Software\${APP}" "InstallDir" "$INSTDIR"
@@ -345,12 +240,12 @@ Section "PhoLink (service)" SecAgent
 
   ; The page and the media, on networks the person trusts: not on "Public"
   ; ones (a cafe). No other port, and nothing of the program beyond these.
-  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="${APP}"'
-  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="${APP}" dir=in action=allow program="$INSTDIR\${EXE}" profile=private,domain protocol=TCP localport=6868 enable=yes'
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="${APP}"'
+  nsExec::Exec 'netsh advfirewall firewall add rule name="${APP}" dir=in action=allow program="$INSTDIR\${EXE}" profile=private,domain protocol=TCP localport=6868 enable=yes'
   Pop $0
   StrCmp $0 0 +2 0
     DetailPrint "The firewall rule for the page could not be added ($0)"
-  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall add rule name="${APP}" dir=in action=allow program="$INSTDIR\${EXE}" profile=private,domain protocol=UDP localport=6868-6888 enable=yes'
+  nsExec::Exec 'netsh advfirewall firewall add rule name="${APP}" dir=in action=allow program="$INSTDIR\${EXE}" profile=private,domain protocol=UDP localport=6868-6888 enable=yes'
   Pop $0
   StrCmp $0 0 +2 0
     DetailPrint "The firewall rule for the media could not be added ($0)"
@@ -383,25 +278,9 @@ Section "-Service and records"
     Goto svc_done
   svc_upgrade:
   StrCmp $ServiceWasRunning 1 0 svc_done
-    nsExec::Exec '"$SYSDIR\net.exe" start PhoLinkService'
+    nsExec::Exec 'net start PhoLinkService'
     Pop $0
   svc_done:
-
-  ; The install before this one is deleted: if it was one, and only an
-  ; administrator could change it (deleting in somebody else's folder could be
-  ; led elsewhere). rd does not follow links.
-  StrCmp $OldDir "" old_done
-    StrCmp $ServiceExisted 1 0 old_stays
-    Push $OldDir
-    Call NotOurs
-    Pop $0
-    StrCmp $0 "" 0 old_stays
-    nsExec::Exec '"$SYSDIR\cmd.exe" /d /c rd /s /q "$OldDir"'
-    Pop $0
-    Goto old_done
-  old_stays:
-    DetailPrint "The folder that was there before is now $OldDir"
-  old_done:
 
   ; The helper for the person installing, now (unelevated, through Explorer);
   ; everyone else gets it at their next logon.
@@ -414,10 +293,10 @@ Section "Uninstall"
   SetShellVarContext all
   ; The service first (it runs the program from this folder).
   nsExec::ExecToLog '"$INSTDIR\${EXE}" --uninstall-service'
-  nsExec::Exec '"$SYSDIR\taskkill.exe" /IM "${EXE}" /F'
-  nsExec::Exec '"$SYSDIR\taskkill.exe" /IM "pholink-helper.exe" /F'
+  nsExec::Exec 'taskkill /IM "${EXE}" /F'
+  nsExec::Exec 'taskkill /IM "pholink-helper.exe" /F'
   DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "PhoLinkHelper"
-  nsExec::Exec '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name="${APP}"'
+  nsExec::Exec 'netsh advfirewall firewall delete rule name="${APP}"'
 
   Delete "$SMPROGRAMS\${APP}\${APP}.lnk"
   Delete "$SMPROGRAMS\${APP}\Uninstall ${APP}.lnk"

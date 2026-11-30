@@ -302,9 +302,8 @@ export class Shell {
 }
 
 /** A shell that is to be closed, with no connection to say it over. The agent
- *  takes `close` from the connection in control only, and would let it run for
- *  two more minutes: one more connection takes control, says it and gives the
- *  control back. Nobody signs out for it. */
+ *  would let it run for two more minutes. It takes `close` from any connection
+ *  of the shell's device: control is not taken for it, and nobody is asked. */
 export class Owed {
   /** `connect()`: a connection, {send(type, payload), close}. */
   constructor(connect, clock = CLOCK) {
@@ -321,9 +320,7 @@ export class Owed {
       if (this.done) { line?.close(); return; }
       if (line) {
         const target_id = 'this';
-        line.send('RequestSession', { width: 640, height: 480, fps: 30, bitrate: 3000, codec: 'h264', display_id: null, decode_codecs: ['h264'] });
         line.send('Terminal', { target_id, action: 'close' });
-        line.send('EndSession', { target_id });
         // (Closed at once, it may not get there.)
         this.clock.later(() => { this.over(); line.close(); }, 300);
         return;

@@ -66,7 +66,8 @@ export class KeysMenu {
     on($('menuKeys'), 'click', () => this.open(true));
     on($('sheetSend'), 'click', () => { this.viewer.phone.sheet(false); this.open(true); });
     on($('sendClose'), 'click', () => this.open(false));
-    on($('send'), 'keydown', (e) => this.keydown(e));
+    // (Anywhere: a press on its heading leaves the focus nowhere.)
+    on(document, 'keydown', (e) => { if (this.shown) this.keydown(e); });
     on($('send'), 'click', (e) => { if (e.target === $('send')) this.open(false); });
     on($('sendWake'), 'click', () => this.light());
     on($('sendAgain'), 'click', () => this.reconnect());
@@ -184,7 +185,7 @@ export class KeysMenu {
       return b;
     }));
     $('sendKey').replaceChildren(...[...keys.KEYS].map(([name, vk]) => new Option(SHOWN[name] instanceof Function ? SHOWN[name]() : name, String(vk))));
-    const pick = (vk) => { if (keys.isKey(vk)) { $('sendKey').value = String(vk); return true; } return false; };
+    const pick = (vk) => { if (keys.isKey(vk)) { this.unsure(); $('sendKey').value = String(vk); return true; } return false; };
     on($('sendType'), 'keydown', (e) => {
       // (Tab goes on, Escape closes. A phone's keyboard names no keys.)
       if (['Tab', 'Escape', 'Unidentified'].includes(e.key) || e.isComposing) return;

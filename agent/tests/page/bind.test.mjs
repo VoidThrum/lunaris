@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
-import { agreed, local, message, oldNumber, ownHashes, owners } from '../../src/web/page/bind.js';
+import { agreed, local, message, oldNumber, owners } from '../../src/web/page/bind.js';
 
 const sha = (text) => createHash('sha256').update(text).digest('hex');
 const CERT = 'ab'.repeat(32);
@@ -55,9 +55,8 @@ test('a link leads to a LAN or VPN', () => {
   for (const a of ['203.0.113.9', '8.8.8.8', '010.8.8.8', '100.064.1.1', '172.016.1.1', '0x0a.0.0.1', '10.0.0.01', '172.15.0.1', '172.32.0.1', '192.169.0.1', '100.63.0.1', '100.128.0.1', '::ffff:8.8.8.8', '2001:db8::1', 'fec0::1', 'ff02::1', '::', '10.0.0.256', '10.0.0', '167772161', '10.1', '', 'fc::1', '64:ff9b::a00:1']) assert.ok(!local(a), a);
 });
 
-test('a computer does not become another', () => {
+test('whose a link can be', () => {
   const all = [{ name: 'A', hashes: ['1', '2'] }, { name: 'B', hashes: ['3'] }];
-  assert.deepEqual(ownHashes(['3', '4', '1'], all), ['4']);
   assert.deepEqual(owners(all, ['1', '2']).map((m) => m.name), ['A']);
   assert.deepEqual(owners(all, ['1', '3']), []);
 });

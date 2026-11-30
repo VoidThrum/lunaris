@@ -56,6 +56,7 @@ click(); await win('w-ready'); click('240,172,1'); await win('w-link'); click('6
 check('number', await until(on('check'))); await sleep(400);
 await shot('phone-check'); await win('w-allow');
 const { pending } = await ctl({ cmd: 'pending' }); await ctl({ cmd: 'answer', check: pending.check, accept: true });
+await until(on('agree')); await sleep(300); await ev(`document.getElementById('agree').click()`);
 check('in', await until(PICTURE)); check('not over the picture', await ev(`(()=>{const r=document.elementFromPoint(206,390);return !!r.closest('#session')})()`)); await sleep(3000); await win('w-banner'); click('428,44,1'); await sleep(5000); await shot('phone'); await win('w-control');
 await ev(`document.getElementById('more').click()`); await sleep(500); await shot('phone-sheet');
 await ev(`document.getElementById('sheet').hidden=true`);

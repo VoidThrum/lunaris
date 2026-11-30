@@ -425,8 +425,8 @@ test('a close that is owed goes over a connection of its own, and no more than t
   const x = owed(async (clock, lines) => { if (n++ < 2) throw new Error('not there yet'); return line(lines); });
   await x.go(3000);
   assert.equal(x.lines.length, 1);
-  // (Only the connection in control may; and it gives the control back at once.)
-  assert.deepEqual(x.lines[0].sent, ['RequestSession', 'close', 'EndSession']);
+  // (It takes no control, and asks nobody for it.)
+  assert.deepEqual(x.lines[0].sent, ['close']);
   assert.ok(!x.lines[0].open && x.o.done);
   await x.go(20000);
   assert.equal(x.lines.length, 1);

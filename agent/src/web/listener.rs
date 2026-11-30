@@ -55,6 +55,9 @@ const MAX_QUEUED_IN_ALL: (usize, usize) = (1024, 4 * 1024 * 1024);
 /// Open WebSockets of one device.
 const MAX_PER_DEVICE: usize = 4;
 const WAKE_EVERY: Duration = Duration::from_secs(1);
+/// While nobody is in control: a device that only looks in does not keep this
+/// computer from locking itself.
+const WAKE_ALONE: Duration = if cfg!(test) { Duration::from_secs(3) } else { Duration::from_secs(10) };
 const SLOW_EVERY: Duration = Duration::from_secs(1);
 const PING: Duration = Duration::from_secs(15);
 /// A browser that answers no ping is gone.
@@ -140,11 +143,12 @@ impl Controller {
         }
     }
 
-    /// And now: once a second, whoever asks.
+    /// And now: once in a while, whoever asks.
     fn wakes(&self, conn: &str, now: Instant) -> Option<bool> {
         let alone = self.may_wake(conn)?;
         let mut control = self.lock();
-        if control.woke.is_some_and(|at| now.duration_since(at) < WAKE_EVERY) {
+        let every = if alone { WAKE_ALONE } else { WAKE_EVERY };
+        if control.woke.is_some_and(|at| now.duration_since(at) < every) {
             return None;
         }
         control.woke = Some(now);
@@ -1310,7 +1314,8 @@ fn wake(shared: &Shared, who: &Who<'_>, tx: &mpsc::UnboundedSender<SignalingMess
     // (The session is in use, as by a key that is pressed; last, so that what
     // is refused does not prolong it.)
     let alone = if crate::bridge::input_held() { None } else { web.controller.wakes(who.conn, now) };
-    let Some(alone) = alone.filter(|_| web.access.session(who.token, now).is_some()) else { return done(false) };
+    // Without control it is no use of the session.
+    let Some(alone) = alone.filter(|alone| if *alone { web.access.peek(who.token, now) } else { web.access.session(who.token, now) }.is_some()) else { return done(false) };
     let (conn, device, token, ip) = (who.conn.to_string(), who.device.to_string(), who.token.to_string(), who.peer.to_canonical());
     if alone {
         let (name, address) = web.who((device.clone(), Some(ip)));
@@ -2280,6 +2285,8 @@ mod tests {
         let told = s.web.notices.waiting(Instant::now());
         assert!(told.len() == 1 && told[0].woke, "{told:?}");
         pause().await;
+        assert!(!woken(&mut first).await, "while nobody is in control, seldom");
+        tokio::time::sleep(WAKE_ALONE).await;
         let question = crate::bridge::InputHeld::new();
         assert!(!woken(&mut first).await, "the person here is asked something");
         drop(question);
@@ -2329,6 +2336,14 @@ mod tests {
         assert!(matches!(rx.recv().await, Some(SignalingMessage::Woken { ok: false, .. })));
         assert!(a.peek(refused, end).is_none(), "refused: not in use");
         s.web.controller.release("web-2");
+        wake(&shared, &who(token), &tx, late);
+        assert!(matches!(rx.recv().await, Some(SignalingMessage::Woken { ok: true, .. })));
+        assert!(a.peek(token, end).is_none(), "not while nobody is in control: it only looks in");
+        s.web.controller.claim(&b.id, "web-1", &tx, None).unwrap();
+        // (That look ended it: another session.)
+        let token = s.cookie(&b).await;
+        let token = token.split_once('=').unwrap().1;
+        let late = Instant::now() + Duration::from_secs(25 * 60);
         wake(&shared, &who(token), &tx, late);
         assert!(matches!(rx.recv().await, Some(SignalingMessage::Woken { ok: true, .. })));
         assert!(a.peek(token, end).is_some(), "in use");
@@ -2804,9 +2819,9 @@ mod tests {
             let two = paired(&r.s.web.access).await;
             r.s.web.access.allow_terminal(&two.id, Allowed::Always).unwrap();
             let c2 = r.s.cookie(&two).await;
-            for cookie in [r.cookie.clone(), c2] {
+            for (cookie, close) in [(r.cookie.clone(), "input"), (c2, "close")] {
                 let mut other = r.s.socket(&cookie).await;
-                for (action, data) in [("open", ""), ("input", "kill $$\n"), ("close", "")] {
+                for (action, data) in [("open", ""), ("input", "kill $$\n"), (close, "")] {
                     say(&mut other, term(action, data)).await;
                     assert_eq!(status(&mut other).await, "refused busy");
                 }
@@ -2821,7 +2836,7 @@ mod tests {
 
         #[tokio::test]
         async fn it_ends_with_what_let_it_in() {
-            for how in ["disconnect", "revoke", "password", "off", "close here", "close", "logout", "disconnect while away", "taken over"] {
+            for how in ["disconnect", "revoke", "password", "off", "close here", "close", "logout", "disconnect while away", "closed without control", "taken over"] {
                 let mut r = with(Allowed::Always).await;
                 let pid = opened(&mut r).await;
                 let web = r.s.web.clone();
@@ -2833,6 +2848,15 @@ mod tests {
                     "close here" => drop(answer(&web, Ask::TerminalClose)),
                     "close" => say(&mut r.ws, term("close", "")).await,
                     "logout" => web.access.logout(r.cookie.split_once('=').unwrap().1),
+                    "closed without control" => {
+                        r.ws.close(None).await.unwrap();
+                        while web.controller.device().is_some() {
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        let mut other = r.s.socket(&r.cookie).await;
+                        say(&mut other, term("close", "")).await;
+                        assert!(gone(&pid).await && web.controller.device().is_none(), "{how}");
+                    }
                     "disconnect while away" => {
                         r.ws.close(None).await.unwrap();
                         while web.controller.device().is_some() {

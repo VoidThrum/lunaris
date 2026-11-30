@@ -34,7 +34,7 @@ PhoLink does one of those jobs, controlling a computer on the same LAN or VPN fr
 
    <img src="docs/images/3-number.png" width="220" alt="Six digits on the other device">
 
-4. If the window on the first computer shows the same digits, click "Allow".
+4. If the window on the first computer shows the same digits, click "Allow" there. Then say on the device that you did and that they were the same.
 
    <img src="docs/images/4-allow.png" width="300" alt="The window asks whether to allow the device">
 

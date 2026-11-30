@@ -199,19 +199,20 @@ impl Terminal {
 
     /// A message of the browser's. `open` may come back as a question.
     pub fn from_browser(&self, web: &Web, from: &From<'_>, action: &str, data: &str, n: u64, cols: u16, rows: u16) -> Next {
-        // The connection in control and no other, whatever it asks.
+        // (A page that left without a connection says it over another, and
+        // takes no control for that.)
+        if action == "close" && self.device().as_deref() == Some(from.device) {
+            self.close("closed");
+            return Next::Done;
+        }
+        // The connection in control and no other, whatever else it asks.
         if !web.controller.holds(from.conn) {
             refused(from.tx, "busy");
             return Next::Done;
         }
         match action {
             "open" => return self.asked_for(web, from, cols, rows),
-            "close" => {
-                // A shell that waits for this device, too.
-                if self.lock().held.as_ref().is_some_and(|h| h.device == from.device) {
-                    self.close("closed");
-                }
-            }
+            "close" => {}
             _ => {
                 let Some((shell, attach)) = self.lock().held.as_ref().and_then(|h| {
                     let (conn, attach, _) = h.shown.as_ref()?;

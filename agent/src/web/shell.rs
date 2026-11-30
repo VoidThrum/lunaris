@@ -3354,8 +3354,11 @@ mod tests {
                     libc::pwrite(fd, (&i as *const u64).cast(), 8, 0);
                     libc::close(fd);
                 }
-                if now() < (*r).end {
-                    libc::clone(step, (*r).stacks.add((i as usize % STACKS + 1) * STACK).cast(), libc::CLONE_VM | libc::SIGCHLD, racer);
+                // (Not faster than the dead are cleared away: at the limit of
+                // processes it would end by itself, and prove nothing.)
+                libc::usleep(300);
+                while now() < (*r).end && libc::clone(step, (*r).stacks.add((i as usize % STACKS + 1) * STACK).cast(), libc::CLONE_VM | libc::SIGCHLD, racer) < 0 {
+                    libc::usleep(1000);
                 }
                 libc::_exit(0)
             }
@@ -3387,6 +3390,20 @@ mod tests {
         }
         until("they race", || files.iter().all(|f| beats(f)));
         files
+    }
+
+    /// That it goes on, left alone, for as long as it is looked at below.
+    #[test]
+    fn fork_racers_do_not_end_by_themselves() {
+        let home = Home::new();
+        let shell = home.shell(&fresh("t"));
+        let files = race(&home, &shell);
+        let end = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < end {
+            assert!(files.iter().all(|f| beats(f)));
+        }
+        shell.kill();
+        until("ended", || shell.ended());
     }
 
     #[test]

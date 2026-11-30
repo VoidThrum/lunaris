@@ -44,6 +44,8 @@ const codecs = async (size) => {
 
 /** Shells still to be closed, by the computer they run on. */
 const owed = new Map();
+/** Removed, or signed out of: nothing is said there any more. */
+export const forgetOwed = (id) => { const name = `pholink ${id ?? ''}`; owed.get(name)?.stop(); owed.delete(name); };
 const lockName = (way) => `pholink ${way.computer?.id ?? ''}`;
 
 /** The shell this page left there without a connection to say so is closed
@@ -505,7 +507,7 @@ export class Viewer {
 
     const mac = /Mac/.test(navigator.platform);
     const typed = (e, down) => {
-      if (this.terminal?.shown) return;
+      if (this.terminal?.shown || this.keys?.shown) return;
       if (document.activeElement !== v && document.activeElement !== document.body) return;
       const vk = input.KEY_TO_VK[e.code];
       if (!vk) return;

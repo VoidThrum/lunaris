@@ -2,9 +2,9 @@
 // out of this browser (not extractable, kept in IndexedDB).
 import { t, language } from './text.js';
 import { DIRECT, Direct, Served, Unreachable, localNetwork, readLink, readPlace } from './way.js';
-import { Viewer } from './viewer.js';
+import { Viewer, forgetOwed } from './viewer.js';
 import * as passkey from './passkey.js';
-import { agreed, hex, message, oldNumber, ownHashes, owners } from './bind.js';
+import { agreed, hex, message, oldNumber, owners } from './bind.js';
 
 const $ = (id) => document.getElementById(id);
 const say = (text) => { $('message').textContent = text; };
@@ -88,6 +88,8 @@ const newKey = async () => {
 const accepted = async (w, request, number, mine, old = false) => {
   $('number').textContent = number;
   $('oldPairing').hidden = !old;
+  const asking = (on) => { $('checkWait').hidden = on; $('agree').hidden = !on; $('agreeNote').hidden = !on; };
+  asking(false);
   still(mine);
   show('check');
   for (const until = Date.now() + 600000; mine === turn && Date.now() < until;) {
@@ -95,7 +97,18 @@ const accepted = async (w, request, number, mine, old = false) => {
     still(mine);
     const status = await w.status(request).catch(() => null);
     if (!status || status.state === 'waiting') continue;
-    return status.state === 'accepted' ? status : null;
+    if (status.state !== 'accepted') return null;
+    // (That it was allowed is the word of whoever answers, who may be in
+    // between: only the person knows. Nothing is kept or typed before.)
+    if (DIRECT) {
+      asking(true);
+      await new Promise((go, back) => {
+        $('agree').addEventListener('click', go, { once: true, signal: touch.signal });
+        touch.signal.addEventListener('abort', () => back(new Stopped()), { once: true });
+      });
+      still(mine);
+    }
+    return status;
   }
   return null;
 };
@@ -237,19 +250,27 @@ const same = (who, link) => owners([who], link.hashes).length > 0;
  *  computer was reached there (the browser checked its certificate): such a
  *  link can come from anybody. */
 const newAddress = async (link, mine) => {
-  // (More than one: not for this page to guess which.)
-  const [who, more] = owners(await all(), link.hashes);
+  const found = owners(await all(), link.hashes);
   still(mine);
-  if (more) { await begin(t('Link này hỏng. Xin link mới từ máy kia.')); return; }
-  if (!who) { await begin(t('Trình duyệt này chưa được ghép với {0}. Ở máy đó, bấm “Cho máy khác điều khiển”.', link.name)); return; }
-  const found = { ...who, addresses: link.addresses, port: link.port };
-  const w = await reach(found, mine);
-  const known = await w.known(found.id);
-  still(mine);
-  if (!known) { await removed(found, mine); return; }
-  await keep(found);
-  still(mine);
-  askPassword();
+  const unknown = () => begin(t('Trình duyệt này chưa được ghép với {0}. Ở máy đó, bấm “Cho máy khác điều khiển”.', link.name));
+  if (!found.length) { await unknown(); return; }
+  // Whoever answers has one of the link's certificates (the browser checks
+  // it). Several here may say they have it: the one it knows is the one, and
+  // what it does not know is nobody's reason to delete anything.
+  const at = (m) => ({ ...m, addresses: link.addresses, port: link.port });
+  const w = await reach({ ...at(found[0]), hashes: link.hashes }, mine);
+  for (const m of found) {
+    const known = await w.known(m.id);
+    still(mine);
+    if (!known) continue;
+    w.computer = at(m);
+    me = w.computer;
+    await keep(me);
+    still(mine);
+    askPassword();
+    return;
+  }
+  await unknown();
 };
 
 /** Where one starts: the computers here, or this computer's sign-in. */
@@ -272,7 +293,7 @@ const begin = async (text = '') => {
       drop.textContent = '✕';
       drop.title = t('Xóa khỏi danh sách');
       drop.setAttribute('aria-label', `${t('Xóa khỏi danh sách')}: ${m.name}`);
-      drop.addEventListener('click', () => run(async (now) => { await forget(m); still(now); await begin(); }));
+      drop.addEventListener('click', () => run(async (now) => { forgetOwed(m.id); await forget(m); still(now); await begin(); }));
       row.append(open, drop);
       return row;
     }));
@@ -398,11 +419,7 @@ const control = (w, who, about) => {
 const entered = async (w, who, about, mine) => {
   if (DIRECT) {
     // Where it is now, and the certificates to come.
-    // (Not those another computer here has: it would pass for that one.)
-    const others = (await all()).filter((m) => m.place !== who.place);
-    still(mine);
-    const hashes = Array.isArray(about.hashes) ? ownHashes(about.hashes, others) : [];
-    const now = readPlace({ n: who.name, p: about.port, a: about.addresses, h: hashes });
+    const now = readPlace({ n: who.name, p: about.port, a: about.addresses, h: about.hashes });
     const found = now ? { ...who, ...now } : who;
     await keep(found);
     still(mine);
@@ -411,6 +428,7 @@ const entered = async (w, who, about, mine) => {
     who = found;
   }
   if (!DIRECT) out('');
+  leaving.get(who.place)?.();
   control(w, who, about);
 };
 
@@ -427,11 +445,18 @@ $('go').addEventListener('click', () => run(async (mine) => {
  *  itself in again (its cookie may still be good). */
 const OUT = 'lm_out';
 const out = (text) => { try { if (text === undefined) return localStorage.getItem(OUT); if (text) localStorage.setItem(OUT, text); else localStorage.removeItem(OUT); } catch { /* private window */ } return null; };
+/** Computers being signed out of: what stops that. */
+const leaving = new Map();
 const NOT_OUT = () => t('Máy kia chưa nhận được lệnh đăng xuất. Để chắc chắn, đổi mật khẩu PhoLink ở máy đó.');
 
 /** Signs out, tried for `time` at most, whatever the person does here
  *  meanwhile: over a way of its own, which nobody closes. Whether it got there. */
 const signOut = async (w, time = 20000) => {
+  // (A sign-in there after this one is not to be ended by it.)
+  let over = false;
+  const place = w.computer?.place;
+  leaving.set(place, () => { over = true; });
+  forgetOwed(w.computer?.id);
   const copy = () => Object.assign(Object.create(Object.getPrototypeOf(w)), w, { open: null, ready: false, over: false });
   const { token, about } = w;
   if (DIRECT && !token) return true;
@@ -439,7 +464,7 @@ const signOut = async (w, time = 20000) => {
   else out('1');
   const end = Date.now() + time;
   let done = false;
-  while (!done && Date.now() < end) {
+  while (!done && !over && Date.now() < end) {
     const own = copy();
     // (`logout` says nothing of whether it got there.)
     let there = false;

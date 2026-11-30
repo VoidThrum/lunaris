@@ -46,6 +46,8 @@ const check = (what, ok, more = '') => { if (!ok) bad++; console.log(ok ? 'ok  '
 const open = async (url) => { await c('Page.navigate', { url: 'about:blank' }); await c('Page.navigate', { url }); };
 
 await c('Page.addScriptToEvaluateOnNewDocument', { source: `window.used = null; window.fail = 0; window.tried = 0; const real = window.WebTransport; if (real) window.WebTransport = class extends real { createBidirectionalStream() { if (fail > 0) { fail--; tried++; window.failed = this; return Promise.reject(new Error('flapping')); } used = this; return super.createBidirectionalStream(); } };` });
+const agree = () => ev(`document.getElementById('agree').click()`);
+const stored0 = () => ev(`(async()=>{const b=await new Promise(r=>{const o=indexedDB.open('pholink',1);o.onupgradeneeded=()=>o.result.createObjectStore('device');o.onsuccess=()=>r(o.result)});const n=await new Promise(r=>{const q=b.transaction('device').objectStore('device').count();q.onsuccess=()=>r(q.result)});b.close();return n})()`);
 await c('Storage.clearDataForOrigin', { origin: SITE, storageTypes: 'all' });
 await open(`${SITE}/pholink/`);
 check('nothing yet: says how to begin', await until(on('empty')));
@@ -62,7 +64,8 @@ const { pending } = await ctl({ cmd: 'pending' });
 check('the same number on both', await text('number') === pending?.check && /^[0-9]{6}$/.test(pending.check));
 check('the link says how it is paired', JSON.parse(Buffer.from(link.split('#')[1], 'base64url')).v === 2);
 await ctl({ cmd: 'answer', check: pending.check, accept: true });
-check('in, without a password', await until(PICTURE), await text('state'));
+check('the person says that the numbers are the same, and only then is it kept', await until(on('agree')) && await stored0() === 0); await shot('agree'); await sleep(300);
+await agree(); check('in, without a password', await until(PICTURE), await text('state'));
 check('nothing of it is over the picture', await ev(`[[10,10],[640,700],[1270,400]].every(([x,y])=>!!document.elementFromPoint(x,y).closest('#session'))&&document.documentElement.scrollHeight<=innerHeight`)); await sleep(500); await shot('session');
 const told = (await ctl({ cmd: 'status' })).notices; check('the person there is told, with the address', told.length >= 1 && told.at(-1).minutes === 0 && told.at(-1).address === pending.address, JSON.stringify(told));
 await ev(`document.getElementById('menuButton').click()`); await sleep(300); await shot('menu');
@@ -419,14 +422,22 @@ await c('Emulation.setTouchEmulationEnabled', { enabled: false });
 await c('Emulation.setDeviceMetricsOverride', { width: 1280, height: 720, deviceScaleFactor: 1, mobile: false });
 // Its address changed: what the browser remembers is of no use.
 const stored = (change) => ev(`(async () => { const b = await new Promise((r) => { const o = indexedDB.open('pholink', 1); o.onsuccess = () => r(o.result); }); const s = b.transaction('device', 'readwrite').objectStore('device'); const all = await new Promise((r) => { const q = s.getAll(); q.onsuccess = () => r(q.result); }); ${change} b.close(); return all.map((m) => m.addresses.join()).join(';'); })()`);
-await stored(`for (const m of all) s.put({ ...m, addresses: ['192.0.2.1'] }, m.place);`);
+await stored(`for (const m of all) s.put({ ...m, addresses: ['10.255.255.1'] }, m.place);`);
 const { link: address } = await ctl({ cmd: 'address' });
 const decoded = JSON.parse(Buffer.from(address.split('#')[1], 'base64url'));
 check('the link to the new address has no secret', !('s' in decoded));
+// Another computer here says it has the same certificates: the link finds the
+// right one, and deletes neither.
+await ev(`(async () => { const b = await new Promise((r) => { const o = indexedDB.open('pholink', 1); o.onsuccess = () => r(o.result); }); const s = b.transaction('device', 'readwrite').objectStore('device'); const all = await new Promise((r) => { const q = s.getAll(); q.onsuccess = () => r(q.result); }); const t = s.transaction; s.put({ ...all[0], place: '0first', name: 'Evil', id: '00'.repeat(16) }, '0first'); await new Promise((r) => { t.oncomplete = r; }); b.close(); })()`);
+await open(address);
+check('a link to the new address finds the right one of two', await until(on('login')) && /VoidSpace|${'$'}{decoded.n}/.test(await text('passwordOf')) && !/Evil/.test(await text('passwordOf')), await text('passwordOf'));
+check('and deletes neither', await stored0() === 2);
+await ev(`(async () => { const b = await new Promise((r) => { const o = indexedDB.open('pholink', 1); o.onsuccess = () => r(o.result); }); const t = b.transaction('device', 'readwrite'); t.objectStore('device').delete('0first'); await new Promise((r) => { t.oncomplete = r; }); b.close(); })()`);
+await stored(`for (const m of all) s.put({ ...m, addresses: ['10.255.255.1'] }, m.place);`);
 // Somebody else's idea of where it is: not kept, since nobody is there.
-await open(`${SITE}/pholink/#${Buffer.from(JSON.stringify({ ...decoded, a: ['192.0.2.7'] })).toString('base64url')}`);
+await open(`${SITE}/pholink/#${Buffer.from(JSON.stringify({ ...decoded, a: ['10.255.255.7'] })).toString('base64url')}`);
 await until(`document.getElementById('message').textContent!==''`, 15);
-check('an address where it is not is not kept', await stored('') === '192.0.2.1', await stored(''));
+check('an address where it is not is not kept', await stored('') === '10.255.255.1', await stored(''));
 await open(`${SITE}/pholink/#${Buffer.from(JSON.stringify({ ...decoded, h: ['ab'.repeat(32)] })).toString('base64url')}`);
 check('a computer this browser is not paired with is said to be', await until(`document.getElementById('message').textContent!==''`), await text('message'));
 await open(address);
@@ -439,6 +450,7 @@ await open(`${SITE}/pholink/`);
 await open(again);
 await until(on('check'));
 await ctl({ cmd: 'answer', check: (await ctl({ cmd: 'pending' })).pending.check, accept: true });
+await until(on('agree')); await agree();
 check('paired again', await until(PICTURE), `${await text('message')} ${await text('state')}`);
 for (const d of (await ctl({ cmd: 'devices' })).devices.slice(0, 1)) await ctl({ cmd: 'revoke', id: d.id });
 await open(`${SITE}/pholink/`);
