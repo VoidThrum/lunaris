@@ -3252,6 +3252,25 @@ mod tests {
     }
 
     #[test]
+    fn a_group_is_killed_as_one() {
+        if !grouped() {
+            return;
+        }
+        let tag = hex();
+        let group = cgroup::Group::make(&tag).unwrap();
+        let mut one = Bystander::new("");
+        std::fs::write(group.dir().join("cgroup.procs"), format!("{}\n", one.0.id())).unwrap();
+        assert!(group.populated().unwrap());
+        let again = cgroup::Group::open(&group.path, &tag).unwrap();
+        assert!(cgroup::Group::open(&group.path, &hex()).is_none());
+        again.kill().unwrap();
+        until("killed", || !alive(one.0.id() as i32) && !group.populated().unwrap());
+        one.0.wait().unwrap();
+        group.remove();
+        assert!(!group.dir().exists() && !again.populated().unwrap());
+    }
+
+    #[test]
     fn its_own_end_ends_the_group() {
         if !grouped() {
             return;
