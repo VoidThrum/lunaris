@@ -430,7 +430,7 @@ check('the link to the new address has no secret', !('s' in decoded));
 // right one, and deletes neither.
 await ev(`(async () => { const b = await new Promise((r) => { const o = indexedDB.open('pholink', 1); o.onsuccess = () => r(o.result); }); const s = b.transaction('device', 'readwrite').objectStore('device'); const all = await new Promise((r) => { const q = s.getAll(); q.onsuccess = () => r(q.result); }); const t = s.transaction; s.put({ ...all[0], place: '0first', name: 'Evil', id: '00'.repeat(16) }, '0first'); await new Promise((r) => { t.oncomplete = r; }); b.close(); })()`);
 await open(address);
-check('a link to the new address finds the right one of two', await until(on('login')) && /VoidSpace|${'$'}{decoded.n}/.test(await text('passwordOf')) && !/Evil/.test(await text('passwordOf')), await text('passwordOf'));
+check('a link to the new address finds the right one of two', await until(on('login')) && (await text('passwordOf')).includes(decoded.n) && !/Evil/.test(await text('passwordOf')), await text('passwordOf'));
 check('and deletes neither', await stored0() === 2);
 await ev(`(async () => { const b = await new Promise((r) => { const o = indexedDB.open('pholink', 1); o.onsuccess = () => r(o.result); }); const t = b.transaction('device', 'readwrite'); t.objectStore('device').delete('0first'); await new Promise((r) => { t.oncomplete = r; }); b.close(); })()`);
 await stored(`for (const m of all) s.put({ ...m, addresses: ['10.255.255.1'] }, m.place);`);
