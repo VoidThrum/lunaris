@@ -92,6 +92,19 @@ const named = (id) => {
   return { final, ...(prefix && { prefix }), ...(intermediates && { intermediates }) };
 };
 
+/** Where marks end up, whichever way they came: on the cell. (The lines of all
+ *  terminals are of one kind; it is done once.) */
+const FULL = Symbol('full');
+const bound = (line) => {
+  const kind = Object.getPrototypeOf(line);
+  if (kind[FULL]) return;
+  const add = kind.addCodepointToCell;
+  kind.addCodepointToCell = function addCodepointToCell(index, ...more) {
+    if (this.getString(index).length <= 2 * MARKS) add.call(this, index, ...more);
+  };
+  kind[FULL] = true;
+};
+
 /** Guards a terminal. Gives what ends it (before the terminal is disposed). */
 export const guard = (term) => {
   let since = performance.now();
@@ -111,6 +124,7 @@ export const guard = (term) => {
   };
   const cells = () => Math.max(1, Math.floor((term.rows * term.cols) / held()));
   const core = term._core._inputHandler;
+  bound(term._core.buffer.lines.get(0));
   const most = { cols: () => term.cols, rows: () => term.rows, cells };
   for (const [id, name, unit] of CSI) {
     term.parser.registerCsiHandler(named(id), (params) => {

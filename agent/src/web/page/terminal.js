@@ -165,6 +165,7 @@ export class Terminal {
     if (!this.shown) {
       viewer.menu(false);
       viewer.chat.open(false);
+      viewer.keys.under();
       viewer.phone.sheet(false);
       viewer.phone.closeKeyboard();
       viewer.phone.reset();

@@ -203,7 +203,7 @@ export class Phone {
       what(points(e.touches));
     };
     const g = this.gestures;
-    this.on(this.stage, 'touchstart', handle((p) => { this.viewer.menu(false); g.start(p); }), { passive: false });
+    this.on(this.stage, 'touchstart', handle((p) => { this.viewer.menu(false); this.viewer.keys.open(false); g.start(p); }), { passive: false });
     this.on(this.stage, 'touchmove', handle((p) => g.move(p)), { passive: false });
     this.on(this.stage, 'touchend', handle((p) => { g.end(p); this.viewer.heard(); }), { passive: false });
     this.on(this.stage, 'touchcancel', handle((p) => g.end(p, true)), { passive: false });
@@ -337,7 +337,7 @@ export class Phone {
   closeKeyboard() { $('typing').blur(); }
 
   keyboard() {
-    const { on } = this;
+    const { on, viewer } = this;
     const typing = $('typing');
     $('keysRow').replaceChildren(...KEYS.map(([label, what]) => {
       const b = document.createElement('button');
@@ -350,11 +350,11 @@ export class Phone {
       } else on(b, 'click', () => this.press(what));
       return b;
     }));
-    const cad = document.createElement('button');
-    cad.type = 'button';
-    cad.textContent = 'Ctrl+Alt+Del';
-    on(cad, 'click', () => this.press(46, ['ctrl', 'alt']));
-    $('keysRow').append(cad);
+    const all = document.createElement('button');
+    all.type = 'button';
+    all.textContent = t('Gửi phím…');
+    on(all, 'click', () => viewer.keys.open(true));
+    $('keysRow').append(all);
 
     // (Or a button would take the focus, and the keyboard go, before the click.)
     on($('keysBar'), 'mousedown', (e) => e.preventDefault());

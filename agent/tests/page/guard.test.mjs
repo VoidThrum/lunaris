@@ -120,11 +120,21 @@ test('no cell comes to hold more than a few marks, whatever the way', async () =
     await x.write(`\x1bc${one.repeat(300)}`);
     assert.ok(most(x.term) <= 66, `${JSON.stringify(one)} ${most(x.term)}`);
   }
+  // A wide character that does not fit is dropped: the marks after it go on to
+  // the cell before.
+  for (const base of ['漢', '👍', '\uff21']) {
+    const z = fresh();
+    for (let i = 0; i < 10; i++) await z.write(`\x1b[?7l\x1b[999G${`${base}${'\u0300'.repeat(32)}`.repeat(100)}`);
+    assert.ok(most(z.term) <= 66, `${base} ${most(z.term)}`);
+    await z.write(`\x1b[?7l\x1b[999G${`${base}${'\u0300'.repeat(32)}\x1b[b\x1b[999G`.repeat(100)}`);
+    assert.ok(most(z.term) <= 66, `${base} ${most(z.term)}`);
+  }
   // One that is too full already (put there past the guard) is not repeated.
   for (const n of ['', '0', '1', '5']) {
     const y = fresh();
     await y.write('a');
-    for (let i = 0; i < 100; i++) y.term._core.buffer.lines.get(0).addCodepointToCell(0, 0x300, 1);
+    y.term._core.buffer.lines.get(0)._combined[0] = `a${'\u0300'.repeat(100)}`;
+    y.term._core.buffer.lines.get(0)._data[0] |= 0x200000;
     await y.write(`\x1b[${n}b`);
     assert.equal(y.term.buffer.active.cursorX, 1, n);
   }

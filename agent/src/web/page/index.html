@@ -189,11 +189,16 @@
   </div>
   <p id="state" role="status"></p>
   <p id="hint" hidden></p>
+  <div id="offer" role="group" data-label="Hình" hidden>
+    <p id="offerText" role="status"></p>
+    <div><button id="offerWake" type="button"></button><button id="offerAgain" type="button" data-t hidden>Nối lại</button><button id="offerClose" type="button" data-label="Đóng"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
+  </div>
   <div id="bar">
     <button id="menuButton" type="button" data-label="Tùy chọn" aria-expanded="false">☰</button>
     <span id="name"></span>
     <button id="chatButton" type="button" data-label="Trò chuyện"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 21l1.9-5.7A8.5 8.5 0 1 1 21 11.5z"/></svg><span class="unread" hidden></span></button>
     <button id="terminalButton" type="button" data-label="Terminal" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 9l3 3-3 3M12 15h5"/></svg></button>
+    <button id="keysButton" type="button" data-label="Gửi phím" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 8v8M16 8l-5 4 5 4"/></svg></button>
     <button id="full" type="button" data-label="Toàn màn hình">⛶</button>
     <button id="leave" type="button" data-label="Ngắt">✕</button>
   </div>
@@ -201,7 +206,7 @@
     <label id="displayRow"><span data-t>Màn hình</span><select id="display"></select></label>
     <label><span data-t>Chất lượng</span><select id="quality"><option value="auto" data-t>Tự động</option><option value="sharp" data-t>Nét</option><option value="smooth" data-t>Mượt</option></select></label>
     <button id="sound" type="button" aria-pressed="false" data-t>Tiếng</button>
-    <button id="cad" type="button">Ctrl+Alt+Del</button>
+    <button id="menuKeys" type="button" data-t>Gửi phím…</button>
     <button id="lock" type="button" data-t>Chế độ game (khóa chuột)</button>
   </div>
   <p id="stats" hidden></p>
@@ -245,6 +250,25 @@
     <form id="termForm" hidden><textarea id="termText" rows="2" data-label="Soạn cả đoạn rồi gửi"></textarea><button id="termInsert" type="button" data-t>Chèn</button><button data-t>Gửi</button></form>
     <div id="termKeys"></div>
   </div>
+  <div id="send" hidden>
+    <div id="sendCard" role="dialog" aria-modal="true" data-label="Gửi phím">
+      <header><h2 data-t>Gửi phím</h2><p id="sendNote" role="status"></p><button id="sendClose" type="button" data-label="Đóng"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
+      <div id="sendScroll">
+      <button id="sendWake" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg><span><strong data-t>Làm sáng màn hình</strong><span data-t>Bấm một phím ở máy kia rồi lấy lại hình.</span></span></button>
+      <p class="note" data-t>Khi màn hình đen: gửi một phím bất kỳ cho nó sáng lên rồi nối lại (F5). Nút trên làm cả hai.</p>
+      <button id="sendAgain" type="button"><span><strong data-t>Nối lại</strong><span data-t>Như F5, nhưng không tải lại trang.</span></span></button>
+      <section id="sendOwnPart" hidden><h3 data-t>Của tôi</h3><div id="sendOwn" class="keys"></div></section>
+      <div id="sendGroups"></div>
+      <p id="sendSas" class="note" data-t hidden>Windows không nhận Ctrl+Alt+Del do chương trình gửi. Để mở Task Manager, dùng Ctrl+Shift+Esc.</p>
+      <section>
+        <h3 data-t>Tự ghép</h3>
+        <div id="sendMods" class="keys" role="group" data-label="Phím giữ kèm"></div>
+        <div id="sendPick"><select id="sendKey" data-label="Phím"></select><input id="sendType" data-label="Gõ một phím để chọn" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
+        <div id="sendBuild" class="keys"></div>
+      </section>
+      </div>
+    </div>
+  </div>
   <div id="sheet" hidden>
     <div id="sheetCard" role="dialog" data-label="Bảng điều khiển">
       <header><h2 data-t>Bảng điều khiển</h2><button id="sheetClose" type="button" data-label="Đóng"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
@@ -273,6 +297,7 @@
       <h3 data-t>Thao tác</h3>
       <div id="actions">
         <button id="sheetKeys" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12h.01M18 12h.01M7 15h10"/></svg><span data-t>Bàn phím</span></button>
+        <button id="sheetSend" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 8v8M16 8l-5 4 5 4"/></svg><span data-t>Gửi phím</span></button>
         <button id="resetZoom" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6"/></svg><span data-t>Về cỡ gốc</span></button>
         <button id="sheetSound" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path class="on" d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/><path class="off" d="M22 9l-6 6M16 9l6 6"/></svg><span data-t>Tiếng</span></button>
         <button id="sheetFull" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg><span data-t>Toàn màn hình</span></button>
