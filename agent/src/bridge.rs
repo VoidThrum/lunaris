@@ -498,9 +498,9 @@ pub async fn setup_bridge_session(
         resolution_height,
         stream_fps,
         stream_bitrate,
-        requested_codec,
-        encoder.as_deref().unwrap_or("auto"),
-        display_id.as_deref().unwrap_or("default"),
+        crate::said(&requested_codec),
+        crate::said(encoder.as_deref().unwrap_or("auto")),
+        crate::said(display_id.as_deref().unwrap_or("default")),
         yuv444,
         media_colorspace.colorspace.label(),
         media_colorspace.full_range
@@ -540,7 +540,7 @@ pub async fn setup_bridge_session(
     // YUV 4:4:4 is offered as H.264 High 4:4:4 Predictive (browsers decode
     // profile-level-id f4…; HEVC/AV1 4:4:4 are not available here).
     if yuv444 && codec_str != "h264" {
-        info!("YUV 4:4:4 requested with {} — switching to H.264 High 4:4:4", codec_str);
+        info!("YUV 4:4:4 requested with {} — switching to H.264 High 4:4:4", crate::said(&codec_str));
         codec_str = "h264".to_string();
     }
     // This computer's screen: one capture and encoder per display, shared by
@@ -574,7 +574,7 @@ pub async fn setup_bridge_session(
             codec_str = codec_name_of(joined.config.codec).to_string();
             info!(
                 "Session joins the running stream of display {}: {}x{} {} fps {} kbps codec={} yuv444={}",
-                screen, resolution_width, resolution_height, stream_fps, stream_bitrate, codec_str, yuv444
+                crate::said(&screen), resolution_width, resolution_height, stream_fps, stream_bitrate, codec_str, yuv444
             );
         }
         joined
@@ -795,7 +795,7 @@ pub async fn setup_bridge_session(
 
     info!(
         "Configured WebRTC video track codec: {} (requested={}, Mime: {}, PT: {}, host_h265={}, host_av1={})",
-        codec_str, requested_codec, mime_type, payload_type, hevc_supported, av1_supported
+        crate::said(&codec_str), crate::said(&requested_codec), mime_type, payload_type, hevc_supported, av1_supported
     );
 
     // Create video and audio tracks. The packets are written with the SSRC
@@ -1221,7 +1221,7 @@ pub async fn setup_bridge_session(
                         encoder.name,
                         encoder.hw_type,
                         gpu_name.as_deref().unwrap_or("unknown GPU"),
-                        requested_encoder.as_deref().unwrap_or("auto")
+                        crate::said(requested_encoder.as_deref().unwrap_or("auto"))
                     );
                     let _ = ws_tx_for_media.send(common::SignalingMessage::EncoderStatus {
                         target_id: client_id_for_media.clone(),
@@ -1353,7 +1353,7 @@ pub async fn setup_bridge_session(
                     info!("Media pipeline stopped");
                 }
                 lunaris_media::pipeline::MediaEvent::Error(err_str) => {
-                    warn!("Media pipeline warning/error: {}", err_str);
+                    warn!("Media pipeline warning/error: {}", crate::said(&err_str));
                 }
             }
         }

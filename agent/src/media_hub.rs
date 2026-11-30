@@ -95,7 +95,7 @@ impl Drop for Membership {
     fn drop(&mut self) {
         let mut p = self.pipeline.lock().unwrap();
         p.viewers.remove(&self.viewer);
-        info!("Viewer {} left the stream of screen {} ({} left)", self.viewer, p.screen, p.viewers.len());
+        info!("Viewer {} left the stream of screen {} ({} left)", self.viewer, crate::said(&p.screen), p.viewers.len());
         settle(&mut p);
     }
 }
@@ -129,7 +129,7 @@ pub fn join(screen: &str, wanted: StreamConfig, can_join: impl Fn(&StreamConfig)
             info!(
                 "Viewer {} joined the running stream of screen {} ({}x{} {} fps {:?}; {} viewers)",
                 viewer,
-                screen,
+                crate::said(screen),
                 config.width,
                 config.height,
                 config.fps,
@@ -142,7 +142,7 @@ pub fn join(screen: &str, wanted: StreamConfig, can_join: impl Fn(&StreamConfig)
         if !p.stopping {
             info!(
                 "Display {} is streamed as {:?}{}, which this viewer cannot take: it gets a capture and encoder of its own",
-                screen,
+                crate::said(screen),
                 p.config.codec,
                 if p.config.yuv444 { " 4:4:4" } else { "" }
             );
@@ -252,7 +252,7 @@ fn start(screen: &str, config: StreamConfig) -> (u64, Arc<Mutex<Pipeline>>) {
         let mut p = for_events.lock().unwrap();
         p.stopping = true;
         p.viewers.clear();
-        debug!("Pipeline {} of screen {} ended", id, screen);
+        debug!("Pipeline {} of screen {} ended", id, crate::said(&screen));
     });
     (id, pipeline)
 }
@@ -308,7 +308,7 @@ fn command_of(p: &mut Pipeline, viewer: u64, command: PipelineCommand) {
         PipelineCommand::SetFrameLimit(limit) => v.frame_limit = Some(limit),
         PipelineCommand::Stop => {
             if !v.stopped {
-                info!("Viewer {} of screen {} stopped", viewer, p.screen);
+                info!("Viewer {} of screen {} stopped", viewer, crate::said(&p.screen));
             }
             v.stopped = true;
         }
@@ -352,7 +352,7 @@ fn settle(p: &mut Pipeline) {
 
 fn stop(p: &mut Pipeline) {
     p.stopping = true;
-    info!("Nobody watches screen {} any more: stopping its pipeline", p.screen);
+    info!("Nobody watches screen {} any more: stopping its pipeline", crate::said(&p.screen));
     // A pipeline is held here, so the map is only tried (lock order). When
     // it is busy the pipeline stays listed as stopping, which no viewer
     // joins, until its events end (start) or a new one takes its place (join).

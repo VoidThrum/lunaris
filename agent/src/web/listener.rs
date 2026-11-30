@@ -42,6 +42,11 @@ const ASK_AGAIN: Duration = Duration::from_secs(30);
 const ASK_AGAIN_MAX: Duration = Duration::from_secs(3600);
 /// Takings of control kept until they are told (half a second).
 const MAX_BEGAN: usize = 64;
+/// Messages the session logic has yet to look at, and their bytes: of one
+/// connection (closed when it sends more), and of all, which counts also what
+/// connections that are gone left there.
+const MAX_QUEUED: (usize, usize) = (128, 512 * 1024);
+const MAX_QUEUED_IN_ALL: (usize, usize) = (1024, 4 * 1024 * 1024);
 /// Open WebSockets of one device.
 const MAX_PER_DEVICE: usize = 4;
 const SLOW_EVERY: Duration = Duration::from_secs(1);
@@ -77,6 +82,12 @@ struct Control {
     asking: Option<String>,
     /// Device -> how often in a row it was not let in, and when last.
     refused: HashMap<String, (u32, Instant)>,
+    /// Connection -> what the session logic has yet to look at of it, and the
+    /// same of all.
+    queued: HashMap<String, (usize, usize)>,
+    queued_in_all: (usize, usize),
+    /// Connections the session logic heard a request of: it is told their end.
+    heard: std::collections::HashSet<String>,
 }
 
 struct Holder {
@@ -108,6 +119,42 @@ impl Controller {
         }
         control.open.insert(conn.into(), (device.into(), from.to_canonical()));
         true
+    }
+
+    /// Whether `sig`, from a browser, may wait for the session logic (then it
+    /// counts until it is looked at).
+    fn queue(&self, sig: &SignalingMessage) -> bool {
+        let (Some(conn), Some(bytes)) = (sig.target(), weight(sig)) else { return true };
+        let mut control = self.lock();
+        let (all, of) = (control.queued_in_all, control.queued.get(conn).copied().unwrap_or_default());
+        let (all, of) = ((all.0 + 1, all.1 + bytes), (of.0 + 1, of.1 + bytes));
+        if of.0 > MAX_QUEUED.0 || of.1 > MAX_QUEUED.1 || all.0 > MAX_QUEUED_IN_ALL.0 || all.1 > MAX_QUEUED_IN_ALL.1 {
+            return false;
+        }
+        control.queued_in_all = all;
+        control.queued.insert(conn.into(), of);
+        if matches!(sig, SignalingMessage::RequestSession { .. }) {
+            control.heard.insert(conn.into());
+        }
+        true
+    }
+
+    /// The session logic took `sig` from its queue.
+    pub fn taken(&self, sig: &SignalingMessage) {
+        let (Some(conn), Some(bytes)) = (sig.target(), weight(sig)) else { return };
+        let mut control = self.lock();
+        let Some(of) = control.queued.get_mut(conn) else { return };
+        *of = (of.0.saturating_sub(1), of.1.saturating_sub(bytes));
+        if of.0 == 0 {
+            control.queued.remove(conn);
+        }
+        let all = control.queued_in_all;
+        control.queued_in_all = (all.0.saturating_sub(1), all.1.saturating_sub(bytes));
+    }
+
+    /// Whether the session logic has to be told that `conn` is gone.
+    fn forget(&self, conn: &str) -> bool {
+        self.lock().heard.remove(conn)
     }
 
     fn leave(&self, conn: &str) {
@@ -264,6 +311,27 @@ impl Controller {
         let holder = control.holder.as_ref()?;
         Some((holder.device.clone(), control.open.get(&holder.conn).map(|(_, from)| *from)))
     }
+}
+
+/// The memory of a message that waits; None: it counts for nothing (an end
+/// has to get through, and there is one for each request at most).
+fn weight(sig: &SignalingMessage) -> Option<usize> {
+    let len = |s: &Option<String>| s.as_ref().map_or(0, |s| s.len());
+    let text = match sig {
+        SignalingMessage::EndSession { .. } => return None,
+        SignalingMessage::RequestSession { request, .. } => len(&request.codec) + len(&request.display_id) + request.decode_codecs.iter().flatten().map(|c| c.len() + 24).sum::<usize>(),
+        SignalingMessage::Sdp { sdp, .. } => sdp.sdp.len(),
+        SignalingMessage::IceCandidate { candidate, .. } => candidate.candidate.len() + len(&candidate.sdp_mid) + len(&candidate.username_fragment),
+        _ => 0,
+    };
+    Some(text + 256)
+}
+
+/// What a browser names (a codec, a display), as the rest may use and log it:
+/// nothing that begins a line of its own there, or looks like another one.
+/// None for anything else.
+fn named(name: Option<String>, longest: usize) -> Option<String> {
+    name.filter(|n| n.len() <= longest && n.bytes().all(|b| b == b' ' || b.is_ascii_graphic()))
 }
 
 /// A number nobody was told before: one that was counted would be the same
@@ -866,10 +934,19 @@ fn admitted(sig: SignalingMessage, conn: &str, peer: IpAddr) -> Option<Signaling
     let mut sig = sig.with_target(conn);
     match &mut sig {
         // (An empty one says there are no more.)
-        IceCandidate { candidate, .. } if !candidate.candidate.is_empty() => {
-            candidate.candidate = candidate_of(&candidate.candidate, peer)?;
+        IceCandidate { candidate, .. } => {
+            if !candidate.candidate.is_empty() {
+                candidate.candidate = candidate_of(&candidate.candidate, peer)?;
+            }
+            candidate.sdp_mid = named(candidate.sdp_mid.take(), 64);
+            candidate.username_fragment = named(candidate.username_fragment.take(), 256);
         }
         Sdp { sdp, .. } => sdp.sdp = sdp_of(&sdp.sdp),
+        RequestSession { request, .. } => {
+            request.codec = named(request.codec.take(), 32);
+            request.display_id = named(request.display_id.take(), 256);
+            request.decode_codecs = request.decode_codecs.take().map(|all| all.into_iter().take(16).filter_map(|c| named(Some(c), 32)).collect());
+        }
         _ => {}
     }
     Some(sig)
@@ -886,7 +963,9 @@ impl Drop for Gone {
         self.shared.hub.remove(&self.conn);
         self.shared.web.terminal.left(&self.conn);
         self.shared.web.controller.leave(&self.conn);
-        let _ = self.shared.inbound.send(SignalingMessage::EndSession { target_id: self.conn.clone() });
+        if self.shared.web.controller.forget(&self.conn) {
+            let _ = self.shared.inbound.send(SignalingMessage::EndSession { target_id: self.conn.clone() });
+        }
         info!("Web: connection {} closed", self.conn);
     }
 }
@@ -1037,7 +1116,11 @@ async fn pump(
                 let accepted = decision == crate::approval::Decision::Accepted;
                 shared.web.controller.asked(who.conn, accepted);
                 if accepted {
-                    if matches!(take(shared, who, &tx, sig, Some(&holder)), Taken::Ask(_)) {
+                    let taken = take(shared, who, &tx, sig, Some(&holder));
+                    if matches!(taken, Taken::TooMuch) {
+                        return;
+                    }
+                    if matches!(taken, Taken::Ask(_)) {
                         // Somebody else has control by now: the yes was not about them.
                         let _ = tx.send(SignalingMessage::Error { message: "busy".into() });
                     }
@@ -1109,6 +1192,7 @@ async fn pump(
                             asking = Some((sig, holder, Box::pin(async move { crate::approval::ask(&requester, crate::approval::Kind::Control).await })));
                         }
                         Taken::Dropped => {}
+                        Taken::TooMuch => return,
                     }
                     continue;
                 }
@@ -1147,7 +1231,9 @@ async fn pump(
                 if matches!(sig, SignalingMessage::EndSession { .. }) && asking.take().is_some() {
                     shared.web.controller.asked(who.conn, false);
                 }
-                take(shared, who, &tx, sig, None);
+                if matches!(take(shared, who, &tx, sig, None), Taken::TooMuch) {
+                    return;
+                }
             }
         }
     }
@@ -1182,6 +1268,8 @@ async fn send(out: &mut futures_util::stream::SplitSink<WebSocket, Message>, mes
 enum Taken {
     Passed,
     Dropped,
+    /// More waits for the session logic already than may: it is closed.
+    TooMuch,
     /// Another device controls this computer: to be asked for (it is
     /// admitted already).
     Ask(SignalingMessage),
@@ -1211,6 +1299,10 @@ fn take(shared: &Shared, who: &Who<'_>, tx: &mpsc::UnboundedSender<SignalingMess
         _ if !controller.holds(conn) => return Taken::Dropped,
         SignalingMessage::EndSession { .. } => controller.release(conn),
         _ => {}
+    }
+    if !controller.queue(&sig) {
+        warn!("Web: {conn} sends more than is looked at; closed");
+        return Taken::TooMuch;
     }
     let _ = shared.inbound.send(sig);
     Taken::Passed
@@ -1903,6 +1995,76 @@ mod tests {
         }
     }
 
+    /// What waits for the session logic is bounded, also of one that comes
+    /// back again and again, and makes room as it is looked at.
+    #[test]
+    fn audit_what_waits_for_the_session_logic_is_bounded() {
+        let c = Controller::default();
+        let sdp = |conn: &str, n: usize| SignalingMessage::Sdp { target_id: conn.into(), sdp: common::RtcSessionDescription { ty: common::RtcSdpType::Answer, sdp: "x".repeat(n) } };
+        let big = |conn: &str| sdp(conn, 60_000);
+        assert_eq!((0..100).filter(|_| c.queue(&big("web-1"))).count(), 8);
+        c.taken(&big("web-1"));
+        assert!(c.queue(&big("web-1")) && !c.queue(&big("web-1")));
+        // Many small ones.
+        assert_eq!((0..500).filter(|_| c.queue(&SignalingMessage::GetCapabilities { target_id: "web-2".into() })).count(), MAX_QUEUED.0);
+        // Over and over anew.
+        let passed: usize = (0..100).map(|n| (0..8).filter(|_| c.queue(&big(&format!("web-again{n}")))).count()).sum();
+        let bytes = c.lock().queued_in_all.1;
+        assert!(passed < 80 && bytes <= MAX_QUEUED_IN_ALL.1, "{passed} {bytes}");
+        for conn in (0..100).map(|n| format!("web-again{n}")).chain(["web-1".into()]) {
+            for _ in 0..8 {
+                c.taken(&big(&conn));
+            }
+        }
+        for _ in 0..MAX_QUEUED.0 {
+            c.taken(&SignalingMessage::GetCapabilities { target_id: "web-2".into() });
+        }
+        let control = c.lock();
+        assert!(control.queued.is_empty() && control.queued_in_all == (0, 0), "{:?}", control.queued_in_all);
+        drop(control);
+        let tiny = (0..2000).filter(|n| c.queue(&SignalingMessage::GetCapabilities { target_id: format!("web-{n}") })).count();
+        assert_eq!(tiny, MAX_QUEUED_IN_ALL.0);
+        assert!(c.queue(&SignalingMessage::EndSession { target_id: "web-1".into() }), "an end gets through");
+    }
+
+    /// A browser that sends faster than the session logic looks is closed.
+    #[tokio::test]
+    async fn audit_a_browser_that_sends_too_much_is_closed() {
+        let s = site().await;
+        let b = paired(&s.web.access).await;
+        let cookie = s.cookie(&b).await;
+        let mut ws = s.socket(&cookie).await;
+        say(&mut ws, request_session()).await;
+        for _ in 0..12 {
+            let sdp = SignalingMessage::Sdp { target_id: "x".into(), sdp: common::RtcSessionDescription { ty: common::RtcSdpType::Answer, sdp: "x".repeat(60_000) } };
+            let text = serde_json::to_string(&sdp).unwrap();
+            if ws.send(tokio_tungstenite::tungstenite::Message::Text(text.into())).await.is_err() {
+                break;
+            }
+        }
+        assert!(closed(&mut ws).await);
+        assert!(s.web.controller.device().is_none());
+        assert!(s.inbound.len() <= 12, "{}", s.inbound.len());
+    }
+
+    /// Codecs and displays reach logs (also of libraries that print them as
+    /// they are): nothing in them begins another line.
+    #[test]
+    fn audit_what_a_browser_names_forges_no_line() {
+        let bad = ["x\n2026-12-01 INFO revoked", "x\r", "\u{1b}[2J", "\u{2028}x", "\u{202e}x", "é"];
+        for bad in bad.into_iter().chain([&*"x".repeat(5000)]) {
+            let request = common::SessionRequest { codec: Some(bad.into()), display_id: Some(bad.into()), decode_codecs: Some(vec![bad.into(), "h264".into()]), ..Default::default() };
+            let Some(SignalingMessage::RequestSession { request, .. }) = admitted(SignalingMessage::RequestSession { client_id: "x".into(), request }, "web-1", "10.0.0.1".parse().unwrap()) else { panic!() };
+            assert_eq!((request.codec, request.display_id, request.decode_codecs), (None, None, Some(vec!["h264".to_string()])), "{bad:?}");
+            let candidate = common::RtcIceCandidate { candidate: String::new(), sdp_mid: Some(bad.into()), sdp_mline_index: None, username_fragment: Some(bad.into()) };
+            let Some(SignalingMessage::IceCandidate { candidate, .. }) = admitted(SignalingMessage::IceCandidate { target_id: "x".into(), candidate }, "web-1", "10.0.0.1".parse().unwrap()) else { panic!() };
+            assert_eq!((candidate.sdp_mid, candidate.username_fragment), (None, None));
+        }
+        let fine = common::SessionRequest { codec: Some("h264".into()), display_id: Some("\\\\.\\DISPLAY1".into()), decode_codecs: Some(vec!["av1".into(); 40]), ..Default::default() };
+        let Some(SignalingMessage::RequestSession { request, .. }) = admitted(SignalingMessage::RequestSession { client_id: "x".into(), request: fine.clone() }, "web-1", "10.0.0.1".parse().unwrap()) else { panic!() };
+        assert_eq!((request.codec, request.display_id, request.decode_codecs.unwrap().len()), (fine.codec, fine.display_id, 16));
+    }
+
     /// One host of a /64 holds what it can: its neighbours still get in, as
     /// often as they come, and nobody who is signed in makes room.
     #[test]
@@ -2011,7 +2173,7 @@ mod tests {
             let ended = tokio::time::timeout(Duration::from_secs(3), tls.read_to_end(&mut rest)).await;
             assert!(ended.is_ok() && rest.starts_with(b"HTTP/1.1 101"), "{told_before}: {}", String::from_utf8_lossy(&rest));
             assert!(!s.web.controller.connected(&b.id));
-            assert_eq!(hears(&mut s.inbound).await.is_some(), !told_before, "what was no session has no end");
+            assert!(hears(&mut s.inbound).await.is_none(), "what was no session has no end");
         }
     }
 
