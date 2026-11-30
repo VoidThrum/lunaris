@@ -3329,7 +3329,8 @@ mod tests {
     /// the same memory, so that this is as short as can be).
     #[test]
     fn inner_racer() {
-        const STACK: usize = 64 * 1024;
+        const STACK: usize = 16 * 1024;
+        const STACKS: usize = 4096;
         struct Racer {
             file: std::ffi::CString,
             stacks: *mut u8,
@@ -3341,7 +3342,7 @@ mod tests {
             unsafe { libc::time(std::ptr::null_mut()) }
         }
         // SAFETY (of all in it): only one of them goes on at a time, each on
-        // a stack that the one 63 before it has left long ago.
+        // a stack that the one thousands before it has left long ago.
         extern "C" fn step(racer: *mut libc::c_void) -> i32 {
             unsafe {
                 let r = racer.cast::<Racer>();
@@ -3353,13 +3354,13 @@ mod tests {
                     libc::close(fd);
                 }
                 if now() < (*r).end {
-                    libc::clone(step, (*r).stacks.add((i as usize % 64 + 1) * STACK).cast(), libc::CLONE_VM | libc::SIGCHLD, racer);
+                    libc::clone(step, (*r).stacks.add((i as usize % STACKS + 1) * STACK).cast(), libc::CLONE_VM | libc::SIGCHLD, racer);
                 }
                 libc::_exit(0)
             }
         }
         let Ok(file) = std::env::var("SHELL_TEST_RACER") else { return };
-        let stacks = Box::leak(vec![0u8; STACK * 65].into_boxed_slice()).as_mut_ptr();
+        let stacks = Box::leak(vec![0u8; STACK * (STACKS + 1)].into_boxed_slice()).as_mut_ptr();
         // SAFETY: plain numbers.
         unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
         let mut racer = Racer { file: std::ffi::CString::new(file).unwrap(), stacks, end: now() + 14, i: 0 };
