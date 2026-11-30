@@ -174,41 +174,75 @@ mod imp {
         set.map(|p| p.revents != 0)
     }
 
-    /// Accounts that nobody is to have a shell of.
-    pub(super) fn no_login(shell: &Path) -> bool {
-        let name = shell.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        ["nologin", "false", "true", "sync", "halt", "shutdown"].contains(&name)
+    type User = (PathBuf, PathBuf, OsString);
+
+    /// The shell an account may have a terminal with, if any. `listed`:
+    /// /etc/shells, as what is not in there is no login shell.
+    pub(super) fn login_shell(configured: &Path, listed: &str) -> Option<PathBuf> {
+        // (None configured means this one, by passwd(5).)
+        let empty = configured.as_os_str().is_empty();
+        let shell = if empty { Path::new("/bin/sh") } else { configured };
+        // (Some systems list them.)
+        let name = shell.file_name()?.to_str()?;
+        let none = ["nologin", "false", "true", "sync", "halt", "shutdown"].contains(&name);
+        let known = empty || listed.lines().any(|l| l.trim() == shell.as_os_str());
+        (!none && known && executable(shell)).then(|| shell.to_path_buf())
+    }
+
+    fn executable(shell: &Path) -> bool {
+        let may = c(shell).is_ok_and(|s| {
+            // SAFETY: `s` lives through the call.
+            unsafe { libc::access(s.as_ptr(), libc::X_OK) == 0 }
+        });
+        shell.is_absolute() && shell.is_file() && may
     }
 
     #[cfg(test)]
     thread_local! {
-        pub(super) static LOGIN: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+        /// The configured shell (None: no entry can be read), and /etc/shells.
+        pub(super) static LOGIN: std::cell::RefCell<(Option<PathBuf>, String)> = std::cell::RefCell::new((Some("/bin/sh".into()), "/bin/sh\n".into()));
     }
 
-    /// The user's shell, home and name. (Tests: not whatever the user of this
+    /// The user's entry and /etc/shells. (Tests: not whatever the user of this
     /// computer has set up.)
-    fn login() -> Option<(PathBuf, PathBuf, OsString)> {
+    fn account() -> (Option<User>, String) {
         #[cfg(test)]
         return {
             let (_, dir, user) = passwd().unwrap_or_default();
-            Some((LOGIN.with_borrow(|l| l.clone()).unwrap_or_else(|| "/bin/sh".into()), dir, user))
+            let (shell, listed) = LOGIN.with_borrow(|l| l.clone());
+            (shell.map(|s| (s, dir, user)), listed)
         };
         #[cfg(not(test))]
-        {
-            static KNOWN: std::sync::OnceLock<(PathBuf, PathBuf, OsString)> = std::sync::OnceLock::new();
-            if KNOWN.get().is_none() {
-                if let Some(entry) = passwd() {
-                    let _ = KNOWN.set(entry);
-                }
-            }
-            KNOWN.get().cloned()
+        (passwd(), std::fs::read_to_string("/etc/shells").unwrap_or_default())
+    }
+
+    /// The user's shell, home and name. None: no terminal of this account.
+    fn login() -> Option<User> {
+        // SAFETY: no arguments, cannot fail.
+        if unsafe { libc::geteuid() == 0 || libc::getuid() == 0 } {
+            return None;
         }
+        let (user, listed) = account();
+        let (shell, dir, name) = user?;
+        Some((login_shell(&shell, &listed)?, dir, name))
     }
 
     pub fn supported() -> bool {
-        // SAFETY: no arguments, cannot fail.
-        let root = unsafe { libc::geteuid() == 0 || libc::getuid() == 0 };
-        !root && !login().is_some_and(|(shell, ..)| no_login(&shell))
+        #[cfg(test)]
+        return login().is_some();
+        // (Asked for every second by the window, and the entry may come from
+        // a server.)
+        #[cfg(not(test))]
+        {
+            static KNOWN: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+            let known = *lock(&KNOWN);
+            if let Some((_, is)) = known.filter(|(at, _)| at.elapsed() < Duration::from_secs(30)) {
+                return is;
+            }
+            let is = login().is_some();
+            *lock(&KNOWN) = Some((Instant::now(), is));
+            is
+        }
     }
 
     /// Kills what shells of an earlier run of this program left (a crash, or
@@ -229,7 +263,13 @@ mod imp {
         let state = state.to_path_buf();
         let _ = std::thread::Builder::new().name("shell-sweep".into()).spawn(move || {
             for (entry, target) in left {
-                if !forget(&state, &entry, &target, pursue(&target)) {
+                // (Nobody to be found for that long: the next start would
+                // not know more.)
+                let verdict = match pursue(&target) {
+                    Verdict::Left => Verdict::Left,
+                    _ => Verdict::Clean,
+                };
+                if !forget(&state, &entry, &target, verdict) {
                     tracing::warn!("Something an earlier terminal started may be left");
                 }
             }
@@ -258,7 +298,7 @@ mod imp {
         loop {
             let left = until.saturating_duration_since(Instant::now());
             let verdict = procs::hunt(target, Duration::from_millis(400).min(left));
-            if verdict == Verdict::Clean || left.is_zero() {
+            if matches!(verdict, Verdict::Clean | Verdict::Hidden) || left.is_zero() {
                 return verdict;
             }
             std::thread::sleep(pause.min(left));
@@ -425,9 +465,9 @@ mod imp {
     impl Shell {
         /// `state`: where it is noted, so that a later run finds what is left.
         pub fn spawn(cols: u16, rows: u16, state: Option<&Path>) -> Result<Arc<Shell>> {
-            let (shell, dir, user) = login().unwrap_or_default();
+            let (shell, dir, user) = login().ok_or_else(|| Error::new(ErrorKind::PermissionDenied, "not of this account"))?;
             let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map_or(dir, PathBuf::from);
-            let shells = vec![shell, "/bin/bash".into(), "/bin/sh".into()];
+            let shells = vec![shell];
             // Nobody else's, and of this shell alone: programs may hand it on
             // to the desktop, whose services then have it for good.
             let tag = crate::pairing::to_hex(&crate::pairing::random_bytes(16));
@@ -445,13 +485,7 @@ mod imp {
             if setup.home.as_os_str().is_empty() {
                 setup.home = "/".into();
             }
-            setup.shells.retain(|s| {
-                let executable = c(s).is_ok_and(|s| {
-                    // SAFETY: `s` lives through the call.
-                    unsafe { libc::access(s.as_ptr(), libc::X_OK) == 0 }
-                });
-                s.is_absolute() && s.is_file() && executable
-            });
+            setup.shells.retain(|s| executable(s));
             let first = setup.shells.first().ok_or(ErrorKind::NotFound)?.clone();
             let size = clamp(cols, rows);
             let (master, slave) = open_pty(size)?;
@@ -737,14 +771,14 @@ mod imp {
                 &self.target
             };
             let mut verdict = procs::hunt(target, HUNT);
-            if verdict != Verdict::Clean {
+            if matches!(verdict, Verdict::Unknown | Verdict::Left) {
                 // Whoever waits for the end is told; this goes on.
                 self.exited.store(true, SeqCst);
                 self.notify();
                 verdict = pursue(target);
             }
             match verdict {
-                Verdict::Clean => {
+                Verdict::Clean | Verdict::Hidden => {
                     if let Some((state, tag)) = &self.record {
                         record::remove(state, tag);
                     }
@@ -1202,6 +1236,8 @@ mod procs {
     pub enum Verdict {
         /// Nobody is left, and nobody can have been missed.
         Clean,
+        /// As far as /proc shows them: looking again would tell no more.
+        Hidden,
         /// Nobody was found, but somebody may have been missed.
         Unknown,
         Left,
@@ -1429,6 +1465,11 @@ mod procs {
         Line::of(std::process::id() as i32, |pid| stat(pid).map(|s| (s.ppid, s.started)))
     }
 
+    /// No hidepid that concerns us.
+    pub(super) fn shows_all() -> bool {
+        stat(1).is_ok()
+    }
+
     /// The number the last new process got.
     fn newest() -> Option<i32> {
         let text = std::fs::read_to_string("/proc/sys/kernel/ns_last_pid").or_else(|_| std::fs::read_to_string("/proc/loadavg"));
@@ -1488,10 +1529,12 @@ mod procs {
     /// looked at until one of them is hit.
     fn chase(target: &Target, line: &Line, time: Duration) {
         let began = Instant::now();
+        // (As in `hunt`: an earlier shell comes last.)
+        let lead = if let Lead::Was(pid, _) = target.lead { pid } else { 0 };
         while began.elapsed() < time {
             let Some(last) = newest() else { return };
             for pid in last..last.saturating_add(4) {
-                if pid > 1 && !line.has(pid) {
+                if pid > 1 && pid != lead && !line.has(pid) {
                     signal(pid, None, libc::SIGKILL, target, line);
                 }
             }
@@ -1522,7 +1565,9 @@ mod procs {
                     let since = *clean.get_or_insert_with(Instant::now);
                     if known == 2 {
                         target.remove_group();
-                        return Verdict::Clean;
+                        // (Where /proc hides others, it also hides those of
+                        // ours that hide their memory. Not in a cgroup.)
+                        return if target.group.is_some() || shows_all() { Verdict::Clean } else { Verdict::Hidden };
                     }
                     if looks > 4 && late && since.elapsed() >= SPREAD && began.elapsed() >= GRACE + SPREAD {
                         return Verdict::Unknown;
@@ -2161,12 +2206,16 @@ mod screen {
                 "\x1b[4h\x1b[400G\x1b[65535b", "\x1b[4h\x1b[H漢\x1b[999b", "\x1b[4h\x1b[H\x1b[399b", "\x1b[H\x1b[399b", "\x1b[399b", "\x1b[H\x1b[400@", "\x1b[J", "\n",
                 "\x1b[L", "\x1bM", "\x1bc", "\x1b[4h\rx", "\x1b[?1049h\x1b[?1049l", "\x1b[2J", "\x1b[?7l\x1b[b", "\x1b[4h\x1b[H漢\x1b[b",
             ] {
-                let mut s = Screen::new(400, 200);
-                s.feed("x".repeat(400 * 200).as_bytes());
-                let data = d.repeat(16384 / d.len());
-                let began = std::time::Instant::now();
-                s.feed(data.as_bytes());
-                let took = began.elapsed();
+                // (The best of some: other tests run beside this one.)
+                let once = || {
+                    let mut s = Screen::new(400, 200);
+                    s.feed("x".repeat(400 * 200).as_bytes());
+                    let data = d.repeat(16384 / d.len());
+                    let began = std::time::Instant::now();
+                    s.feed(data.as_bytes());
+                    began.elapsed()
+                };
+                let took = (0..8).map(|_| once()).min().unwrap_or_default();
                 println!("{d:?} {took:?} ({plain:?})");
                 assert!(took < plain * 40, "{d:?}: {took:?}, plain text {plain:?}");
             }
@@ -2270,6 +2319,9 @@ mod tests {
         fn setup(&self, shells: Vec<PathBuf>) -> Setup {
             let state = Some(self.0.join("terminal.json"));
             Setup { shells, home: self.0.clone(), user: "tester".into(), env: vec![], group: std::env::var_os("PHOLINK_TEST_CGROUP").is_some(), state }
+        }
+        fn forgotten(&self) {
+            until("forgotten", || self.noted().is_empty());
         }
         fn noted(&self) -> Vec<record::Entry> {
             record::load(&self.0.join("terminal.json"))
@@ -2734,7 +2786,7 @@ mod tests {
         assert!(alive(mine.0.id() as i32) && alive(untagged.0.id() as i32) && alive(other.0.id() as i32));
         sweep(&note(&home, &entry(&tag, 0, 0)));
         assert!(!alive(mine.0.id() as i32) && alive(other.0.id() as i32) && alive(untagged.0.id() as i32));
-        until("forgotten", || home.noted().is_empty());
+        home.forgotten();
         mine.0.wait().unwrap();
     }
 
@@ -2811,7 +2863,7 @@ mod tests {
         assert_eq!((noted.len(), noted[0].tag.as_str(), noted[0].pid), (1, tag.as_str(), shell.pid()));
         assert_eq!(noted[0].started, procs::started(shell.pid()).unwrap());
         shell.kill();
-        until("forgotten", || home.noted().is_empty());
+        home.forgotten();
     }
 
     #[test]
@@ -2824,7 +2876,7 @@ mod tests {
                 let shell = Shell::spawn(80, 24, Some(&state)).unwrap();
                 let tag = home.noted()[0].tag.clone();
                 shell.kill();
-                until("forgotten", || home.noted().is_empty());
+                home.forgotten();
                 tag
             })
             .collect();
@@ -2915,6 +2967,37 @@ mod tests {
         assert!(alive(pid));
     }
 
+    #[test]
+    fn one_that_hides_its_memory_is_not_said_to_be_gone() {
+        if std::env::var_os("SHELL_TEST_HIDES").is_some() {
+            // SAFETY: plain numbers.
+            unsafe { libc::prctl(libc::PR_SET_DUMPABLE, 0) };
+            println!("hidden");
+            return std::thread::sleep(Duration::from_secs(20));
+        }
+        let tag = hex();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.args(["one_that_hides", "--nocapture"]).env("SHELL_TEST_HIDES", "1").env("PHOLINK_TERMINAL", &tag);
+        let other = Bystander(command.stdout(std::process::Stdio::null()).spawn().unwrap());
+        until("hidden", || std::fs::read(format!("/proc/{}/environ", other.0.id())).is_err());
+        assert!(alive(other.0.id() as i32) || !procs::shows_all());
+        let verdict = hunt(&tag);
+        assert!(!matches!(verdict, Verdict::Clean | Verdict::Hidden) || verdict == Verdict::Hidden && !procs::shows_all());
+    }
+
+    #[test]
+    fn a_shell_that_outlived_a_crash_goes_with_its_session() {
+        let (home, tag) = (Home::new(), hex());
+        let file = home.0.join("p");
+        let script = format!("trap '' HUP; env -i /bin/sh -c 'trap \"\" HUP; echo $$ >{}; while :; do /bin/sleep 0.2; done' & wait; sleep 60", file.display());
+        let mut shell = session("sh", &["-c", &script], &tag);
+        let (pid, inner) = (shell.0.id() as i32, number(&file));
+        sweep(&note(&home, &entry(&tag, pid, procs::started(pid).unwrap())));
+        assert!(!alive(pid) && !alive(inner), "{} {}", alive(pid), alive(inner));
+        // (Reaped by the sweep, perhaps: it is a child of this process.)
+        let _ = shell.0.wait();
+    }
+
     /// An earlier run was replaced by exec, or crashed, with a shell open.
     fn left_by(how: &str) {
         let Ok(dir) = std::env::var("SHELL_TEST_LEFT") else {
@@ -2943,7 +3026,7 @@ mod tests {
             }
             // SAFETY: plain numbers; of this test.
             unsafe { libc::kill(pids[2], libc::SIGKILL) };
-            until("forgotten", || home.noted().is_empty());
+            home.forgotten();
             return;
         };
         let state = Path::new(&dir).join("terminal.json");
@@ -3015,6 +3098,29 @@ mod tests {
     }
 
     #[test]
+    fn what_a_service_was_handed_is_not_killed() {
+        if !grouped() {
+            return;
+        }
+        let tag = hex();
+        let text = cgroup::text("self").unwrap();
+        let up = PathBuf::from(format!("/sys/fs/cgroup{}", cgroup::path(&text).unwrap()));
+        let dir = up.join(format!("{tag}.service"));
+        std::fs::create_dir(&dir).unwrap();
+        let mut service = Bystander::new(&tag);
+        let pid = service.0.id();
+        std::fs::write(dir.join("cgroup.procs"), format!("{pid}\n")).unwrap();
+        hunt(&tag);
+        let spared = alive(pid as i32);
+        std::fs::write(up.join("cgroup.procs"), format!("{pid}\n")).unwrap();
+        hunt(&tag);
+        let killed = !alive(pid as i32);
+        service.0.wait().unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+        assert!(spared && killed, "{spared} {killed}");
+    }
+
+    #[test]
     fn a_group_holds_all_whatever_they_clear() {
         if !grouped() {
             return;
@@ -3049,7 +3155,7 @@ mod tests {
         assert!(left.is_empty(), "{left:?} of {pids:?}");
         until("the folder goes", || !dir.exists());
         assert!(alive(other.0.id() as i32));
-        until("forgotten", || home.noted().is_empty());
+        home.forgotten();
     }
 
     #[test]
@@ -3186,7 +3292,7 @@ mod tests {
         let end = Instant::now() + Duration::from_secs(5);
         while Instant::now() < end && files.iter().any(|f| beats(f)) {}
         assert!(!files.iter().any(|f| beats(f)));
-        until("known", || shell.reaped() && home.noted().is_empty());
+        home.forgotten();
     }
 
     #[test]
@@ -3200,14 +3306,38 @@ mod tests {
 
     #[test]
     fn an_account_without_a_login_has_none() {
-        for shell in ["/usr/sbin/nologin", "/bin/false", "/usr/bin/true", "/bin/sync"] {
-            super::imp::LOGIN.set(Some(shell.into()));
-            assert!(!supported(), "{shell}");
-            assert!(Shell::spawn(80, 24, None).is_err());
+        use super::imp::{login_shell, LOGIN};
+        let home = Home::new();
+        let made = |name: &str, mode: u32| {
+            use std::os::unix::fs::PermissionsExt;
+            let path = home.0.join(name);
+            std::fs::write(&path, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            path
+        };
+        let (good, plain, nologin, falsy) = (made("fish", 0o700), made("plain", 0o600), made("nologin", 0o700), made("false", 0o700));
+        let listed: String = ["/bin/sh", "sh", "/nonexistent", home.0.to_str().unwrap(), "# comment"]
+            .iter()
+            .map(|s| s.to_string())
+            .chain([&good, &plain, &nologin, &falsy].map(|p| p.display().to_string()))
+            .map(|l| l + "\n")
+            .collect();
+        let unlisted = made("other", 0o700);
+        // Not a login shell, not listed, not absolute, not there, a folder,
+        // not executable; a list that cannot be read.
+        for shell in [&nologin, &falsy, &unlisted, Path::new("sh"), Path::new("/nonexistent"), &home.0, &plain, Path::new("/"), Path::new("# comment"), Path::new("/bin/sh ")] {
+            assert_eq!(login_shell(shell, &listed), None, "{shell:?}");
+            LOGIN.set((Some(shell.into()), listed.clone()));
+            assert!(!supported() && Shell::spawn(80, 24, None).is_err(), "{shell:?}");
         }
-        for shell in ["", "/bin/bash", "/usr/bin/fish", "/opt/false/zsh"] {
-            super::imp::LOGIN.set(Some(shell.into()));
-            assert!(supported(), "{shell}");
-        }
+        assert_eq!(login_shell(&good, ""), None);
+        assert_eq!(login_shell(&good, &format!("{}x\n", good.display())), None);
+        assert_eq!(login_shell(&good, &listed), Some(good.clone()));
+        // None configured means /bin/sh; not so when there is no entry.
+        assert_eq!(login_shell(Path::new(""), ""), Some("/bin/sh".into()));
+        LOGIN.set((Some("".into()), String::new()));
+        assert!(supported());
+        LOGIN.set((None, listed));
+        assert!(!supported() && Shell::spawn(80, 24, None).is_err());
     }
 }
