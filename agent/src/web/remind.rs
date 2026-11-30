@@ -15,7 +15,8 @@ const EVERY: Duration = Duration::from_secs(15 * 60);
 /// Away for less than this is not away: neither said again when it is back,
 /// nor does the quarter of an hour begin anew.
 const GAP: Duration = Duration::from_secs(60);
-/// Notices kept, those shown go first; and told the window at once (a line of
+/// Notices kept (shown ones go first, then those of the device that has most,
+/// counted in another of its own); and told the window at once (a line of
 /// its channel is 64 KiB).
 const KEPT: usize = 256;
 const TOLD: usize = 32;
@@ -69,8 +70,12 @@ pub struct Notice {
     pub name: String,
     pub address: String,
     pub minutes: u64,
+    /// Times that are not listed on their own, for want of room.
+    pub more: u64,
     /// Seconds since it was made.
     pub age: u64,
+    #[serde(skip)]
+    device: String,
     #[serde(skip)]
     made: Instant,
     #[serde(skip)]
@@ -94,21 +99,23 @@ impl Notices {
         self.list.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    fn add(&self, name: String, address: String, minutes: u64, now: Instant) {
+    fn add(&self, device: &str, name: String, address: String, minutes: u64, now: Instant) {
         let mut list = self.lock();
         list.0 += 1;
-        let notice = Notice { seq: list.0, name, address, minutes, age: 0, made: now, shown: false };
+        let notice = Notice { seq: list.0, name, address, minutes, more: 0, age: 0, device: device.into(), made: now, shown: false };
         list.1.push_back(notice);
         while list.1.len() > KEPT {
-            let at = list.1.iter().position(|n| n.shown).unwrap_or(0);
-            list.1.remove(at);
+            make_room(&mut list.1);
         }
     }
 
-    /// What was not shown yet, for the window; oldest first.
+    /// What was not shown yet, for the window: of many the newest (old ones
+    /// nobody takes must not hide what happens now), in their order.
     pub fn waiting(&self, now: Instant) -> Vec<Notice> {
         let list = self.lock();
-        list.1.iter().filter(|n| !n.shown).take(TOLD).map(|n| Notice { age: now.duration_since(n.made).as_secs(), ..n.clone() }).collect()
+        let mut newest: Vec<_> = list.1.iter().rev().filter(|n| !n.shown).take(TOLD).map(|n| Notice { age: now.duration_since(n.made).as_secs(), ..n.clone() }).collect();
+        newest.reverse();
+        newest
     }
 
     /// The window showed these; one told by an earlier start of the program
@@ -119,10 +126,31 @@ impl Notices {
         }
     }
 
-    /// What the agent has to show itself: where no window runs, or it did not.
+    /// What the agent has to show itself, the newest first: where no window runs,
+    /// or it did not.
     #[cfg(any(target_os = "linux", test))]
     fn own(&self, attended: bool, now: Instant) -> Option<Notice> {
-        self.lock().1.iter().find(|n| !n.shown && (!attended || now.duration_since(n.made) >= PATIENCE)).cloned()
+        let list = self.lock();
+        let notice = list.1.iter().rev().find(|n| !n.shown && (!attended || now.duration_since(n.made) >= PATIENCE))?;
+        Some(Notice { age: now.duration_since(notice.made).as_secs(), ..notice.clone() })
+    }
+}
+
+/// One less: a shown one, or the oldest of the device with the most, counted
+/// in the newest that device has.
+fn make_room(list: &mut VecDeque<Notice>) {
+    if let Some(at) = list.iter().position(|n| n.shown) {
+        list.remove(at);
+        return;
+    }
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for n in list.iter() {
+        *counts.entry(&n.device).or_default() += 1;
+    }
+    let Some(most) = counts.into_iter().max_by_key(|(_, n)| *n).map(|(device, _)| device.to_string()) else { return };
+    let Some(old) = list.iter().position(|n| n.device == most).and_then(|at| list.remove(at)) else { return };
+    if let Some(newest) = list.iter_mut().rev().find(|n| n.device == most) {
+        newest.more += old.more + 1;
     }
 }
 
@@ -152,13 +180,14 @@ async fn watch(web: &super::listener::Web) {
             }
         }
         for (who, minutes) in said {
+            let device = who.0.clone();
             let (name, address) = web.who(who);
             tracing::info!("Web: telling the person here that {name} at {address} is in control ({minutes} min)");
-            web.notices.add(name, address, minutes, now);
+            web.notices.add(&device, name, address, minutes, now);
         }
         if lost > 0 {
             tracing::warn!("Web: control was taken from {lost} more addresses than can be listed");
-            web.notices.add(format!("{lost} more"), "?".into(), 0, now);
+            web.notices.add("", format!("{lost} more"), "?".into(), 0, now);
         }
     }
 }
@@ -184,8 +213,15 @@ async fn show(web: &super::listener::Web) {
 
 #[cfg(target_os = "linux")]
 async fn send(notice: &Notice) -> bool {
-    let Notice { name, address, minutes, .. } = notice;
-    let text = if *minutes == 0 { format!("{name}, IP {address}") } else { format!("{name}, IP {address}, for {minutes} minutes") };
+    let Notice { name, address, minutes, more, age, .. } = notice;
+    let mut text = if *minutes == 0 { format!("{name}, IP {address}") } else { format!("{name}, IP {address}, for {minutes} minutes") };
+    if *more > 0 {
+        text += &format!(", and {more} more times");
+    }
+    // (Shown late: it may be over.)
+    if *age >= 120 {
+        text += &format!(" ({} minutes ago)", age / 60);
+    }
     // As arguments, no shell. A name has no markup in it (clean_name).
     let sent = tokio::process::Command::new("/usr/bin/notify-send")
         .args(["--app-name=PhoLink", "--icon=pholink", "--urgency=critical", "--", "PhoLink: this computer is being controlled", &text])
@@ -243,41 +279,72 @@ mod tests {
     fn a_notice_waits_until_it_was_shown() {
         let n = Notices::default();
         let t = Instant::now();
-        n.add("Chrome".into(), "a".into(), 0, t);
-        n.add("Chrome".into(), "b".into(), 0, t);
+        n.add("1", "Chrome".into(), "a".into(), 0, t);
+        n.add("1", "Chrome".into(), "b".into(), 0, t);
         let seqs = |now| n.waiting(now).iter().map(|n| n.seq).collect::<Vec<_>>();
         // Without a window the agent's own at once; with one, when it does not.
-        assert_eq!(n.own(false, t).unwrap().seq, 1);
+        assert_eq!(n.own(false, t).unwrap().seq, 2);
         assert_eq!(n.own(true, t), None);
-        assert_eq!(n.own(true, t + PATIENCE).unwrap().seq, 1);
+        let own = n.own(true, t + PATIENCE).unwrap();
+        assert_eq!((own.seq, own.age), (2, PATIENCE.as_secs()));
         // That a window runs shows nothing yet.
         assert_eq!(seqs(t), [1, 2]);
         n.shown("another start", &[1, 2]);
         assert_eq!(seqs(t), [1, 2]);
-        n.shown(&n.run, &[1]);
-        assert_eq!(seqs(t), [2]);
-        assert_eq!(n.own(false, t).unwrap().seq, 2);
-        assert_eq!(n.waiting(t + Duration::from_secs(7))[0].age, 7);
         n.shown(&n.run, &[2]);
+        assert_eq!(seqs(t), [1]);
+        assert_eq!(n.own(false, t).unwrap().seq, 1);
+        assert_eq!(n.waiting(t + Duration::from_secs(7))[0].age, 7);
+        n.shown(&n.run, &[1]);
         assert_eq!((seqs(t), n.own(false, t)), (vec![], None));
         assert_ne!(n.run, Notices::default().run);
+    }
+
+    #[test]
+    fn many_unshown_ones_do_not_hide_what_happens_now() {
+        let n = Notices::default();
+        let t = Instant::now();
+        for _ in 0..TOLD * 2 {
+            n.add("1", "Chrome".into(), "a".into(), 0, t);
+        }
+        let now = t + Duration::from_secs(3600);
+        n.add("2", "new".into(), "b".into(), 0, now);
+        let waiting = n.waiting(now);
+        let last = waiting.last().unwrap();
+        assert_eq!((waiting.len(), last.name.as_str(), last.age), (TOLD, "new", 0));
+        assert!(waiting.windows(2).all(|w| w[0].seq < w[1].seq));
+        let long = Notice { name: "x".repeat(48), address: "x".repeat(45), more: u64::MAX, ..last.clone() };
+        assert!(serde_json::to_string(&vec![long; TOLD]).unwrap().len() < 16 * 1024);
     }
 
     #[test]
     fn what_was_shown_makes_room_for_what_was_not() {
         let n = Notices::default();
         let t = Instant::now();
-        n.add("first".into(), "a".into(), 0, t);
+        n.add("1", "first".into(), "a".into(), 0, t);
         for _ in 1..KEPT {
-            n.add("Chrome".into(), "a".into(), 0, t);
+            n.add("1", "Chrome".into(), "a".into(), 0, t);
         }
         n.shown(&n.run, &(2..=KEPT as u64).collect::<Vec<_>>());
         for _ in 0..KEPT - 1 {
-            n.add("later".into(), "b".into(), 0, t);
+            n.add("2", "later".into(), "b".into(), 0, t);
         }
-        let waiting = n.waiting(t);
-        assert_eq!((waiting[0].name.as_str(), waiting.len()), ("first", TOLD));
-        let long = Notice { name: "x".repeat(48), address: "x".repeat(45), ..waiting[0].clone() };
-        assert!(serde_json::to_string(&vec![long; TOLD]).unwrap().len() < 16 * 1024);
+        assert_eq!(n.lock().1[0].name, "first");
+        assert_eq!(n.lock().1.len(), KEPT);
+    }
+
+    /// A device that moves from address to address pushes out only its own,
+    /// and they are counted.
+    #[test]
+    fn a_flood_hides_nobody_else() {
+        let n = Notices::default();
+        let t = Instant::now();
+        n.add("quiet", "quiet".into(), "a".into(), 0, t);
+        for _ in 0..KEPT * 3 {
+            n.add("noisy", "noisy".into(), "b".into(), 0, t);
+        }
+        let list = n.lock().1.clone();
+        assert_eq!((list.len(), list[0].name.as_str(), list[0].more), (KEPT, "quiet", 0));
+        assert_eq!(list.iter().skip(1).map(|n| n.more + 1).sum::<u64>(), KEPT as u64 * 3);
     }
 }

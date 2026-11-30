@@ -121,7 +121,7 @@ TestCase {
 
     function test_nobodyIsControlledWithoutKnowing() {
         const one = { seq: 1, name: "Chrome (Android)", address: "100.64.0.9", minutes: 0, age: 0 };
-        const two = { seq: 2, name: "Chrome (Linux)", address: "10.0.0.7", minutes: 15, age: 0 };
+        const two = { seq: 2, name: "Chrome (Linux)", address: "10.0.0.7", minutes: 15, age: 0, more: 3 };
         // Also one that is over already, and one from before this window.
         ready({ notices: [one], notices_of: "r1" });
         tryVerify(() => bridge.notified.indexOf("PhoLink") === 0 && bridge.notified.indexOf("Chrome (Android), IP 100.64.0.9") > 0);
@@ -129,6 +129,7 @@ TestCase {
         ready({ notices: [one, two], notices_of: "r1" });
         tryVerify(() => bridge.notified.indexOf("Chrome (Linux), IP 10.0.0.7") > 0);
         verify(bridge.notified.indexOf("15") > 0);
+        verify(bridge.notified.indexOf("10.0.0.7, ") > 0 && bridge.notified.indexOf("3") > 0);
         compare(last().seqs.join(), "1,2");
         // Shown once, and told once while the answer is awaited.
         bridge.notified = ""; bridge.asked = [];
@@ -137,6 +138,8 @@ TestCase {
         bridge.answer("notices_shown", { error: "not running" });
         tryVerify(() => bridge.asked.length === 1 && last().cmd === "notices_shown");
         compare(bridge.notified, ""); compare(window.problem, "");
+        verify(window.noticeWho(one).indexOf("(") === window.noticeWho(one).lastIndexOf("("));
+        verify(window.noticeWho({ name: "x", address: "y", age: 720, more: 0 }).indexOf("(12 ") > 0);
         // The agent started again: its numbers begin anew.
         ready({ notices: [one], notices_of: "r2" });
         tryVerify(() => bridge.notified.indexOf("100.64.0.9") > 0);

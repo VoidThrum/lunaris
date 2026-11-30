@@ -78,13 +78,16 @@ ApplicationWindow {
             if (noticesSeen[n.seq]) continue;
             noticesSeen[n.seq] = true;
             noticesTold = false;
-            if (n.minutes === 0) bridge.notify(t("PhoLink: this computer is being controlled", "PhoLink: máy này đang bị điều khiển"), n.name + ", IP " + n.address, 10000);
+            if (n.minutes === 0) bridge.notify(t("PhoLink: this computer is being controlled", "PhoLink: máy này đang bị điều khiển"), noticeWho(n), 10000);
             else bridge.notify(t("PhoLink: this computer is still being controlled", "PhoLink: máy này vẫn đang bị điều khiển"),
-                               n.name + ", IP " + n.address + "\n" + t("For " + n.minutes + " minutes. Open PhoLink to disconnect.", "Đã " + n.minutes + " phút. Mở PhoLink để ngắt."), 15000);
+                               noticeWho(n) + "\n" + t("For " + n.minutes + " minutes. Open PhoLink to disconnect.", "Đã " + n.minutes + " phút. Mở PhoLink để ngắt."), 15000);
         }
         if (!noticesTold) { noticesTold = true; bridge.control(JSON.stringify({ cmd: "notices_shown", run: noticesOf, seqs: list.map(n => n.seq) })) }
     }
     property bool noticesTold: false
+    function noticeWho(n) { return n.name + ", IP " + n.address + (n.more > 0 ? t(", and " + n.more + " more times", ", và " + n.more + " lần nữa") : "")
+        // (Shown late: it may be over.)
+        + (n.age >= 120 ? t(" (" + Math.floor(n.age / 60) + " minutes ago)", " (" + Math.floor(n.age / 60) + " phút trước)") : "") }
     /// The addresses other devices reach this computer at, IPv4 first.
     function here() {
         var ips = (state.addresses || []).map(a => a.replace(/^https:\/\//, "").replace(/:\d+$/, "").replace(/^\[|\]$/g, ""));
