@@ -1417,6 +1417,12 @@ mod procs {
         pub(super) fn may_have(&self, pid: i32, started: u64) -> bool {
             self.has(pid) || !self.whole && started <= self.began
         }
+
+        /// (What is in the session of a child of ours did not start us.)
+        fn spares(&self, pid: i32, target: &Target, started: u64) -> bool {
+            let childs = || target.child().is_some_and(|c| c == pid || stat(pid).is_ok_and(|s| s.session == c));
+            self.has(pid) || self.may_have(pid, started) && !childs()
+        }
     }
 
     fn ourselves() -> std::io::Result<Line> {
@@ -1438,7 +1444,7 @@ mod procs {
             let Some(pid) = dir?.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
             if !line.has(pid) {
                 match belongs(pid, target) {
-                    Ok(Some(started)) if line.may_have(pid, started) => sure = false,
+                    Ok(Some(started)) if line.spares(pid, target, started) => sure = false,
                     Ok(Some(started)) => found.push((pid, started)),
                     Ok(None) => {}
                     Err(_) => sure = false,
@@ -1462,7 +1468,7 @@ mod procs {
                 return;
             }
             let theirs = belongs(pid, target);
-            if matches!(theirs, Ok(Some(s)) if started.is_none_or(|t| s == t) && !line.may_have(pid, s)) {
+            if matches!(theirs, Ok(Some(s)) if started.is_none_or(|t| s == t) && !line.spares(pid, target, s)) {
                 // (Without descriptors of processes, an old kernel: what is
                 // left is the moment since that look.)
                 let sent = fd >= 0
@@ -2146,8 +2152,10 @@ mod screen {
             let plain = {
                 let mut s = Screen::new(400, 200);
                 let began = std::time::Instant::now();
-                s.feed(&[b'x'; 16384]);
-                began.elapsed().max(std::time::Duration::from_micros(200))
+                for _ in 0..8 {
+                    s.feed(&[b'x'; 16384]);
+                }
+                began.elapsed() / 8
             };
             for d in [
                 "\x1b[4h\x1b[400G\x1b[65535b", "\x1b[4h\x1b[H漢\x1b[999b", "\x1b[4h\x1b[H\x1b[399b", "\x1b[H\x1b[399b", "\x1b[399b", "\x1b[H\x1b[400@", "\x1b[J", "\n",
@@ -2160,7 +2168,7 @@ mod screen {
                 s.feed(data.as_bytes());
                 let took = began.elapsed();
                 println!("{d:?} {took:?} ({plain:?})");
-                assert!(took < plain * 150, "{d:?}: {took:?}, plain text {plain:?}");
+                assert!(took < plain * 40, "{d:?}: {took:?}, plain text {plain:?}");
             }
         }
 
@@ -2245,6 +2253,9 @@ mod tests {
         fn new() -> Home {
             let dir = std::env::temp_dir().join(fresh("shell-test"));
             std::fs::create_dir_all(&dir).unwrap();
+            // (Behind a hidden ancestor nothing as old as this is killed; the
+            // kernel counts hundredths of a second.)
+            std::thread::sleep(Duration::from_millis(30));
             Home(dir)
         }
         fn shell(&self, tag: &str) -> Arc<Shell> {
@@ -2326,6 +2337,7 @@ mod tests {
     struct Bystander(Child);
     impl Bystander {
         fn new(tag: &str) -> Bystander {
+            std::thread::sleep(Duration::from_millis(if tag.is_empty() { 0 } else { 30 }));
             Bystander(Command::new("sleep").arg("60").env("PHOLINK_TERMINAL", tag).spawn().unwrap())
         }
     }
@@ -2864,7 +2876,6 @@ mod tests {
         assert!(procs::Line::of(10, |_| Err(error(libc::ENOENT))).is_err());
     }
 
-    /// With the hidepid this runs under: see `hidden` in lunaris-build-test.
     #[test]
     fn the_one_that_kills_and_its_parents_are_spared() {
         if let Ok(tag) = std::env::var("SHELL_TEST_INNER") {
@@ -2946,6 +2957,7 @@ mod tests {
             return;
         }
         let home = std::mem::ManuallyDrop::new(Home(dir.clone().into()));
+        std::thread::sleep(Duration::from_millis(30));
         let shell = home.shell(&hex());
         shell.input(
             b"(trap '' HUP; echo $(exec sh -c 'echo $PPID') >a; exec sleep 60) &\n\
