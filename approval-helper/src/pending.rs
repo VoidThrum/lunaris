@@ -64,6 +64,16 @@ pub fn status() -> String {
     STATUS.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// Who is in control, by the agent's last word ("": nobody).
+pub fn controller() -> String {
+    let status: serde_json::Value = serde_json::from_str(&STATUS.lock().unwrap_or_else(|e| e.into_inner())).unwrap_or_default();
+    match (status["controlled_by"].as_str(), status["controlled_from"].as_str()) {
+        (Some(name), Some(ip)) => format!("{name}, IP {ip}"),
+        (Some(name), None) => name.into(),
+        _ => String::new(),
+    }
+}
+
 /// The next answer to something the person asked for ("": none yet).
 pub fn take_reply() -> String {
     let mut replies = REPLIES.lock().unwrap_or_else(|e| e.into_inner());
@@ -127,8 +137,27 @@ mod tests {
         Question { id, requester: "huy".into(), kind, timeout_s: 30 }
     }
 
+    #[test]
+    fn who_is_in_control_is_read_from_the_state() {
+        let said = |status: &str| {
+            *STATUS.lock().unwrap_or_else(|e| e.into_inner()) = status.into();
+            controller()
+        };
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(said(r#"{"controlled_by":"Chrome (Android)","controlled_from":"10.0.0.9"}"#), "Chrome (Android), IP 10.0.0.9");
+        assert_eq!(said(r#"{"controlled_by":"Chrome"}"#), "Chrome");
+        for none in [r#"{"controlled_by":null}"#, "", "not JSON"] {
+            assert_eq!(said(none), "");
+        }
+    }
+
+    /// (What is asked and answered is the whole program's.)
+    static SERIAL: Mutex<()> = Mutex::new(());
+
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn questions_listed_and_answers_sent() {
+        let _one = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         set_remote(Some(tx));
         on_event(Event::Ask(q(5, "control")));

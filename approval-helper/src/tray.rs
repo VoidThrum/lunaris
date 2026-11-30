@@ -10,6 +10,25 @@ pub extern "C" fn lunaris_helper_connected() -> bool {
     crate::helper::CONNECTED.load(Ordering::SeqCst)
 }
 
+/// Whether somebody is in control (the tray's icon blinks), and who: into
+/// `text`, UTF-8 with an end, at most `room` bytes.
+///
+/// # Safety
+/// `text` points to `room` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn lunaris_helper_controller(text: *mut u8, room: usize) -> bool {
+    let who = crate::pending::controller();
+    if room > 0 {
+        let mut n = who.len().min(room - 1);
+        while !who.is_char_boundary(n) {
+            n -= 1;
+        }
+        std::ptr::copy_nonoverlapping(who.as_ptr(), text, n);
+        *text.add(n) = 0;
+    }
+    !who.is_empty()
+}
+
 /// The tray's "Restart the agent".
 #[no_mangle]
 pub extern "C" fn lunaris_helper_restart() {

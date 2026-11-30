@@ -122,21 +122,27 @@ TestCase {
     function test_nobodyIsControlledWithoutKnowing() {
         const one = { seq: 1, name: "Chrome (Android)", address: "100.64.0.9", minutes: 0, age: 0 };
         const two = { seq: 2, name: "Chrome (Linux)", address: "10.0.0.7", minutes: 15, age: 0, more: 3 };
-        // Without a tray it is not shown, and not said to be; later it is.
+        // The desktop shows no notifications, and this one's banner is not drawn:
+        // not said to be shown.
         bridge.tray = false;
+        window.alert.counting = false;
         ready({ notices: [one], notices_of: "r1" });
         wait(1200);
         compare(bridge.asked.filter(a => a.cmd === "notices_shown").length, 0);
+        // Drawn: shown, whatever the desktop does with notifications.
+        window.alert.counting = true; window.alert.say();
+        tryVerify(() => bridge.asked.filter(a => a.cmd === "notices_shown").length === 1);
         bridge.tray = true;
+        window.noticesOf = ""; bridge.asked = [];
         // Also one that is over already, and one from before this window.
         ready({ notices: [one], notices_of: "r1" });
         tryVerify(() => bridge.notified.indexOf("PhoLink") === 0 && bridge.notified.indexOf("Chrome (Android), IP 100.64.0.9") > 0);
-        compare(JSON.stringify(last()), JSON.stringify({ cmd: "notices_shown", run: "r1", seqs: [1] }));
+        tryVerify(() => JSON.stringify(last()) === JSON.stringify({ cmd: "notices_shown", run: "r1", seqs: [1] }));
         ready({ notices: [one, two], notices_of: "r1" });
         tryVerify(() => bridge.notified.indexOf("Chrome (Linux), IP 10.0.0.7") > 0);
         verify(bridge.notified.indexOf("15") > 0);
         verify(bridge.notified.indexOf("10.0.0.7, ") > 0 && bridge.notified.indexOf("3") > 0);
-        compare(last().seqs.join(), "1,2");
+        tryVerify(() => last().seqs.join() === "1,2");
         // Shown once, and told once while the answer is awaited.
         bridge.notified = ""; bridge.asked = [];
         wait(1200); compare(bridge.notified, ""); compare(bridge.asked.length, 0);
@@ -149,7 +155,35 @@ TestCase {
         // The agent started again: its numbers begin anew.
         ready({ notices: [one], notices_of: "r2" });
         tryVerify(() => bridge.notified.indexOf("100.64.0.9") > 0);
-        compare(last().run, "r2");
+        tryVerify(() => last().run === "r2");
+    }
+
+    function test_theBanner() {
+        const one = { seq: 1, name: "Chrome (Android)", address: "100.64.0.9", minutes: 0, age: 0 };
+        verify(!window.alert.visible);
+        // Also while the window itself is hidden.
+        window.hide();
+        ready({ controlled_by: "Chrome (Android)", notices: [one], notices_of: "r1" });
+        tryVerify(() => window.alert.visible && !window.visible);
+        compare(window.alert.lasts, 15000);
+        // (A child of the window would be hidden with it.)
+        compare(window.alert.transientParent, null);
+        const b = name => find(window.alert.contentItem, name);
+        tryVerify(() => b("bannerCut").visible);
+        b("bannerCut").clicked();
+        compare(last().cmd, "disconnect");
+        const during = b("bannerTitle").text;
+        ready({ notices: [one], notices_of: "r1" });
+        tryVerify(() => b("bannerTitle").text !== during && !b("bannerCut").visible);
+        // It can be closed, and is there again at the next notice.
+        b("bannerClose").clicked();
+        verify(!window.alert.visible);
+        wait(1200); verify(!window.alert.visible);
+        ready({ notices: [one, { seq: 2, name: "x", address: "y", minutes: 15, age: 0 }], notices_of: "r1" });
+        tryVerify(() => window.alert.visible);
+        // And goes by itself.
+        window.alert.lasts = 300; window.alert.say();
+        tryVerify(() => !window.alert.visible, 2000);
     }
 
     function test_whereItIsReached() {

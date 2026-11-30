@@ -5,6 +5,8 @@
 #include <QIcon>
 #include <QLocale>
 #include <QMenu>
+#include <QPainter>
+#include <QPixmap>
 #include <QProcessEnvironment>
 #include <QSystemTrayIcon>
 #include <QTimer>
@@ -16,6 +18,7 @@
 // tray.rs
 extern "C" {
 bool lunaris_helper_connected();
+bool lunaris_helper_controller(unsigned char *text, size_t room);
 void lunaris_helper_restart();
 void lunaris_helper_show();
 void lunaris_helper_disconnect();
@@ -33,6 +36,24 @@ bool g_only_the_program = false;
 // Vietnamese when the system is.
 QString text(const char *en, const char *vi) {
     return QString::fromUtf8(QLocale::system().name().startsWith(QLatin1String("vi")) ? vi : en);
+}
+
+// The icon while somebody is in control: on red, with a ring.
+QIcon alarm_icon() {
+    QPixmap picture(QStringLiteral(":/icons/icon.png"));
+    QPixmap out(picture.size());
+    out.fill(Qt::transparent);
+    QPainter p(&out);
+    p.setRenderHint(QPainter::Antialiasing);
+    const qreal side = out.width();
+    p.setPen(Qt::NoPen);
+    p.setBrush(QColor(0xd9, 0x48, 0x3b));
+    p.drawRoundedRect(QRectF(0, 0, side, side), side * 0.12, side * 0.12);
+    p.setBrush(QColor(0xff, 0xd1, 0x66));
+    p.drawEllipse(QRectF(side * 0.2, side * 0.2, side * 0.6, side * 0.6));
+    p.setBrush(QColor(0xd9, 0x48, 0x3b));
+    p.drawEllipse(QRectF(side * 0.36, side * 0.36, side * 0.28, side * 0.28));
+    return QIcon(out);
 }
 
 } // namespace
@@ -102,6 +123,25 @@ void create_tray() {
         if (g_tray->isVisible() != connected)
             g_tray->setVisible(connected);
     };
+    // It blinks as long as somebody is in control, whatever the desktop does
+    // with notifications.
+    const QIcon calm = g_tray->icon(), alarm = alarm_icon();
+    auto blink = [calm, alarm, on = false]() mutable {
+        unsigned char who[256];
+        const bool controlled = lunaris_helper_connected() && lunaris_helper_controller(who, sizeof who);
+        if (!controlled && !on)
+            return;
+        on = controlled && !on;
+        g_tray->setIcon(on ? alarm : calm);
+        const QString tip = controlled ? text("PhoLink: controlled by ", "PhoLink: đang bị điều khiển bởi ") + QString::fromUtf8(reinterpret_cast<const char *>(who))
+                                       : QStringLiteral("PhoLink");
+        if (g_tray->toolTip() != tip)
+            g_tray->setToolTip(tip);
+    };
+    auto *blinker = new QTimer(g_tray);
+    QObject::connect(blinker, &QTimer::timeout, blink);
+    blinker->start(700);
+
     auto *timer = new QTimer(g_tray);
     QObject::connect(timer, &QTimer::timeout, refresh);
     timer->start(1000);

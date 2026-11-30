@@ -47,9 +47,13 @@ After that, open [voidthrum.github.io/pholink](https://voidthrum.github.io/pholi
 
 ### You are told when somebody is in control
 
-PhoLink shows a notification on the controlled computer when a device takes control, and again every 15 minutes for as long as it lasts. Each one gives the name and the IP address of the device. The window shows the same, with a "Disconnect" button, and lists every device that may connect, with its last address and time.
+When a device takes control, the PhoLink icon in the tray blinks red for as long as it lasts, and a yellow banner appears at the top left of the controlled computer's screen. The banner gives the name and the IP address of the device and has a "Disconnect" button. It goes after 15 seconds, or when you close it, and comes back every 15 minutes. PhoLink draws it itself, so it also appears when the desktop's notifications are off.
 
-On Linux the agent sends the notifications itself when the tray icon is closed, if `notify-send` is installed (package `libnotify-bin`). On Windows there are none while the tray icon is closed. With the system service on Linux there are none either unless the icon runs. Do Not Disturb and similar desktop settings can hide them.
+<img src="docs/images/11-warning.png" width="380" alt="The banner on the controlled computer">
+
+Whoever is in control has the mouse, so they can close the banner too. The icon goes on blinking.
+
+The tray icon has to run for this. If you close it, on Linux the agent sends a normal desktop notification instead (with `notify-send`, package `libnotify-bin`), which the desktop may hide; on Windows, and with the system service on Linux, there is none. On Wayland the desktop decides where the banner goes. A locked screen covers it.
 
 ### On a phone
 

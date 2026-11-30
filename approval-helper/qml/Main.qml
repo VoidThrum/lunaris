@@ -65,30 +65,38 @@ ApplicationWindow {
         return who !== "" && state.controlled_from ? who + ", IP " + state.controlled_from : who;
     }
     /// What the agent has to say of who is in control (remind.rs): when it
-    /// begins, also when it is over again, and every quarter of an hour. Each
-    /// is shown once, and the agent told that it was (it shows it otherwise).
+    /// begins, also when it is over again, and every quarter of an hour. Shown
+    /// by a banner of our own: a desktop whose notifications are off throws them
+    /// away and says nothing. The agent is told once the banner was drawn.
     property string noticesOf: ""
     property var noticesSeen: ({})
+    property var noticesDrawing: []
     function remind(s) {
         if (managing || !s.notices_of) return;
-        if (s.notices_of !== noticesOf) { noticesOf = s.notices_of; noticesSeen = ({}) }
+        if (s.notices_of !== noticesOf) { noticesOf = s.notices_of; noticesSeen = ({}); noticesDrawing = [] }
         var list = s.notices || [];
         if (list.length === 0) { noticesSeen = ({}); noticesTold = false; return }
-        for (var n of list) {
-            if (noticesSeen[n.seq]) continue;
-            // Not shown (no tray): not said to be. The agent shows it, or this
-            // when it can.
-            var shown = n.minutes === 0
-                ? bridge.notify(t("PhoLink: this computer is being controlled", "PhoLink: máy này đang bị điều khiển"), noticeWho(n), 10000)
-                : bridge.notify(t("PhoLink: this computer is still being controlled", "PhoLink: máy này vẫn đang bị điều khiển"),
-                                noticeWho(n) + "\n" + t("For " + n.minutes + " minutes. Open PhoLink to disconnect.", "Đã " + n.minutes + " phút. Mở PhoLink để ngắt."), 15000);
-            if (!shown) continue;
-            noticesSeen[n.seq] = true;
-            noticesTold = false;
+        var fresh = list.filter(n => !noticesSeen[n.seq] && noticesDrawing.indexOf(n.seq) < 0);
+        for (var n of fresh) {
+            bridge.notify(n.minutes === 0 ? t("PhoLink: this computer is being controlled", "PhoLink: máy này đang bị điều khiển")
+                                          : t("PhoLink: this computer is still being controlled", "PhoLink: máy này vẫn đang bị điều khiển"), noticeText(n), 10000);
+            bannerLines.append({ line: noticeText(n) });
+        }
+        if (fresh.length > 0) {
+            noticesDrawing = noticesDrawing.concat(fresh.map(n => n.seq));
+            banner.say();
         }
         var seqs = list.map(n => n.seq).filter(q => noticesSeen[q]);
         if (!noticesTold && seqs.length > 0) { noticesTold = true; bridge.control(JSON.stringify({ cmd: "notices_shown", run: noticesOf, seqs: seqs })) }
     }
+    function bannerDrawn() {
+        for (var q of noticesDrawing) noticesSeen[q] = true;
+        if (noticesDrawing.length > 0) noticesTold = false;
+        noticesDrawing = [];
+    }
+    function noticeText(n) { return noticeWho(n) + (n.minutes > 0 ? t(", for " + n.minutes + " minutes", ", đã " + n.minutes + " phút") : "") }
+    ListModel { id: bannerLines }
+    readonly property var alert: banner
     property bool noticesTold: false
     function noticeWho(n) { return n.name + ", IP " + n.address + (n.more > 0 ? t(", and " + n.more + " more times", ", và " + n.more + " lần nữa") : "")
         // (Shown late: it may be over.)
@@ -605,6 +613,67 @@ ApplicationWindow {
                     }
                     Press { objectName: "address"; text: window.copied === "address" ? window.t("Copied", "Đã copy") : window.t("Copy link to new address", "Copy link địa chỉ mới"); onClicked: window.ask({ cmd: "address" }) }
                 }
+            }
+        }
+    }
+
+    // Top left, for 15 seconds, over everything, without taking the keyboard.
+    // It can be closed; the tray's icon goes on blinking (qt_app.cpp).
+    Window {
+        id: banner
+        objectName: "banner"
+        property int lasts: 15000
+        property int frames: 0
+        property bool counting: true
+        // (Not hidden with the window, which mostly is. Not as a binding: Qt puts
+        // the window around it there afterwards.)
+        Component.onCompleted: transientParent = null
+        // (Over full screen programs too, where the platform has a way.)
+        flags: (Qt.platform.pluginName.indexOf("wayland") === 0 ? Qt.Window : Qt.ToolTip) | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
+        title: "PhoLink"
+        x: Screen.virtualX + 16
+        y: Screen.virtualY + 16
+        width: Math.min(440, Screen.width - 32)
+        height: lines.implicitHeight + 34
+        visible: false
+        color: Theme.broth
+        function say() { frames = 0; show(); raise(); hideTimer.restart(); left.restart() }
+        // (The second one: the first may be of before.)
+        onFrameSwapped: if (visible && counting && window.noticesDrawing.length > 0) { if (++frames >= 2) window.bannerDrawn() }
+        onVisibleChanged: if (!visible) bannerLines.clear()
+        Timer { id: hideTimer; interval: banner.lasts; onTriggered: banner.hide() }
+        Rectangle { width: 8; height: parent.height; color: Theme.chili }
+        // What is left of its time.
+        Rectangle {
+            id: bar
+            anchors { left: parent.left; bottom: parent.bottom }
+            height: 4; color: Theme.chili
+            NumberAnimation { id: left; target: bar; property: "width"; from: banner.width; to: 0; duration: banner.lasts }
+        }
+        ColumnLayout {
+            id: lines
+            x: 22; y: 14
+            width: parent.width - 34
+            spacing: 8
+            RowLayout {
+                Layout.fillWidth: true
+                Label { objectName: "bannerTitle"; text: window.state.controlled_by ? window.t("PhoLink: this computer is being controlled", "PhoLink: máy này đang bị điều khiển") : window.t("PhoLink: this computer was controlled", "PhoLink: máy này vừa bị điều khiển"); color: Theme.ink; font.pixelSize: 15; font.weight: Font.Bold }
+                Button {
+                    objectName: "bannerClose"
+                    implicitWidth: 30; implicitHeight: 28
+                    onClicked: banner.hide()
+                    background: Rectangle { radius: Theme.radius; color: parent.hovered ? Theme.brothDeep : "transparent" }
+                    contentItem: Text { text: "\u2715"; color: Theme.ink; font.pixelSize: 15; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                }
+            }
+            Repeater {
+                model: bannerLines
+                Label { required property int index; required property string line; visible: index >= bannerLines.count - 4; text: line; color: Theme.ink; font.pixelSize: 14 }
+            }
+            Label { visible: bannerLines.count > 4; text: window.t("and " + (bannerLines.count - 4) + " more", "và " + (bannerLines.count - 4) + " lần nữa"); color: Theme.ink }
+            RowLayout {
+                Press { objectName: "bannerCut"; visible: !!window.state.controlled_by; bad: true; text: window.t("Disconnect", "Ngắt"); onClicked: window.ask({ cmd: "disconnect" }) }
+                Label { visible: !window.state.controlled_by; text: window.t("It is over now.", "Hiện đã ngắt."); color: Theme.ink }
             }
         }
     }

@@ -19,7 +19,7 @@ Nobody gets in by knowing the address, or by knowing the password. A device pair
 | `direct.rs`: only `PAGE_ORIGIN`; a connection ends with its place (`Held`); small windows, few streams; no wtransport in the program (it panics on socket errors) | `connection`, `Certs::server` |
 | A link without a secret changes only where a paired computer is, after the browser reached it there with a certificate it knew | `newAddress`, `Request::Address` |
 | The chat: only the browser in control writes and is written to; text only, shown as text, bounded and rate limited, in memory only | `chat.rs`, `Controller::tell` |
-| Nobody is controlled without knowing: told at the start and every 15 minutes, with the address of the connection in control; by the window, or on Linux by the agent where none runs | `remind.rs`, `remind` in `Main.qml` |
+| Nobody is controlled without knowing: told at the start and every 15 minutes, with the address of the connection in control; by a banner of our own that counts once it was drawn (desktops drop notifications without a word) and a blinking tray icon, or on Linux by the agent where no window runs | `remind.rs`, `remind` in `Main.qml` |
 | A certificate file that cannot be read is not replaced | `Certs::open` |
 | The administrator's window loads nothing the user's environment names | `manage::prepare` |
 | The VPN is what Tailscale says: an own, untagged, unshared device that routes for nobody. Addresses prove nothing | `over_vpn`, `same_person` |
