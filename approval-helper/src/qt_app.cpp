@@ -5,7 +5,6 @@
 #include <QIcon>
 #include <QLocale>
 #include <QMenu>
-#include <QProcess>
 #include <QProcessEnvironment>
 #include <QSystemTrayIcon>
 #include <QTimer>
@@ -111,17 +110,12 @@ void create_tray() {
     refresh();
 }
 
-void tray_show_message(const QString &title, const QString &message, int timeout_ms) {
-    if (g_tray && g_tray->isVisible() && QSystemTrayIcon::isSystemTrayAvailable() && QSystemTrayIcon::supportsMessages()) {
-        g_tray->showMessage(title, message, QSystemTrayIcon::Information, timeout_ms);
-        return;
-    }
-#ifdef Q_OS_LINUX
-    // No tray here (GNOME without its extension): the desktop still shows
-    // notifications. (As arguments, no shell.)
-    QProcess::startDetached(QStringLiteral("/usr/bin/notify-send"),
-                            {QStringLiteral("--app-name=PhoLink"), QStringLiteral("--icon=pholink"), QStringLiteral("--"), title, message});
-#endif
+bool tray_show_message(const QString &title, const QString &message, int timeout_ms) {
+    // (No tray: GNOME without its extension.)
+    if (!g_tray || !g_tray->isVisible() || !QSystemTrayIcon::isSystemTrayAvailable() || !QSystemTrayIcon::supportsMessages())
+        return false;
+    g_tray->showMessage(title, message, QSystemTrayIcon::Information, timeout_ms);
+    return true;
 }
 
 int exec_widgets_application() {

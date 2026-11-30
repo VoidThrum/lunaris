@@ -76,13 +76,18 @@ ApplicationWindow {
         if (list.length === 0) { noticesSeen = ({}); noticesTold = false; return }
         for (var n of list) {
             if (noticesSeen[n.seq]) continue;
+            // Not shown (no tray): not said to be. The agent shows it, or this
+            // when it can.
+            var shown = n.minutes === 0
+                ? bridge.notify(t("PhoLink: this computer is being controlled", "PhoLink: máy này đang bị điều khiển"), noticeWho(n), 10000)
+                : bridge.notify(t("PhoLink: this computer is still being controlled", "PhoLink: máy này vẫn đang bị điều khiển"),
+                                noticeWho(n) + "\n" + t("For " + n.minutes + " minutes. Open PhoLink to disconnect.", "Đã " + n.minutes + " phút. Mở PhoLink để ngắt."), 15000);
+            if (!shown) continue;
             noticesSeen[n.seq] = true;
             noticesTold = false;
-            if (n.minutes === 0) bridge.notify(t("PhoLink: this computer is being controlled", "PhoLink: máy này đang bị điều khiển"), noticeWho(n), 10000);
-            else bridge.notify(t("PhoLink: this computer is still being controlled", "PhoLink: máy này vẫn đang bị điều khiển"),
-                               noticeWho(n) + "\n" + t("For " + n.minutes + " minutes. Open PhoLink to disconnect.", "Đã " + n.minutes + " phút. Mở PhoLink để ngắt."), 15000);
         }
-        if (!noticesTold) { noticesTold = true; bridge.control(JSON.stringify({ cmd: "notices_shown", run: noticesOf, seqs: list.map(n => n.seq) })) }
+        var seqs = list.map(n => n.seq).filter(q => noticesSeen[q]);
+        if (!noticesTold && seqs.length > 0) { noticesTold = true; bridge.control(JSON.stringify({ cmd: "notices_shown", run: noticesOf, seqs: seqs })) }
     }
     property bool noticesTold: false
     function noticeWho(n) { return n.name + ", IP " + n.address + (n.more > 0 ? t(", and " + n.more + " more times", ", và " + n.more + " lần nữa") : "")

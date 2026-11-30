@@ -16,8 +16,8 @@ void trust_only_the_program();
 // agent's web page, restarting the agent, and leaving this helper.
 void create_tray();
 
-// A notification from the tray icon, where the system shows them.
-void tray_show_message(const QString &title, const QString &text, int timeout_ms);
+// A notification from the tray icon. False where the system shows none.
+bool tray_show_message(const QString &title, const QString &text, int timeout_ms);
 
 // Runs the Qt event loop of the application created above.
 int exec_widgets_application();

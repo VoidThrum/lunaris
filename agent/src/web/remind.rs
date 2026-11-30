@@ -22,7 +22,7 @@ const KEPT: usize = 256;
 const TOLD: usize = 48;
 /// How long a window that runs has to show one before the agent does.
 #[cfg(any(target_os = "linux", test))]
-const PATIENCE: Duration = Duration::from_secs(15);
+const PATIENCE: Duration = Duration::from_secs(5);
 #[cfg(target_os = "linux")]
 const RETRY: Duration = Duration::from_secs(30);
 

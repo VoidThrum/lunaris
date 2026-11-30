@@ -21,5 +21,6 @@ QtObject {
     function firewallWanted() { return firewall }
     function openFirewall() {}
     property string notified: ""
-    function notify(title, text, ms) { notified = title + " " + text }
+    property bool tray: true
+    function notify(title, text, ms) { if (tray) notified = title + " " + text; return tray }
 }

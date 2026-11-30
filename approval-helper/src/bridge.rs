@@ -20,7 +20,7 @@ pub mod qobject {
         #[rust_name = "create_tray"]
         unsafe fn create_tray();
         #[rust_name = "tray_show_message"]
-        fn tray_show_message(title: &QString, text: &QString, timeout_ms: i32);
+        fn tray_show_message(title: &QString, text: &QString, timeout_ms: i32) -> bool;
         #[rust_name = "exec_widgets_application"]
         unsafe fn exec_widgets_application() -> i32;
     }
@@ -73,9 +73,9 @@ pub mod qobject {
         #[qinvokable]
         fn open_firewall(self: &ApprovalBridge);
 
-        /// A notification from the tray icon (qt_app.cpp).
+        /// A notification from the tray icon (qt_app.cpp); false: there is none.
         #[qinvokable]
-        fn notify(self: &ApprovalBridge, title: &QString, text: &QString, timeout_ms: i32);
+        fn notify(self: &ApprovalBridge, title: &QString, text: &QString, timeout_ms: i32) -> bool;
     }
 }
 
@@ -127,7 +127,7 @@ impl qobject::ApprovalBridge {
         crate::firewall::open();
     }
 
-    pub fn notify(&self, title: &QString, text: &QString, timeout_ms: i32) {
-        qobject::tray_show_message(title, text, timeout_ms);
+    pub fn notify(&self, title: &QString, text: &QString, timeout_ms: i32) -> bool {
+        qobject::tray_show_message(title, text, timeout_ms)
     }
 }

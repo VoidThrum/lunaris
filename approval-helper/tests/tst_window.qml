@@ -122,6 +122,12 @@ TestCase {
     function test_nobodyIsControlledWithoutKnowing() {
         const one = { seq: 1, name: "Chrome (Android)", address: "100.64.0.9", minutes: 0, age: 0 };
         const two = { seq: 2, name: "Chrome (Linux)", address: "10.0.0.7", minutes: 15, age: 0, more: 3 };
+        // Without a tray it is not shown, and not said to be; later it is.
+        bridge.tray = false;
+        ready({ notices: [one], notices_of: "r1" });
+        wait(1200);
+        compare(bridge.asked.filter(a => a.cmd === "notices_shown").length, 0);
+        bridge.tray = true;
         // Also one that is over already, and one from before this window.
         ready({ notices: [one], notices_of: "r1" });
         tryVerify(() => bridge.notified.indexOf("PhoLink") === 0 && bridge.notified.indexOf("Chrome (Android), IP 100.64.0.9") > 0);
