@@ -351,7 +351,7 @@ struct Peer {
 #[cfg(test)]
 impl Open {
     pub(super) fn held(&self) -> Vec<Arc<Known>> {
-        self.0.lock().unwrap().list.values().map(|(_, known)| known.clone()).collect()
+        self.0.lock().unwrap().list.values().map(|p| p.known.clone()).collect()
     }
 }
 
@@ -383,17 +383,29 @@ pub(super) struct Open(Mutex<OpenNow>);
 struct OpenNow {
     next: u64,
     per_address: HashMap<IpAddr, usize>,
-    /// By age, with the share each counts for.
-    list: std::collections::BTreeMap<u64, (IpAddr, Arc<Known>)>,
+    /// By age.
+    list: std::collections::BTreeMap<u64, Place>,
+}
+
+struct Place {
+    share: IpAddr,
+    /// The address itself: of a share, several may be there.
+    ip: IpAddr,
+    known: Arc<Known>,
 }
 
 impl OpenNow {
-    /// The oldest one that is not signed in (of `share`, or of all) makes
-    /// room. It counts no more from here on: it ends now.
+    /// One that is not signed in makes room: the oldest of all, or of a
+    /// `share` the oldest of the address that holds most there, so that who
+    /// opens many pushes out their own and not a neighbour's that just came.
+    /// It counts no more from here on: it ends now.
     fn make_room(&mut self, share: Option<IpAddr>) -> bool {
-        let waiting = |(_, (ip, known)): &(&u64, &(IpAddr, Arc<Known>))| share.is_none_or(|s| s == *ip) && !known.signed_in.load(std::sync::atomic::Ordering::SeqCst);
-        let Some(oldest) = self.list.iter().find(waiting).map(|(id, _)| *id) else { return false };
-        if let Some(known) = self.gone(oldest) {
+        let waiting: Vec<(u64, IpAddr)> = self.list.iter().filter(|(_, p)| share.is_none_or(|s| s == p.share) && !p.known.is_signed_in()).map(|(id, p)| (*id, p.ip)).collect();
+        let held = |ip: IpAddr| waiting.iter().filter(|(_, other)| share.is_some() && *other == ip).count();
+        let Some((id, _)) = waiting.iter().min_by_key(|(id, ip)| (std::cmp::Reverse(held(*ip)), *id)).copied() else { return false };
+        if let Some(known) = self.gone(id) {
+            // Everybody who waits for it, and who begins to wait later.
+            known.out.notify_waiters();
             known.out.notify_one();
         }
         true
@@ -401,11 +413,11 @@ impl OpenNow {
 
     /// Once for each, whoever says it first.
     fn gone(&mut self, id: u64) -> Option<Arc<Known>> {
-        let (ip, known) = self.list.remove(&id)?;
-        if let Some(n) = self.per_address.get_mut(&ip) {
+        let Place { share, known, .. } = self.list.remove(&id)?;
+        if let Some(n) = self.per_address.get_mut(&share) {
             *n -= 1;
             if *n == 0 {
-                self.per_address.remove(&ip);
+                self.per_address.remove(&share);
             }
         }
         Some(known)
@@ -413,8 +425,9 @@ impl OpenNow {
 }
 
 /// What becomes known of a connection.
-#[derive(Default)]
 pub(super) struct Known {
+    open: std::sync::Weak<Open>,
+    id: u64,
     /// It showed a session that is valid.
     signed_in: std::sync::atomic::AtomicBool,
     /// It has to make room.
@@ -432,7 +445,7 @@ impl Slot {
     /// is in the same one), the oldest connection there that is not signed in
     /// makes room: holding connections open keeps nobody else out.
     fn take(open: &Arc<Open>, ip: IpAddr) -> Option<Self> {
-        let ip = share(ip);
+        let (ip, real) = (share(ip), ip.to_canonical());
         let mut o = open.0.lock().unwrap_or_else(|p| p.into_inner());
         if o.per_address.get(&ip).copied().unwrap_or(0) >= MAX_PER_ADDRESS && !o.make_room(Some(ip)) {
             return None;
@@ -443,8 +456,8 @@ impl Slot {
         let id = o.next;
         o.next += 1;
         *o.per_address.entry(ip).or_insert(0) += 1;
-        let known = Arc::new(Known::default());
-        o.list.insert(id, (ip, known.clone()));
+        let known = Arc::new(Known { open: Arc::downgrade(open), id, signed_in: Default::default(), out: Default::default() });
+        o.list.insert(id, Place { share: ip, ip: real, known: known.clone() });
         Some(Slot { open: open.clone(), id, known })
     }
 
@@ -454,8 +467,21 @@ impl Slot {
 }
 
 impl Known {
-    fn signed_in(&self) {
-        self.signed_in.store(true, std::sync::atomic::Ordering::SeqCst);
+    /// It stays from here on: not told to make room any more. False when it
+    /// was told so already (its place is somebody else's: it has to end).
+    fn signed_in(&self) -> bool {
+        let Some(open) = self.open.upgrade() else { return false };
+        // Under the lock of those who look for one to go.
+        let o = open.0.lock().unwrap_or_else(|p| p.into_inner());
+        let stays = o.list.contains_key(&self.id);
+        if stays {
+            self.signed_in.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        stays
+    }
+
+    fn is_signed_in(&self) -> bool {
+        self.signed_in.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -777,7 +803,12 @@ async fn ws(State(s): State<Shared>, Extension(peer): Extension<Peer>, headers: 
             .max_frame_size(MAX_MESSAGE)
             .on_upgrade(move |socket| async move {
                 let (out, incoming) = socket.split();
-                run_session(Outgoing::Page(out), Incoming::Page(incoming), s, token, device.id, peer.ip, &peer.slot.known).await
+                // (The task of its TCP connection is over: nobody else ends it.)
+                tokio::select! {
+                    biased;
+                    _ = peer.slot.known.out.notified() => debug!("Web: a connection of {} made room for another", peer.ip),
+                    _ = run_session(Outgoing::Page(out), Incoming::Page(incoming), s, token, device.id, peer.ip, &peer.slot.known) => {}
+                }
             }),
         Err(_) => StatusCode::BAD_REQUEST.into_response(),
     }
@@ -923,7 +954,10 @@ pub(super) async fn run_session(mut out: Outgoing, incoming: Incoming, shared: S
         return;
     }
     // Only now, and as long as it runs: a session token alone holds no place.
-    known.signed_in();
+    if !known.signed_in() {
+        shared.web.controller.leave(&conn);
+        return;
+    }
     let (tx, rx) = mpsc::unbounded_channel::<SignalingMessage>();
     shared.hub.add(conn.clone(), tx.clone());
     let _gone = Gone { shared: shared.clone(), conn: conn.clone() };
@@ -1196,6 +1230,10 @@ mod tests {
     }
 
     async fn site() -> Site {
+        site_in(Arc::default()).await
+    }
+
+    async fn site_in(open: Arc<Open>) -> Site {
         let tls = crate::tls::make_tls_server().unwrap();
         let cert = tls.cert_hash.iter().map(|b| format!("{b:02x}")).collect();
         let access = Arc::new(Access::open(None, cert).unwrap());
@@ -1204,7 +1242,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, inbound) = mpsc::unbounded_channel();
-        let task = tokio::spawn(serve(listener, tls.acceptor, web.clone(), Hub::new(), tx));
+        let task = tokio::spawn(serve_in(open, listener, tls.acceptor, web.clone(), Hub::new(), tx));
         Site { web, addr, inbound, _task: task }
     }
 
@@ -1801,7 +1839,7 @@ mod tests {
         let open = Arc::new(Open::default());
         let ip = |n: usize| IpAddr::from([10, 1, (n / 200) as u8, (n % 200) as u8]);
         let signed = Slot::take(&open, ip(0)).unwrap();
-        signed.known.signed_in();
+        assert!(signed.known.signed_in());
         let mut held: Vec<Slot> = (1..MAX_CONNECTIONS).map(|n| Slot::take(&open, ip(n)).unwrap()).collect();
         let newcomer = Slot::take(&open, ip(900)).unwrap();
         let told = |s: &Slot| !open.0.lock().unwrap().list.contains_key(&s.id);
@@ -1812,9 +1850,9 @@ mod tests {
         assert_eq!(open.0.lock().unwrap().list.len(), MAX_CONNECTIONS);
         // All signed in: the next one waits outside.
         for s in &held {
-            s.known.signed_in();
+            assert!(s.known.signed_in());
         }
-        newcomer.known.signed_in();
+        assert!(newcomer.known.signed_in());
         assert!(Slot::take(&open, ip(901)).is_none());
     }
 
@@ -1836,7 +1874,33 @@ mod tests {
         let no_upgrade: Result<WebSocketUpgrade, _> = <WebSocketUpgrade as axum::extract::FromRequestParts<()>>::from_request_parts(&mut Request::new(axum::body::Body::empty()).into_parts().0, &()).await;
         let answer = ws(State(shared), Extension(p.clone()), headers, no_upgrade).await;
         assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
-        assert!(!p.slot.known.signed_in.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!p.slot.known.is_signed_in());
+    }
+
+    /// Whatever ends control, the input of the one who had it has ended when
+    /// that returns: no key of theirs comes after somebody else has control.
+    #[test]
+    fn audit_input_ends_with_control() {
+        use crate::queue::{closes, Input};
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let ip: IpAddr = "192.168.1.20".parse().unwrap();
+        for how in 0..4 {
+            let c = Controller::default();
+            assert!(c.enter("web-1", "a", ip) && c.enter("web-2", "a", ip) && c.enter("web-3", "b", ip));
+            c.claim("a", "web-1", &tx, None).unwrap();
+            let input = Arc::new(Input::default());
+            assert!(c.attach("web-1", closes(input.clone(), || {})) && input.alive());
+            match how {
+                0 => c.release("web-1"),
+                1 => c.leave("web-1"),
+                2 => drop(c.claim("a", "web-2", &tx, None).unwrap()),
+                _ => drop(c.claim("b", "web-3", &tx, Some("web-1")).unwrap()),
+            }
+            assert!(!input.alive(), "{how}");
+            // And what is ready only afterwards never begins.
+            let late = Arc::new(Input::default());
+            assert!(!c.attach("web-1", closes(late.clone(), || {})) && !late.alive());
+        }
     }
 
     /// One host of a /64 holds what it can: its neighbours still get in, as
@@ -1846,7 +1910,7 @@ mod tests {
         let open = Arc::new(Open::default());
         let ip = |n: usize| -> IpAddr { format!("fe80::{n:x}").parse().unwrap() };
         let signed = Slot::take(&open, ip(2)).unwrap();
-        signed.known.signed_in();
+        assert!(signed.known.signed_in());
         let elsewhere = Slot::take(&open, "fd00::1".parse().unwrap()).unwrap();
         let mut held: Vec<_> = (1..MAX_PER_ADDRESS).map(|_| Slot::take(&open, ip(1)).unwrap()).collect();
         let there = |s: &Slot| open.0.lock().unwrap().list.contains_key(&s.id);
@@ -1856,12 +1920,99 @@ mod tests {
         drop(held.remove(0));
         assert_eq!(open.0.lock().unwrap().per_address[&share(ip(1))], MAX_PER_ADDRESS);
         for s in held.iter().chain([&neighbour]) {
-            s.known.signed_in();
+            assert!(s.known.signed_in());
         }
         assert!(Slot::take(&open, ip(3)).is_none(), "all of them signed in");
         drop((held, neighbour, signed, elsewhere));
         let o = open.0.lock().unwrap();
         assert!(o.list.is_empty() && o.per_address.is_empty());
+    }
+
+    /// Who opens many pushes out their own, never a neighbour's young one:
+    /// not either when theirs are the younger ones.
+    #[test]
+    fn audit_a_neighbours_young_connection_stays() {
+        let open = Arc::new(Open::default());
+        let ip = |n: usize| -> IpAddr { format!("fe80::{n:x}").parse().unwrap() };
+        let there = |s: &Slot| open.0.lock().unwrap().list.contains_key(&s.id);
+        let young = Slot::take(&open, ip(2)).unwrap();
+        let mut held: Vec<_> = (0..MAX_PER_ADDRESS * 3).map(|_| Slot::take(&open, ip(1)).unwrap()).collect();
+        assert!(there(&young), "pushed out by a neighbour's many");
+        assert_eq!(held.iter().filter(|s| there(s)).count(), MAX_PER_ADDRESS - 1);
+        assert!(there(&held[held.len() - 1]) && !there(&held[0]), "its oldest go");
+        // One of each address: the oldest.
+        drop((held.drain(..), young));
+        let each: Vec<_> = (0..=MAX_PER_ADDRESS).map(|n| Slot::take(&open, ip(10 + n)).unwrap()).collect();
+        assert!(!there(&each[0]) && each[1..].iter().all(there));
+        // All places taken: the oldest of all, whoever has many.
+        let open = Arc::new(Open::default());
+        let first = Slot::take(&open, "10.1.1.1".parse().unwrap()).unwrap();
+        let _rest: Vec<_> = (1..=MAX_CONNECTIONS).map(|n| Slot::take(&open, IpAddr::from([10, 2, (n / 20) as u8, 1])).unwrap()).collect();
+        assert!(!open.0.lock().unwrap().list.contains_key(&first.id));
+    }
+
+    /// Told to make room and signing in at the same time: one of the two
+    /// happens, never both.
+    #[test]
+    fn audit_who_made_room_does_not_sign_in() {
+        let open = Arc::new(Open::default());
+        let ip: IpAddr = "10.1.1.1".parse().unwrap();
+        let first = Slot::take(&open, ip).unwrap();
+        let mut held: Vec<_> = (0..MAX_PER_ADDRESS).map(|_| Slot::take(&open, ip).unwrap()).collect();
+        assert!(!first.known.signed_in() && !first.known.is_signed_in(), "its place is somebody else's");
+        for _ in 0..500 {
+            let oldest = held.remove(0);
+            let newcomer = std::thread::scope(|s| {
+                let comes = s.spawn(|| Slot::take(&open, ip).unwrap());
+                let stays = oldest.known.signed_in();
+                let newcomer = comes.join().unwrap();
+                assert_eq!(stays, open.0.lock().unwrap().list.contains_key(&oldest.id));
+                newcomer
+            });
+            held.push(newcomer);
+            // (As many as before again.)
+            let now = open.0.lock().unwrap().per_address[&ip];
+            drop(oldest);
+            if now > open.0.lock().unwrap().per_address[&ip] {
+                held.push(Slot::take(&open, ip).unwrap());
+            }
+        }
+    }
+
+    /// The upgrade may come after it was told: the socket ends all the same,
+    /// and is nobody's session. And told while it is a socket, it ends too.
+    #[tokio::test]
+    async fn audit_a_socket_told_to_make_room_ends() {
+        let open = Arc::new(Open::default());
+        let mut s = site_in(open.clone()).await;
+        let b = paired(&s.web.access).await;
+        let cookie = s.cookie(&b).await;
+        for told_before in [true, false] {
+            while !open.held().is_empty() {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            let mut tls = s.tls().await;
+            tls.write_all(s.upgrade(&cookie, &format!("Origin: {}\r\n", s.origin())).as_bytes()[..10].as_ref()).await.unwrap();
+            while open.held().is_empty() {
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+            let known = open.held()[0].clone();
+            if told_before {
+                open.0.lock().unwrap().gone(known.id);
+            }
+            tls.write_all(s.upgrade(&cookie, &format!("Origin: {}\r\n", s.origin())).as_bytes()[10..].as_ref()).await.unwrap();
+            if !told_before {
+                while !s.web.controller.connected(&b.id) {
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+                known.out.notify_one();
+            }
+            let mut rest = Vec::new();
+            let ended = tokio::time::timeout(Duration::from_secs(3), tls.read_to_end(&mut rest)).await;
+            assert!(ended.is_ok() && rest.starts_with(b"HTTP/1.1 101"), "{told_before}: {}", String::from_utf8_lossy(&rest));
+            assert!(!s.web.controller.connected(&b.id));
+            assert_eq!(hears(&mut s.inbound).await.is_some(), !told_before, "what was no session has no end");
+        }
     }
 
     /// Only the first connection is a real one: making one more may take as
