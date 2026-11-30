@@ -68,6 +68,10 @@ build_binaries() {
 
 # With no display, sound or input: nothing of the machine is touched.
 test_all() {
+    if [[ $EUID = 0 ]]; then
+        local of; of=$(rustc -vV | sed -n 's/^host: //p' | tr a-z- A-Z_)
+        export "CARGO_TARGET_${of}_RUNNER=sh $PWD/scripts/packaging/linux/as-nobody.sh"
+    fi
     env -u DISPLAY -u WAYLAND_DISPLAY LUNARIS_TEST_NO_LOCAL_INPUT=1 \
         cargo test --release --locked -p agent -p approval-channel -p approval-helper -p common -p updater --lib --bins \
         --features agent/static-ffmpeg --target-dir "$TARGET"

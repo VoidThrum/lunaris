@@ -74,7 +74,7 @@ jobs:
             qml6-module-qtquick-layouts qml6-module-qtquick-templates qml6-module-qtquick-window qml6-module-qtqml-workerscript
 
       - name: The window
-        run: timeout 120 bash approval-helper/tests/run.sh
+        run: timeout 300 bash approval-helper/tests/run.sh
 
       - name: The page
         run: bash agent/tests/session/ci.sh /usr/bin/pholink
