@@ -250,7 +250,7 @@ mod imp {
     pub fn sweep(state: &Path) {
         let until = Instant::now() + SWEEP;
         let mut left = Vec::new();
-        for entry in record::load(state) {
+        for entry in record::load(state).into_iter().rev() {
             let target = leftover(&entry);
             let verdict = procs::hunt(&target, HUNT.min(until.saturating_duration_since(Instant::now())));
             if !forget(state, &entry, &target, verdict) {
@@ -283,6 +283,8 @@ mod imp {
         }
         if verdict == Verdict::Clean {
             record::remove(state, &entry.tag);
+        } else if verdict != Verdict::Left {
+            record::faint(state, &entry.tag);
         }
         verdict == Verdict::Clean
     }
@@ -503,7 +505,7 @@ mod imp {
             let env: Vec<_> = env.iter().map(|e| e.as_ptr()).chain([std::ptr::null()]).collect();
             let home = c(&setup.home)?;
             let mut group = if setup.group { Group::make(tag) } else { None };
-            let mut entry = Entry { tag: tag.into(), pid: 0, started: 0, cgroup: group.as_ref().map(|g| g.path.clone()).unwrap_or_default() };
+            let mut entry = Entry { tag: tag.into(), pid: 0, started: 0, cgroup: group.as_ref().map(|g| g.path.clone()).unwrap_or_default(), faint: false };
             // (Noted before there is anything to find.)
             let note = |entry: &Entry| {
                 if let Some(Err(e)) = setup.state.as_ref().map(|s| record::put(s, entry)) {
@@ -776,6 +778,9 @@ mod imp {
                 self.exited.store(true, SeqCst);
                 self.notify();
                 verdict = pursue(target);
+            }
+            if let (Verdict::Unknown | Verdict::Hidden, Some((state, tag))) = (verdict, &self.record) {
+                record::faint(state, tag);
             }
             match verdict {
                 Verdict::Clean => {
@@ -1148,6 +1153,10 @@ mod record {
         pub started: u64,
         /// "": none of its own.
         pub cgroup: String,
+        /// Nobody of it was found, but that is not known for sure: it goes
+        /// first when there are too many, and is hunted last.
+        #[serde(default)]
+        pub faint: bool,
     }
 
     #[derive(Default, Serialize, Deserialize)]
@@ -1198,6 +1207,7 @@ mod record {
         let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
         let mut shells = load(path);
         f(&mut shells);
+        shells.sort_by_key(|s| !s.faint);
         let more = shells.len().saturating_sub(MOST);
         shells.drain(..more);
         let data = serde_json::to_vec(&File { boot: boot(), shells })?;
@@ -1209,6 +1219,10 @@ mod record {
             shells.retain(|s| s.tag != entry.tag);
             shells.push(entry.clone());
         })
+    }
+
+    pub fn faint(path: &Path, tag: &str) {
+        let _ = change(path, |shells| shells.iter_mut().filter(|s| s.tag == tag).for_each(|s| s.faint = true));
     }
 
     pub fn remove(path: &Path, tag: &str) {
@@ -2774,7 +2788,7 @@ mod tests {
     }
 
     fn entry(tag: &str, pid: i32, started: u64) -> record::Entry {
-        record::Entry { tag: tag.into(), pid, started, cgroup: String::new() }
+        record::Entry { tag: tag.into(), pid, started, cgroup: String::new(), faint: false }
     }
 
     fn session(program: &str, args: &[&str], tag: &str) -> Bystander {
@@ -2890,6 +2904,7 @@ mod tests {
                 let shell = Shell::spawn(80, 24, Some(&state)).unwrap();
                 let tag = home.noted().last().unwrap().tag.clone();
                 shell.kill();
+                until("reaped", || shell.reaped());
                 home.forgotten();
                 tag
             })
@@ -3014,10 +3029,28 @@ mod tests {
         let state = note(&home, &e);
         for verdict in [Verdict::Left, Verdict::Unknown, Verdict::Hidden] {
             assert!(!super::imp::forget(&state, &e, &target(&tag), verdict));
-            assert_eq!(home.noted(), [e.clone()], "{verdict:?}");
+            assert_eq!(home.noted(), [record::Entry { faint: verdict != Verdict::Left, ..e.clone() }], "{verdict:?}");
         }
         assert!(super::imp::forget(&state, &e, &target(&tag), Verdict::Clean));
         assert!(home.noted().is_empty());
+    }
+
+    #[test]
+    fn what_is_not_known_evicts_nobody() {
+        let home = Home::new();
+        let tag = |i: usize| format!("{i:032x}");
+        let state = note(&home, &entry(&tag(0), 0, 0));
+        // Newer ones than those that are left, again and again.
+        for i in 1..40 {
+            record::put(&state, &entry(&tag(i), 0, 0)).unwrap();
+            if i > 5 {
+                record::faint(&state, &tag(i));
+            }
+        }
+        let noted = home.noted();
+        // (The order they are hunted in is from the end.)
+        assert_eq!(noted.iter().filter(|e| e.faint).count(), 10);
+        assert!((0..6).all(|i| noted[10 + i].tag == tag(i) && !noted[10 + i].faint), "{noted:?}");
     }
 
     #[test]
