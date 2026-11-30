@@ -98,7 +98,7 @@ Popup {
         RowLayout {
             spacing: 12
             Rectangle {
-                Layout.preferredWidth: 40; Layout.preferredHeight: 40; radius: 10
+                Layout.preferredWidth: 40; Layout.preferredHeight: 40; radius: 4
                 color: Theme.accentA(0.15)
                 Image { anchors.centerIn: parent; source: "qrc:/icons/icon.png"; width: 22; height: 22; fillMode: Image.PreserveAspectFit; smooth: true }
             }
@@ -159,8 +159,8 @@ Popup {
                 implicitHeight: 34
                 implicitWidth: acceptLabel.implicitWidth + 28
                 radius: Theme.radius
-                color: acceptMa.containsMouse ? Theme.accentHover : Theme.accent
-                Text { id: acceptLabel; anchors.centerIn: parent; text: dialog.t("Accept"); color: Theme.textOnAccent; font.pixelSize: 13; font.weight: Font.DemiBold }
+                color: acceptMa.containsMouse ? Theme.brothDeep : Theme.broth
+                Text { id: acceptLabel; anchors.centerIn: parent; text: dialog.t("Accept"); color: Theme.ink; font.pixelSize: 13; font.weight: Font.DemiBold }
                 MouseArea { id: acceptMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: dialog.answer(true) }
             }
         }

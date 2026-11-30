@@ -60,11 +60,36 @@ ApplicationWindow {
         if (d.connected) return t("Connected now", "Đang kết nối");
         return d.last_used ? t("Last connected: ", "Kết nối lần cuối: ") + date(d.last_used) : t("Not connected yet", "Chưa kết nối lần nào");
     }
-    /// Who is in control, and from where (not told where others manage it).
+    /// Who is in control, and from where.
     function controlling() {
         var who = state.controlled_by || "";
-        for (var d of state.devices || []) if (d.control && d.address) return who + " (" + d.address + ")";
-        return who;
+        return who !== "" && state.controlled_from ? who + ", IP " + state.controlled_from : who;
+    }
+    /// Said when control begins, and every quarter of an hour while it lasts:
+    /// nobody is controlled without knowing. (The agent does it where no window
+    /// runs, remind.rs.)
+    property int remindEvery: 15 * 60 * 1000
+    property double controlledSince: 0
+    property double remindedAt: 0
+    function remind(now) {
+        var who = managing ? "" : controlling();
+        if (who !== "" && who !== wasControlledBy) {
+            controlledSince = remindedAt = now;
+            bridge.notify(t("PhoLink: this computer is being controlled", "PhoLink: máy này đang bị điều khiển"), who, 10000);
+        } else if (who !== "" && (now - remindedAt >= remindEvery || now < remindedAt)) {
+            // (A clock that was set back must not keep it quiet.)
+            if (now < remindedAt) controlledSince = now;
+            remindedAt = now;
+            var minutes = Math.round((now - controlledSince) / 60000);
+            bridge.notify(t("PhoLink: this computer is still being controlled", "PhoLink: máy này vẫn đang bị điều khiển"),
+                          who + "\n" + t("For " + minutes + " minutes. Open PhoLink to disconnect.", "Đã " + minutes + " phút. Mở PhoLink để ngắt."), 15000);
+        }
+        wasControlledBy = who;
+    }
+    /// The addresses other devices reach this computer at, IPv4 first.
+    function here() {
+        var ips = (state.addresses || []).map(a => a.replace(/^https:\/\//, "").replace(/:\d+$/, "").replace(/^\[|\]$/g, ""));
+        return ips.filter(a => a.indexOf(":") < 0).concat(ips.filter(a => a.indexOf(":") >= 0));
     }
     /// Lines of the chat. (A notification says only whom they are from: some
     /// desktops take its text for markup.) New ones of the other side bring the window up, but
@@ -112,10 +137,7 @@ ApplicationWindow {
             var s = window.parse(bridge.status());
             if (s) {
                 window.state = s;
-                var who = s.controlled_by || "";
-                if (who !== "" && who !== window.wasControlledBy && !window.managing)
-                    bridge.notify(window.t("This computer is being controlled", "Máy này đang được điều khiển"), who, 6000);
-                window.wasControlledBy = who;
+                window.remind(Date.now());
                 // (A number lower than before: the agent started again.)
                 if ((s.chat || 0) < window.chatSeen) { window.chatSeen = 0; chatLines.clear() }
                 if ((s.chat || 0) > window.chatSeen && !window.chatAsked && !window.managing) { window.chatAsked = true; bridge.control(JSON.stringify({ cmd: "chat_lines", after: window.chatSeen })) }
@@ -181,31 +203,52 @@ ApplicationWindow {
         id: press
         property bool main: false
         property bool bad: false
-        implicitHeight: 34
+        property color on: main ? Theme.ink : bad ? "#ffffff" : Theme.textStrong
+        implicitHeight: 36
         font.pixelSize: 13
-        leftPadding: 14; rightPadding: 14
+        leftPadding: 16; rightPadding: 16
         background: Rectangle {
             radius: Theme.radius
-            color: press.bad ? Theme.danger : press.main ? (press.hovered ? Theme.accentHover : Theme.accent) : (press.hovered ? Theme.surface3 : Theme.surface2)
-            border.width: press.main || press.bad ? 0 : 1
-            border.color: Theme.borderStrong
+            color: press.bad ? Theme.chili : press.main ? (press.hovered ? Theme.brothDeep : Theme.broth) : (press.hovered ? Theme.surface3 : "transparent")
+            border.width: press.visualFocus ? 2 : press.main || press.bad ? 0 : 1
+            border.color: press.visualFocus ? Theme.accentFg : Theme.borderStrong
             opacity: press.enabled ? 1 : 0.5
         }
-        contentItem: Text { text: press.text; color: press.main || press.bad ? "#ffffff" : Theme.textStrong; font.pixelSize: press.font.pixelSize; font.weight: Font.DemiBold; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+        contentItem: Text { text: press.text; color: press.on; font.pixelSize: press.font.pixelSize; font.weight: Font.DemiBold; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+    }
+    /// What only takes something away: a word, not a button beside others.
+    component Quiet: Button {
+        id: quiet
+        property bool sure: false
+        implicitHeight: 32
+        font.pixelSize: 13
+        leftPadding: sure ? 12 : 4; rightPadding: sure ? 12 : 4
+        background: Rectangle { radius: Theme.radius; color: quiet.sure ? Theme.chili : "transparent"; border.width: quiet.visualFocus ? 2 : 0; border.color: Theme.accentFg }
+        contentItem: Text { text: quiet.text; color: quiet.sure ? "#ffffff" : Theme.dark ? "#ff8a7d" : "#b5372b"; font.pixelSize: 13; font.underline: quiet.hovered && !quiet.sure; verticalAlignment: Text.AlignVCenter }
     }
 
     component Card: Rectangle {
         default property alias content: inside.data
         property color tint: Theme.surface
         Layout.fillWidth: true
-        implicitHeight: inside.implicitHeight + 28
-        radius: 12
+        implicitHeight: inside.implicitHeight + 32
+        radius: Theme.radius
         color: tint
-        border.width: 1
-        border.color: Theme.border
-        ColumnLayout { id: inside; spacing: 10; anchors { left: parent.left; right: parent.right; top: parent.top; margins: 14 } }
+        ColumnLayout { id: inside; spacing: 10; anchors { left: parent.left; right: parent.right; top: parent.top; margins: 16 } }
     }
-    component Big: Press { main: true; implicitHeight: 48; Layout.fillWidth: true; font.pixelSize: 15 }
+    /// What simply is there, on the ground itself.
+    component Plain: ColumnLayout { Layout.fillWidth: true; Layout.topMargin: 6; spacing: 8 }
+    component Line: Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
+    /// A phone, or a screen on its foot.
+    component Glyph: Item {
+        property bool phone: false
+        implicitWidth: 30; implicitHeight: 30
+        Rectangle { visible: parent.phone; x: 7; y: 1; width: 16; height: 28; radius: 2; color: "transparent"; border.width: 2; border.color: Theme.accentFg }
+        Rectangle { visible: parent.phone; x: 12; y: 23; width: 6; height: 2; radius: 1; color: Theme.chili }
+        Rectangle { visible: !parent.phone; x: 1; y: 4; width: 28; height: 18; radius: 1; color: "transparent"; border.width: 2; border.color: Theme.accentFg }
+        Rectangle { visible: !parent.phone; x: 9; y: 25; width: 12; height: 2; radius: 1; color: Theme.chili }
+    }
+    component Big: Press { main: true; implicitHeight: 52; Layout.fillWidth: true; font.pixelSize: 15 }
     /// A password just made, until the window is closed.
     component Secret: ColumnLayout {
         visible: window.secret !== ""
@@ -232,18 +275,18 @@ ApplicationWindow {
     component Toggle: Switch {
         id: toggle
         indicator: Rectangle {
-            implicitWidth: 40; implicitHeight: 22; radius: 11
+            implicitWidth: 40; implicitHeight: 22; radius: 3
             x: toggle.leftPadding; anchors.verticalCenter: parent.verticalCenter
             color: toggle.checked ? Theme.accent : Theme.surface3
             border.width: toggle.activeFocus ? 2 : 1
             border.color: toggle.activeFocus ? Theme.accentFg : Theme.borderStrong
-            Rectangle { width: 16; height: 16; radius: 8; y: 3; x: toggle.checked ? 21 : 3; color: toggle.checked ? "#ffffff" : Theme.textMuted }
+            Rectangle { width: 16; height: 16; radius: 2; y: 3; x: toggle.checked ? 21 : 3; color: toggle.checked ? "#ffffff" : Theme.textMuted }
         }
     }
     component Check: CheckBox {
         id: check
         indicator: Rectangle {
-            implicitWidth: 18; implicitHeight: 18; radius: 4
+            implicitWidth: 18; implicitHeight: 18; radius: 2
             x: check.leftPadding; anchors.verticalCenter: parent.verticalCenter
             color: check.checked ? Theme.accent : Theme.bg
             border.width: check.activeFocus ? 2 : 1
@@ -254,14 +297,35 @@ ApplicationWindow {
     }
 
     header: Rectangle {
-        implicitHeight: 56
+        id: top
+        implicitHeight: said.implicitHeight + 44
         color: Theme.glaze
-        RowLayout {
-            anchors { fill: parent; leftMargin: 18; rightMargin: 18 }
-            spacing: 10
-            Image { source: "qrc:/icons/icon.png"; Layout.preferredWidth: 40; Layout.preferredHeight: 40; fillMode: Image.PreserveAspectFit; smooth: true; mipmap: true }
-            Text { text: "PhoLink"; color: "#ffffff"; font.pixelSize: 19; font.weight: Font.Bold; Layout.fillWidth: true }
+        clip: true
+        // The bowl, set down on its red rim.
+        Image { source: "qrc:/icons/icon.png"; width: 168; height: 168; x: parent.width - 160; y: parent.height - 152; fillMode: Image.PreserveAspectFit; smooth: true; mipmap: true }
+        ColumnLayout {
+            id: said
+            x: 20; y: 16
+            width: parent.width - 178
+            spacing: 2
+            Text { text: "PhoLink"; color: Theme.cream; font.pixelSize: 26; font.weight: Font.Bold; font.letterSpacing: -0.5 }
+            Text {
+                objectName: "ready"
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+                wrapMode: Text.WordWrap
+                text: !window.answered ? window.t("PhoLink is not running", "PhoLink chưa chạy")
+                    : window.here().length === 0 ? window.t("No LAN or VPN yet: nobody can reach this computer", "Chưa có mạng LAN hoặc VPN: chưa máy nào kết nối được")
+                    : window.t("Ready. Other devices reach this computer at", "Sẵn sàng. Máy khác kết nối tới máy này qua")
+                color: "#dcebe5"; font.pixelSize: 13
+            }
+            Repeater {
+                model: window.here().slice(0, 4)
+                TextEdit { required property string modelData; objectName: "ip"; text: modelData; readOnly: true; selectByMouse: true; color: Theme.broth; selectionColor: Theme.chili; font.pixelSize: 17; font.weight: Font.DemiBold; Layout.fillWidth: true; wrapMode: TextEdit.WrapAnywhere }
+            }
+            Text { visible: window.here().length > 4; text: window.t("and " + (window.here().length - 4) + " more", "và " + (window.here().length - 4) + " địa chỉ nữa"); color: "#dcebe5"; font.pixelSize: 13 }
         }
+        Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 6; color: Theme.chili }
     }
 
     TextEdit { id: clipText; visible: false }
@@ -275,20 +339,17 @@ ApplicationWindow {
             spacing: 12
 
             Card {
-                tint: window.state.controlled_by ? Theme.brothA(Theme.dark ? 0.14 : 0.35) : Theme.surface
+                visible: !!window.state.controlled_by
+                tint: Theme.broth
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 12
-                    Rectangle { width: 12; height: 12; radius: 6; color: window.state.controlled_by ? (Theme.dark ? Theme.broth : "#b7791f") : window.answered ? Theme.success : Theme.warning }
                     ColumnLayout {
                         spacing: 0
-                        Label {
-                            font.pixelSize: 17; font.weight: Font.DemiBold; color: Theme.textStrong
-                            text: window.state.controlled_by ? window.t("Being controlled", "Đang bị điều khiển") : window.answered ? window.t("Ready", "Sẵn sàng") : window.t("PhoLink is not running", "PhoLink chưa chạy")
-                        }
-                        Label { visible: text !== ""; color: Theme.textMuted; text: window.controlling() }
+                        Label { font.pixelSize: 17; font.weight: Font.Bold; color: Theme.ink; text: window.t("Being controlled now", "Đang bị điều khiển") }
+                        Label { objectName: "controlling"; color: Theme.ink; text: window.controlling() }
                     }
-                    Press { visible: !!window.state.controlled_by; text: window.t("Disconnect", "Ngắt"); bad: true; onClicked: window.ask({ cmd: "disconnect" }) }
+                    Press { text: window.t("Disconnect", "Ngắt"); bad: true; onClicked: window.ask({ cmd: "disconnect" }) }
                 }
             }
 
@@ -299,9 +360,9 @@ ApplicationWindow {
                 Press { text: window.t("Open it for PhoLink", "Mở tường lửa cho PhoLink"); onClicked: bridge.openFirewall() }
             }
 
-            Label { visible: window.problem !== ""; color: Theme.danger; text: window.problem }
+            Label { visible: window.problem !== ""; color: Theme.dark ? "#ff8a7d" : "#b5372b"; text: window.problem }
 
-            Card {
+            Plain {
                 visible: !window.managing && (chatLines.count > 0 || !!window.state.controlled_by)
                 Title { Layout.topMargin: 0; text: window.t("Chat", "Trò chuyện") }
                 ListView {
@@ -337,14 +398,16 @@ ApplicationWindow {
 
             Card {
                 visible: !!window.state.pending
-                tint: Theme.accentA(0.12)
-                Label { font.pixelSize: 15; text: window.t("A device wants to control this computer:", "Có thiết bị muốn điều khiển máy này:") }
-                Title { Layout.topMargin: 0; text: (window.state.pending || {}).name + "  (" + (window.state.pending || {}).address + ")" }
-                Label { text: window.t("Allow it only when it shows this number:", "Chỉ cho phép khi máy kia hiện đúng số này:") }
-                Text { text: (window.state.pending || {}).check || ""; color: Theme.textStrong; font.pixelSize: 36; font.family: "monospace"; font.weight: Font.Bold; font.letterSpacing: 4 }
+                tint: Theme.cream
+                Label { color: Theme.ink; font.pixelSize: 15; text: window.t("A device wants to control this computer:", "Có thiết bị muốn điều khiển máy này:") }
+                Title { color: Theme.ink; Layout.topMargin: 0; text: (window.state.pending || {}).name + ", IP " + (window.state.pending || {}).address }
+                Label { color: Theme.ink; text: window.t("Allow it only when it shows this number:", "Chỉ cho phép khi máy kia hiện đúng số này:") }
+                Text { text: (window.state.pending || {}).check || ""; color: Theme.chili; font.pixelSize: 44; font.weight: Font.Bold; font.letterSpacing: 6 }
                 RowLayout {
-                    Big { text: window.t("Allow", "Cho phép"); onClicked: window.ask({ cmd: "answer", check: window.state.pending.check, accept: true }) }
-                    Press { implicitHeight: 48; text: window.t("Refuse", "Từ chối"); onClicked: window.ask({ cmd: "answer", check: window.state.pending.check, accept: false }) }
+                    Big { text: window.t("Allow", "Cho phép"); on: "#ffffff"; onClicked: window.ask({ cmd: "answer", check: window.state.pending.check, accept: true })
+                        background: Rectangle { radius: Theme.radius; color: parent.hovered ? "#0c4c3f" : Theme.glaze } }
+                    Press { implicitHeight: 52; on: Theme.ink; text: window.t("Refuse", "Từ chối"); onClicked: window.ask({ cmd: "answer", check: window.state.pending.check, accept: false })
+                        background: Rectangle { radius: Theme.radius; color: parent.hovered ? "#f3e6cc" : "transparent"; border.width: 1; border.color: "#b9a988" } }
                 }
             }
 
@@ -467,43 +530,46 @@ ApplicationWindow {
 
             // ---- What there is ----
 
-            Card {
+            Plain {
                 visible: !!window.state.devices
-                Title { Layout.topMargin: 0; text: window.t("Devices that may control it", "Thiết bị được phép điều khiển") }
+                Title { text: window.t("Devices that may control it", "Thiết bị được phép điều khiển") }
                 Label { visible: (window.state.devices || []).length === 0; color: Theme.textMuted; text: window.t("None yet: nobody can connect.", "Chưa có: chưa ai kết nối được.") }
                 Repeater {
                     model: window.state.devices || []
-                    RowLayout {
+                    ColumnLayout {
                         id: device
                         required property var modelData
                         property bool sure: false
                         Layout.fillWidth: true
-                        ColumnLayout {
+                        spacing: 8
+                        Line {}
+                        RowLayout {
                             Layout.fillWidth: true
-                            spacing: 2
-                            Label { objectName: "deviceName"; text: device.modelData.name; font.pixelSize: 14; font.bold: true; Layout.fillWidth: true }
-                            Label { objectName: "deviceAddress"; text: "IP: " + (device.modelData.address || window.t("known after it connects again", "biết khi nó kết nối lại")); Layout.fillWidth: true }
-                            Label { objectName: "deviceNow"; text: window.whenSeen(device.modelData); color: device.modelData.connected ? Theme.success : Theme.textMuted; Layout.fillWidth: true }
-                            Label { text: window.t("Added: ", "Thêm lúc: ") + window.date(device.modelData.added) + "   ID: " + String(device.modelData.id).slice(0, 8); color: Theme.textMuted; Layout.fillWidth: true }
-                        }
-                        Press {
-                            text: device.sure ? window.t("Really remove?", "Xóa thật?") : window.t("Remove", "Xóa")
-                            bad: device.sure
-                            onClicked: { if (device.sure) window.ask({ cmd: "revoke", id: device.modelData.id }); device.sure = !device.sure }
+                            spacing: 14
+                            Glyph { phone: /Android|iOS/.test(device.modelData.name); Layout.alignment: Qt.AlignTop }
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label { objectName: "deviceName"; text: device.modelData.name; color: Theme.textStrong; font.pixelSize: 15; font.weight: Font.DemiBold }
+                                Label { objectName: "deviceAddress"; text: "IP: " + (device.modelData.address || window.t("shown after its next connection", "hiện sau lần kết nối tới")) }
+                                Label { objectName: "deviceNow"; text: window.whenSeen(device.modelData); color: device.modelData.connected ? (Theme.dark ? Theme.broth : Theme.accentFg) : Theme.textMuted }
+                                Label { text: window.t("Added ", "Thêm lúc ") + window.date(device.modelData.added) + window.t(", ID ", ", mã ") + String(device.modelData.id).slice(0, 8); color: Theme.textMuted; font.pixelSize: 12 }
+                            }
+                            Quiet {
+                                sure: device.sure
+                                text: device.sure ? window.t("Really remove?", "Xóa thật?") : window.t("Remove", "Xóa")
+                                onClicked: { if (device.sure) window.ask({ cmd: "revoke", id: device.modelData.id }); device.sure = !device.sure }
+                            }
                         }
                     }
                 }
             }
 
-            Card {
+            Plain {
                 visible: !!window.state.devices
-                ColumnLayout {
-                    visible: (window.state.devices || []).length > 0
-                    Layout.fillWidth: true
-                    spacing: 4
-                    Press { objectName: "address"; text: window.copied === "address" ? window.t("Copied", "Đã copy") : window.t("Copy link to new address", "Copy link địa chỉ mới"); onClicked: window.ask({ cmd: "address" }) }
-                    Label { color: Theme.textMuted; text: window.t("For a device above that no longer finds this computer. It still asks for the password.", "Dành cho thiết bị ở trên không còn tìm thấy máy này. Vẫn phải nhập mật khẩu.") }
-                }
+                Layout.bottomMargin: 16
+                Title { text: window.t("Settings", "Cài đặt") }
+                Line {}
                 RowLayout {
                     Layout.fillWidth: true
                     ColumnLayout {
@@ -513,11 +579,23 @@ ApplicationWindow {
                     }
                     Toggle { checked: !!window.state.clipboard; onToggled: { window.ask({ cmd: "clipboard", on: checked }); checked = Qt.binding(() => !!window.state.clipboard) } }
                 }
+                Line { visible: !!window.state.password }
                 RowLayout {
                     visible: !!window.state.password
                     Layout.fillWidth: true
                     Label { font.pixelSize: 14; text: window.t("Password", "Mật khẩu") }
                     Press { enabled: window.step === "" && !window.state.pending; text: window.t("Change password", "Đổi mật khẩu"); onClicked: window.step = "confirm" }
+                }
+                Line { visible: (window.state.devices || []).length > 0 }
+                RowLayout {
+                    visible: (window.state.devices || []).length > 0
+                    Layout.fillWidth: true
+                    ColumnLayout {
+                        spacing: 0
+                        Label { font.pixelSize: 14; text: window.t("A device no longer finds this computer", "Thiết bị không còn tìm thấy máy này") }
+                        Label { color: Theme.textMuted; text: window.t("Send it this link. It still asks for the password.", "Gửi cho nó link này. Vẫn phải nhập mật khẩu.") }
+                    }
+                    Press { objectName: "address"; text: window.copied === "address" ? window.t("Copied", "Đã copy") : window.t("Copy link to new address", "Copy link địa chỉ mới"); onClicked: window.ask({ cmd: "address" }) }
                 }
             }
         }

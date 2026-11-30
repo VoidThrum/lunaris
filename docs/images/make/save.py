@@ -1,0 +1,7 @@
+import sys
+from PIL import Image
+H, O = sys.argv[1:]
+for s, d in (('w-ready', '1-ready'), ('w-link', '2-link'), ('w-allow', '4-allow'), ('w-control', '5-controlled')):
+    Image.open(f'{H}/{s}.png').convert('RGB').save(f'{O}/{d}.png', optimize=True)
+for s, d in (('phone-check', '3-number'), ('phone', '6-phone'), ('phone-sheet', '7-phone-controls'), ('phone-chat', '8-phone-chat'), ('phone-home', '9-computers'), ('phone-login', '10-password')):
+    Image.open(f'{H}/{s}.png').convert('RGB').resize((412, 780), Image.LANCZOS).quantize(128).save(f'{O}/{d}.png', optimize=True)

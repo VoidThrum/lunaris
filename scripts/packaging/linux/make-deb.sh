@@ -35,7 +35,7 @@ qt_package_alternatives() {
 # Wayland capture through the portal needs xdg-desktop-portal and PipeWire,
 # hardware encoding the VA-API drivers (Intel's own is not installed by
 # default on Ubuntu): only where there is a screen.
-DESKTOP="xdg-desktop-portal, pipewire, mesa-va-drivers, intel-media-va-driver | intel-media-va-driver-non-free"
+DESKTOP="xdg-desktop-portal, libnotify-bin, pipewire, mesa-va-drivers, intel-media-va-driver | intel-media-va-driver-non-free"
 
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

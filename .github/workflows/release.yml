@@ -177,7 +177,13 @@ jobs:
 
       - name: Install pkg-config
         run: |
-          choco install pkgconfiglite -y
+          # (Chocolatey's server does not always answer.)
+          foreach ($try in 1..5) {
+            choco install pkgconfiglite -y
+            if ($LASTEXITCODE -eq 0) { exit 0 }
+            Start-Sleep -Seconds (30 * $try)
+          }
+          exit 1
         shell: pwsh
 
       - name: Install Qt6

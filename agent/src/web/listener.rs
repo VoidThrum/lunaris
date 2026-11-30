@@ -65,8 +65,8 @@ struct Control {
     /// program started again. And the device that had control last.
     turn: u64,
     last_device: String,
-    /// Open connection -> its device.
-    open: HashMap<String, String>,
+    /// Open connection -> its device, and where it comes from.
+    open: HashMap<String, (String, IpAddr)>,
     /// The connection the person here is being asked about.
     asking: Option<String>,
     /// Device -> how often in a row it was not let in, and when last.
@@ -95,12 +95,12 @@ impl Controller {
     }
 
     /// Takes a new connection of `device` in, unless it has too many.
-    fn enter(&self, conn: &str, device: &str) -> bool {
+    fn enter(&self, conn: &str, device: &str, from: IpAddr) -> bool {
         let mut control = self.lock();
-        if control.open.values().filter(|d| *d == device).count() >= MAX_PER_DEVICE {
+        if control.open.values().filter(|(d, _)| d == device).count() >= MAX_PER_DEVICE {
             return false;
         }
-        control.open.insert(conn.into(), device.into());
+        control.open.insert(conn.into(), (device.into(), from.to_canonical()));
         true
     }
 
@@ -138,7 +138,7 @@ impl Controller {
             return;
         }
         control.asking = None;
-        let Some(device) = control.open.get(conn).cloned() else { return };
+        let Some((device, _)) = control.open.get(conn).cloned() else { return };
         if accepted {
             control.refused.remove(&device);
         } else {
@@ -223,12 +223,20 @@ impl Controller {
 
     /// Whether `device` has a connection open.
     pub fn connected(&self, device: &str) -> bool {
-        self.lock().open.values().any(|d| d == device)
+        self.lock().open.values().any(|(d, _)| d == device)
     }
 
     /// The device in control, for the person at this computer.
     pub fn device(&self) -> Option<String> {
         self.lock().holder.as_ref().map(|h| h.device.clone())
+    }
+
+    /// And where the connection in control comes from: of that very one, a
+    /// device may have another open elsewhere.
+    pub fn from(&self) -> Option<IpAddr> {
+        let control = self.lock();
+        let holder = control.holder.as_ref()?;
+        control.open.get(&holder.conn).map(|(_, from)| *from)
     }
 }
 
@@ -270,6 +278,14 @@ impl Web {
         let addresses: Vec<String> = self.ips().iter().take(MAX_ADDRESSES_TOLD).map(|ip| ip.to_string()).collect();
         let hashes = self.certs.as_ref().map(|c| c.hashes(unix_now())).unwrap_or_default();
         json!({ "computer": self.computer, "clipboard": self.clipboard.load(Relaxed), "addresses": addresses, "port": self.direct_port.load(Relaxed), "hashes": hashes, "chat": true })
+    }
+
+    /// Who is in control, by name, and from where.
+    pub fn in_control(&self) -> Option<(String, String)> {
+        let id = self.controller.device()?;
+        let from = self.controller.from().map(|ip| ip.to_string()).unwrap_or_default();
+        let name = self.access.devices().into_iter().find(|d| d.id == id).map(|d| d.name).unwrap_or(id);
+        Some((name, from))
     }
 
     /// Where this computer is reached (`https://<ip>:<port>`, as the listener
@@ -833,7 +849,7 @@ impl Incoming {
 
 pub(super) async fn run_session(mut out: Outgoing, incoming: Incoming, shared: Shared, token: String, device: String, peer: IpAddr, known: &Known) {
     let conn = format!("{}{}", super::CONN_PREFIX, uuid::Uuid::new_v4());
-    if !shared.web.controller.enter(&conn, &device) {
+    if !shared.web.controller.enter(&conn, &device, peer) {
         info!("Web: device {device} has too many connections open");
         out.last(SignalingMessage::Error { message: "too many".into() }).await;
         return;
@@ -1436,6 +1452,13 @@ mod tests {
         assert_eq!((lines["lines"][0]["text"].as_str(), lines["lines"][0]["here"].as_bool()), (Some("<b>hello</b>"), Some(false)));
         assert_eq!((&here(&s)[0]["control"], &here(&s)[1]["control"]), (&true.into(), &false.into()));
         assert_eq!(answer(&s.web, Request::Status)["chat"], 1);
+        // From where, of the connection in control: not of another the device
+        // has open, nor where it was last.
+        s.web.access.seen(&a.id, std::net::IpAddr::from([10, 9, 9, 9]), unix_now());
+        s.web.controller.enter("elsewhere", &a.id, std::net::IpAddr::from([10, 9, 9, 8]));
+        assert_eq!(answer(&s.web, Request::Status)["controlled_from"], "127.0.0.1");
+        assert_eq!(s.web.in_control().unwrap().1, "127.0.0.1");
+        s.web.controller.leave("elsewhere");
         // Back: to the one in control only.
         assert_eq!(answer(&s.web, Request::Chat { text: " hello there ".into(), to: s.web.controller.turn() })["ok"], true);
         assert!(matches!(told(&mut wa).await, Some(SignalingMessage::Chat { text, id, .. }) if text == "hello there" && id.is_empty()));
@@ -1791,12 +1814,12 @@ mod tests {
     fn a_device_cannot_ask_without_end() {
         let (tx, _rx) = mpsc::unbounded_channel();
         let c = Controller::default();
-        c.enter("a", "one");
+        c.enter("a", "one", IpAddr::from([10, 0, 0, 1]));
         c.claim("one", "a", &tx, None).unwrap();
         for conn in ["b1", "b2"] {
-            assert!(c.enter(conn, "two"));
+            assert!(c.enter(conn, "two", IpAddr::from([10, 0, 0, 1])));
         }
-        c.enter("c", "three");
+        c.enter("c", "three", IpAddr::from([10, 0, 0, 1]));
         let now = Instant::now();
         assert_eq!(c.may_ask("b1", "two", now).as_deref(), Some("a"));
         // One question at a time, whoever asks.

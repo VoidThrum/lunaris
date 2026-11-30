@@ -104,19 +104,54 @@ TestCase {
     }
 
     function test_theDevices() {
-        ready({ controlled_by: "Chrome (Android)", devices: [
+        ready({ controlled_by: "Chrome (Android)", controlled_from: "100.64.0.9", devices: [
             { id: "16e0a72ae54f91ae", name: "Chrome (Android)", address: "100.64.0.9", added: 1796000000, last_used: 1796000100, connected: true, control: true },
             { id: "c51abced0b358c6a", name: "Chrome (Linux)", address: "", added: 1796000000, last_used: 1796000100, connected: false, control: false }] });
         tryVerify(() => button("deviceAddress") !== null);
         compare(button("deviceAddress").text, "IP: 100.64.0.9");
         compare(button("deviceNow").text, window.t("Controlling now", "Đang điều khiển"));
-        compare(window.controlling(), "Chrome (Android) (100.64.0.9)");
+        compare(window.controlling(), "Chrome (Android), IP 100.64.0.9");
         const other = window.state.devices[1];
         verify(window.whenSeen(other).indexOf(window.date(1796000100)) > 0);
         verify(window.date(1796000100).length === 16);
         // (A service does not tell the screen's user who there is.)
         ready({ controlled_by: "x", devices: undefined });
         tryVerify(() => window.controlling() === "x");
+    }
+
+    function test_nobodyIsControlledWithoutKnowing() {
+        ready({ controlled_by: "Chrome (Android)", controlled_from: "100.64.0.9" });
+        tryVerify(() => bridge.notified.indexOf("PhoLink") === 0 && bridge.notified.indexOf("Chrome (Android), IP 100.64.0.9") > 0);
+        const began = window.remindedAt, min = 60000;
+        compare(window.remindEvery, 15 * min);
+        bridge.notified = "";
+        window.remind(began + 14 * min); compare(bridge.notified, "");
+        window.remind(began + 15 * min);
+        verify(bridge.notified.indexOf("100.64.0.9") > 0 && bridge.notified.indexOf("15") > 0);
+        // (The window's own clock is behind what the test says: put right.)
+        window.remindedAt = window.controlledSince = began;
+        bridge.notified = "";
+        // A clock set back does not keep it quiet.
+        window.remind(began - 60 * min);
+        verify(bridge.notified !== "");
+        window.remindedAt = window.controlledSince = began;
+        bridge.notified = "";
+        // From somewhere else: at once.
+        ready({ controlled_by: "Chrome (Android)", controlled_from: "100.64.0.10" });
+        tryVerify(() => bridge.notified.indexOf("100.64.0.10") > 0);
+        // Over, and nothing more is said.
+        ready(); tryCompare(window, "wasControlledBy", "");
+        bridge.notified = "";
+        window.remind(began + 90 * min); compare(bridge.notified, "");
+    }
+
+    function test_whereItIsReached() {
+        ready({ addresses: ["https://[fd00::5]:6868", "https://192.168.1.5:6868", "https://100.64.0.2:6868"] });
+        tryVerify(() => window.here().length === 3);
+        compare(window.here().join(" "), "192.168.1.5 100.64.0.2 fd00::5");
+        ready({ addresses: [] });
+        tryVerify(() => window.here().length === 0);
+        verify(window.header !== null);
     }
 
     function test_theChat() {

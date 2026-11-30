@@ -22,6 +22,69 @@ PhoLink does one of those jobs, controlling a computer on the same LAN or VPN fr
 | File transfer, game controllers | yes | no |
 | RDP, VNC, Sunshine, RustDesk | yes | no |
 
+## Usage
+
+1. Install PhoLink on the computer you want to control, from the [releases](https://github.com/VoidThrum/pholink/releases). On Ubuntu 24.04+, Mint 22+ or Debian 13+: `sudo apt install ./pholink_<version>_amd64.deb`. On Windows, run the `.exe` installer. Nobody has tried the Windows version on a real computer yet.
+2. Open PhoLink from the menu and click "Let another device control this computer". Windows asks for an administrator first. The link is now on your clipboard.
+
+   <img src="docs/images/1-ready.png" width="300" alt="The PhoLink window, ready"> <img src="docs/images/2-link.png" width="300" alt="The window after the link is copied">
+
+3. Send the link to the other device by chat or mail and open it there in Chrome. Allow access to the local network if the browser asks. The device then shows six digits.
+
+   <img src="docs/images/3-number.png" width="220" alt="Six digits on the other device">
+
+4. If the window on the first computer shows the same digits, click "Allow".
+
+   <img src="docs/images/4-allow.png" width="300" alt="The window asks whether to allow the device">
+
+The window says who is in control. You can write to that device there, or end its session with "Disconnect".
+
+<img src="docs/images/5-controlled.png" width="300" alt="The window while a device is in control">
+
+After that, open [voidthrum.github.io/pholink](https://voidthrum.github.io/pholink/) on the other device, choose the computer and type its password.
+
+<img src="docs/images/9-computers.png" width="220" alt="The list of computers"> <img src="docs/images/10-password.png" width="220" alt="The page asks for the password">
+
+### You are told when somebody is in control
+
+PhoLink shows a notification on the controlled computer when a device takes control, and again every 15 minutes for as long as it lasts. Each one gives the name and the IP address of the device. The window shows the same, with a "Disconnect" button, and lists every device that may connect, with its last address and time.
+
+On Linux the agent sends the notifications itself when the tray icon is closed, if `notify-send` is installed (package `libnotify-bin`). On Windows there are none while the tray icon is closed. Do Not Disturb and similar desktop settings can hide them.
+
+### On a phone
+
+Drag one finger to move the pointer and tap to click. The bar at the bottom has the keyboard, the chat and the picture settings. Its ⋮ button switches between touchpad and direct touch, and lists the gestures.
+
+<img src="docs/images/6-phone.png" width="220" alt="A computer controlled from a phone"> <img src="docs/images/7-phone-controls.png" width="220" alt="The controls behind the ⋮ button"> <img src="docs/images/8-phone-chat.png" width="220" alt="The chat on a phone">
+
+The pictures are of an emulated phone and an example computer ([how they are made](docs/images/make/run.sh)).
+
+### If something does not work
+
+If the computer's address changes, click "Copy link to new address" in its window and open that link in the paired browser.
+
+If the link does not work in your browser, click "Other ways" in the window. You then use a page that computer A serves itself at `https://<address>:6868`, and compare its certificate once.
+
+| Browser | By link |
+|---|---|
+| Chrome | works (tried: 156 on Linux) |
+| Firefox | does not work (tried: 158); use "Other ways" |
+| Chrome on Android | connects (tried over Tailscale); the controls were checked only on an emulated phone |
+| Edge, Safari, other browsers on phones | not tried |
+
+PhoLink uses TCP 6868 and UDP 6868-6888. If ufw is on, the window offers to open them, or run `sudo ufw allow pholink`. On Windows the installer opens them for private and domain networks only, so a Wi-Fi marked "Public" stays closed.
+
+| Command | What it does |
+|---|---|
+| `pholink pair` | add a device by a link (`--code`, `--link`: for the page the computer serves itself) |
+| `pholink devices`, `revoke <id>` | list, remove devices |
+| `pholink address` | a link that tells a paired browser the new address |
+| `pholink password [--random]` | change the password, sign every device out |
+| `pholink status` | addresses and state |
+| `pholink set clipboard on` | share the clipboard (off by default) |
+
+The page and the window are in English and Vietnamese, depending on the language of the browser and the system.
+
 ## How it works
 
 ```mermaid
@@ -92,63 +155,6 @@ sequenceDiagram
 ```
 
 Only one device controls the computer at a time. If a second one tries, the person at computer A is asked. Removing a device or changing the password ends its session immediately.
-
-## Usage
-
-1. Install PhoLink on the computer you want to control, from the [releases](https://github.com/VoidThrum/pholink/releases). On Ubuntu 24.04+, Mint 22+ or Debian 13+: `sudo apt install ./pholink_<version>_amd64.deb`. On Windows, run the `.exe` installer. Nobody has tried the Windows version on a real computer yet.
-2. Open PhoLink from the menu and click "Let another device control this computer". Windows asks for an administrator first. The link is now on your clipboard.
-
-   <img src="docs/images/1-ready.png" width="300" alt="The PhoLink window, ready"> <img src="docs/images/2-link.png" width="300" alt="The window after the link is copied">
-
-3. Send the link to the other device by chat or mail and open it there in Chrome. Allow access to the local network if the browser asks. The device then shows six digits.
-
-   <img src="docs/images/3-number.png" width="220" alt="Six digits on the other device">
-
-4. If the window on the first computer shows the same digits, click "Allow".
-
-   <img src="docs/images/4-allow.png" width="300" alt="The window asks whether to allow the device">
-
-The window says who is in control. You can write to that device there, or end its session with "Disconnect".
-
-<img src="docs/images/5-controlled.png" width="300" alt="The window while a device is in control">
-
-After that, open [voidthrum.github.io/pholink](https://voidthrum.github.io/pholink/) on the other device, choose the computer and type its password.
-
-<img src="docs/images/9-computers.png" width="220" alt="The list of computers"> <img src="docs/images/10-password.png" width="220" alt="The page asks for the password">
-
-### On a phone
-
-Drag one finger to move the pointer and tap to click. The bar at the bottom has the keyboard, the chat and the picture settings. Its ⋮ button switches between touchpad and direct touch, and lists the gestures.
-
-<img src="docs/images/6-phone.png" width="220" alt="A computer controlled from a phone"> <img src="docs/images/7-phone-controls.png" width="220" alt="The controls behind the ⋮ button"> <img src="docs/images/8-phone-chat.png" width="220" alt="The chat on a phone">
-
-The pictures are of an emulated phone and an example desktop. The IP address in the window was changed for the guide.
-
-### If something does not work
-
-If the computer's address changes, click "Copy link to new address" in its window and open that link in the paired browser.
-
-If the link does not work in your browser, click "Other ways" in the window. You then use a page that computer A serves itself at `https://<address>:6868`, and compare its certificate once.
-
-| Browser | By link |
-|---|---|
-| Chrome | works (tried: 156 on Linux) |
-| Firefox | does not work (tried: 158); use "Other ways" |
-| Chrome on Android | connects (tried over Tailscale); the controls were checked only on an emulated phone |
-| Edge, Safari, other browsers on phones | not tried |
-
-PhoLink uses TCP 6868 and UDP 6868-6888. If ufw is on, the window offers to open them, or run `sudo ufw allow pholink`. On Windows the installer opens them for private and domain networks only, so a Wi-Fi marked "Public" stays closed.
-
-| Command | What it does |
-|---|---|
-| `pholink pair` | add a device by a link (`--code`, `--link`: for the page the computer serves itself) |
-| `pholink devices`, `revoke <id>` | list, remove devices |
-| `pholink address` | a link that tells a paired browser the new address |
-| `pholink password [--random]` | change the password, sign every device out |
-| `pholink status` | addresses and state |
-| `pholink set clipboard on` | share the clipboard (off by default) |
-
-The page and the window are in English and Vietnamese, depending on the language of the browser and the system.
 
 ## Security
 

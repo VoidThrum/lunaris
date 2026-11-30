@@ -31,3 +31,7 @@ Packets, big-endian. Mouse: 0 relative (i16 dx, dy), 1 absolute (i16 x, y, width
 - Positions are sent in pixels of the display: any other unit is rounded down to a neighbouring pixel at the computer.
 - What the person does while the page waits: read `way` and `me` once, look with `still(mine)` after every wait (`races.mjs`). A link's secret and a password went to another computer.
 - WebTransport with `serverCertificateHashes`: P-256, 14 days at most. Chrome asks for local network access first; until it is answered the connection waits. Firefox 158 refuses.
+
+## After a change of the look
+
+Take the pictures of the README anew, look at them and commit them with the change: `docs/images/make/run.sh <pholink> <pholink-helper>` (release builds; its networks are its own, so no real address gets into a picture).
