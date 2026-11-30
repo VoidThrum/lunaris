@@ -2388,12 +2388,18 @@ mod tests {
                     let dir = std::env::temp_dir().join(format!("pholink-up-{}", std::process::id()));
                     std::fs::create_dir_all(&dir).unwrap();
                     std::fs::copy(std::env::current_exe().unwrap(), dir.join("old")).unwrap();
-                    let out = std::process::Command::new(dir.join("old"))
-                        .args(["an_upgrade_waits_for_it", "--nocapture", "--test-threads=1"])
-                        .env("TERMINAL_TEST_INNER", &dir)
-                        .env("TERMINAL_TEST_PATIENT", patient)
-                        .output()
-                        .unwrap();
+                    // (Busy as long as a child another test is making has it open.)
+                    let out = loop {
+                        let out = std::process::Command::new(dir.join("old"))
+                            .args(["an_upgrade_waits_for_it", "--nocapture", "--test-threads=1"])
+                            .env("TERMINAL_TEST_INNER", &dir)
+                            .env("TERMINAL_TEST_PATIENT", patient)
+                            .output();
+                        match out {
+                            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => std::thread::sleep(Duration::from_millis(10)),
+                            out => break out.unwrap(),
+                        }
+                    };
                     let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
                     let _ = std::fs::remove_dir_all(&dir);
                     let new = text.find("new program").expect(&text);

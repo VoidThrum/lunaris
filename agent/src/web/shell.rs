@@ -263,13 +263,8 @@ mod imp {
         let state = state.to_path_buf();
         let _ = std::thread::Builder::new().name("shell-sweep".into()).spawn(move || {
             for (entry, target) in left {
-                // (Nobody to be found for that long: the next start would
-                // not know more.)
-                let verdict = match pursue(&target) {
-                    Verdict::Left => Verdict::Left,
-                    _ => Verdict::Clean,
-                };
-                if !forget(&state, &entry, &target, verdict) {
+                // (Not known: the next start tries again.)
+                if !forget(&state, &entry, &target, pursue(&target)) {
                     tracing::warn!("Something an earlier terminal started may be left");
                 }
             }
@@ -281,19 +276,24 @@ mod imp {
         Target::new(entry.tag.as_bytes(), lead, Group::open(&entry.cgroup, &entry.tag), entry.started)
     }
 
-    fn forget(state: &Path, entry: &Entry, target: &Target, verdict: Verdict) -> bool {
-        if verdict == Verdict::Left || verdict == Verdict::Unknown {
-            return false;
-        }
+    pub(super) fn forget(state: &Path, entry: &Entry, target: &Target, verdict: Verdict) -> bool {
         // (Replaced by exec, this program still has it as a child.)
-        target.reap();
-        record::remove(state, &entry.tag);
-        true
+        if matches!(verdict, Verdict::Clean | Verdict::Hidden) {
+            target.reap();
+        }
+        if verdict == Verdict::Clean {
+            record::remove(state, &entry.tag);
+        }
+        verdict == Verdict::Clean
     }
 
     /// Goes on until it is known that nothing is left, for a bounded time.
     fn pursue(target: &Target) -> Verdict {
-        let until = Instant::now() + PURSUE;
+        pursue_for(target, PURSUE)
+    }
+
+    pub(super) fn pursue_for(target: &Target, time: Duration) -> Verdict {
+        let until = Instant::now() + time;
         let mut pause = Duration::from_millis(20);
         loop {
             let left = until.saturating_duration_since(Instant::now());
@@ -778,12 +778,12 @@ mod imp {
                 verdict = pursue(target);
             }
             match verdict {
-                Verdict::Clean | Verdict::Hidden => {
+                Verdict::Clean => {
                     if let Some((state, tag)) = &self.record {
                         record::remove(state, tag);
                     }
                 }
-                Verdict::Unknown => tracing::info!("Whether something started in the terminal is left could not be told"),
+                Verdict::Unknown | Verdict::Hidden => tracing::warn!("Whether something started in the terminal is left could not be told"),
                 Verdict::Left => tracing::warn!("Something started in the terminal could not be ended"),
             }
             target.remove_group();
@@ -1476,24 +1476,36 @@ mod procs {
         text.ok()?.split_whitespace().last()?.parse().ok()
     }
 
-    /// Those that belong to it; whether all could be looked at; and whether
-    /// nobody was born meanwhile, so that nobody was missed. Err: /proc could
-    /// not be read through.
-    fn scan(target: &Target, line: &Line) -> std::io::Result<(Vec<(i32, u64)>, bool, bool)> {
-        let (mut found, mut sure, before) = (Vec::new(), true, newest());
+    /// What one look at all processes told.
+    #[derive(Debug, Default)]
+    pub(super) struct Seen {
+        pub found: Vec<(i32, u64)>,
+        /// One that belongs to it, but is (or may be) this process or one that
+        /// started it: not killed, and so left.
+        pub spared: bool,
+        /// One that could not be looked at: it may belong to it.
+        pub unreadable: bool,
+        /// Nobody was born meanwhile, so that nobody was missed.
+        pub quiet: bool,
+    }
+
+    /// Err: /proc could not be read through.
+    pub(super) fn scan(target: &Target, line: &Line) -> std::io::Result<Seen> {
+        let (mut seen, before) = (Seen::default(), newest());
         for dir in std::fs::read_dir("/proc")? {
             let Some(pid) = dir?.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else { continue };
-            if !line.has(pid) {
-                match belongs(pid, target) {
-                    Ok(Some(started)) if line.spares(pid, target, started) => sure = false,
-                    Ok(Some(started)) => found.push((pid, started)),
-                    Ok(None) => {}
-                    Err(_) => sure = false,
-                }
+            match belongs(pid, target) {
+                Ok(Some(started)) if line.spares(pid, target, started) => seen.spared = true,
+                Ok(Some(started)) => seen.found.push((pid, started)),
+                Ok(None) => {}
+                // (This process and its parents are looked at for their
+                // being spared only.)
+                Err(_) if line.has(pid) => {}
+                Err(_) => seen.unreadable = true,
             }
         }
-        let quiet = before.is_some() && before == newest();
-        Ok((found, sure, quiet))
+        seen.quiet = before.is_some() && before == newest();
+        Ok(seen)
     }
 
     /// Signals exactly the process that was found (`started`; None: whichever
@@ -1559,9 +1571,9 @@ mod procs {
             let line = ourselves();
             let seen = line.as_ref().map_err(|e| e.kind().into()).and_then(|line| scan(target, line));
             let verdict = match seen {
-                Ok((found, sure, quiet)) if found.is_empty() && empty => {
+                Ok(Seen { found, spared: false, unreadable, quiet }) if found.is_empty() && empty => {
                     looks += 1;
-                    known = if sure && quiet { known + 1 } else { 0 };
+                    known = if quiet && !unreadable { known + 1 } else { 0 };
                     let since = *clean.get_or_insert_with(Instant::now);
                     if known == 2 {
                         target.remove_group();
@@ -1577,7 +1589,7 @@ mod procs {
                     }
                     Verdict::Unknown
                 }
-                Ok((mut found, ..)) => {
+                Ok(Seen { mut found, .. }) => {
                     (known, clean, looks) = (0, None, 0);
                     // The proof that a session is an earlier shell's goes with
                     // that shell: it is the last.
@@ -2321,7 +2333,8 @@ mod tests {
             Setup { shells, home: self.0.clone(), user: "tester".into(), env: vec![], group: std::env::var_os("PHOLINK_TEST_CGROUP").is_some(), state }
         }
         fn forgotten(&self) {
-            until("forgotten", || self.noted().is_empty());
+            // (Where /proc hides some it is never known.)
+            until("forgotten", || self.noted().is_empty() || !procs::shows_all());
         }
         fn noted(&self) -> Vec<record::Entry> {
             record::load(&self.0.join("terminal.json"))
@@ -2872,9 +2885,10 @@ mod tests {
         let home = Home::new();
         let tags: Vec<String> = (0..2)
             .map(|_| {
+                let home = Home::new();
                 let state = home.0.join("terminal.json");
                 let shell = Shell::spawn(80, 24, Some(&state)).unwrap();
-                let tag = home.noted()[0].tag.clone();
+                let tag = home.noted().last().unwrap().tag.clone();
                 shell.kill();
                 home.forgotten();
                 tag
@@ -2931,7 +2945,8 @@ mod tests {
     #[test]
     fn the_one_that_kills_and_its_parents_are_spared() {
         if let Ok(tag) = std::env::var("SHELL_TEST_INNER") {
-            hunt(&tag);
+            // It is of it, and so are its parents: that is not "nobody left".
+            assert_eq!(hunt(&tag), Verdict::Left);
             println!("still here");
             return;
         }
@@ -2981,8 +2996,53 @@ mod tests {
         let other = Bystander(command.stdout(std::process::Stdio::null()).spawn().unwrap());
         until("hidden", || std::fs::read(format!("/proc/{}/environ", other.0.id())).is_err());
         assert!(alive(other.0.id() as i32) || !procs::shows_all());
+        let here = procs::Line::of(std::process::id() as i32, |_| Ok((1, 0))).unwrap();
+        let seen = procs::scan(&target(&tag), &here).unwrap();
+        assert!(seen.unreadable || !procs::shows_all(), "{seen:?}");
+        assert!(!seen.spared && seen.found.is_empty());
+        // Gone after for a while, it is still not known.
+        let verdict = super::imp::pursue_for(&target(&tag), Duration::from_millis(300));
+        assert!(matches!(verdict, Verdict::Unknown) || !procs::shows_all(), "{verdict:?}");
         let verdict = hunt(&tag);
         assert!(!matches!(verdict, Verdict::Clean | Verdict::Hidden) || verdict == Verdict::Hidden && !procs::shows_all());
+    }
+
+    #[test]
+    fn only_what_is_known_is_forgotten() {
+        let (home, tag) = (Home::new(), hex());
+        let e = entry(&tag, 0, 0);
+        let state = note(&home, &e);
+        for verdict in [Verdict::Left, Verdict::Unknown, Verdict::Hidden] {
+            assert!(!super::imp::forget(&state, &e, &target(&tag), verdict));
+            assert_eq!(home.noted(), [e.clone()], "{verdict:?}");
+        }
+        assert!(super::imp::forget(&state, &e, &target(&tag), Verdict::Clean));
+        assert!(home.noted().is_empty());
+    }
+
+    #[test]
+    fn what_is_spared_is_told_from_what_cannot_be_read() {
+        let me = std::process::id() as i32;
+        let tag = hex();
+        let one = Bystander::new(&tag);
+        let pid = one.0.id() as i32;
+        // All of the line can be seen: it is found.
+        let line = procs::Line::of(me, |p| Ok((1, if p == me { 1 } else { 0 }))).unwrap();
+        let seen = procs::scan(&target(&tag), &line).unwrap();
+        assert!(seen.found.iter().any(|f| f.0 == pid) && !seen.spared, "{seen:?}");
+        // It is one that started us.
+        let line = procs::Line::of(me, |p| Ok((if p == me { pid } else { 1 }, 1))).unwrap();
+        let seen = procs::scan(&target(&tag), &line).unwrap();
+        assert!(seen.found.is_empty() && seen.spared, "{seen:?}");
+        // It may be, as old as it is.
+        let old = |p: i32| if p == me { Ok((pid + 1_000_000, u64::MAX)) } else { Err(std::io::Error::from_raw_os_error(libc::ENOENT)) };
+        let line = procs::Line::of(me, old).unwrap();
+        let seen = procs::scan(&target(&tag), &line).unwrap();
+        assert!(seen.found.is_empty() && seen.spared, "{seen:?}");
+        // Another's: neither.
+        let seen = procs::scan(&target(&hex()), &line).unwrap();
+        assert!(seen.found.is_empty() && !seen.spared, "{seen:?}");
+        assert!(alive(pid));
     }
 
     #[test]
@@ -3034,8 +3094,8 @@ mod tests {
             let pid = record::load(&state)[0].pid;
             assert!(Path::new(&format!("/proc/{pid}")).exists());
             sweep(&state);
-            until("forgotten", || record::load(&state).is_empty());
-            assert!(!Path::new(&format!("/proc/{pid}")).exists(), "reaped");
+            until("forgotten", || record::load(&state).is_empty() || !procs::shows_all());
+            until("reaped", || !Path::new(&format!("/proc/{pid}")).exists());
             println!("swept");
             return;
         }
