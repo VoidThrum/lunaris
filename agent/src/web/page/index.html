@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'self' https: wss:; media-src 'self' blob: mediastream:; base-uri 'none'; form-action 'none'">
+<meta name="description" content="Control your own computer from a browser, over your local network or VPN. No account. Connects directly to the computer that runs PhoLink.">
 <meta name="referrer" content="no-referrer">
 <title>PhoLink</title>
 <link rel="icon" href="data:,">
@@ -23,12 +24,14 @@
   <form id="pair" hidden>
     <label><span data-t>Mã hiện trên máy kia</span><input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="16" required></label>
     <label><span data-t>Mật khẩu</span><input id="pairPassword" type="password" autocomplete="current-password" maxlength="256" required></label>
+    <p class="note" data-t>Mật khẩu PhoLink của máy kia, không phải tài khoản Google, GitHub hay Windows. Chỉ gửi tới máy đó.</p>
     <button data-t>Thêm thiết bị này</button>
   </form>
   <section id="check" hidden><p data-t>Ở máy kia, bấm Cho phép nếu thấy đúng số này:</p><p class="number" id="number"></p><p class="spin" data-t>Đang chờ máy kia…</p></section>
   <form id="login" hidden>
     <label hidden><span data-t>Máy</span><input id="username" name="username" autocomplete="username" readonly tabindex="-1"></label>
     <label><span id="passwordOf"></span><input id="password" type="password" autocomplete="current-password" maxlength="256" required></label>
+    <p class="note" data-t>Mật khẩu PhoLink của máy kia, không phải tài khoản Google, GitHub hay Windows. Chỉ gửi tới máy đó.</p>
     <label class="line"><input id="reveal" type="checkbox"><span data-t>Hiện mật khẩu</span></label>
     <button data-t>Kết nối</button>
     <details><summary data-t>Quên mật khẩu?</summary><p data-t>Ở máy kia: mở PhoLink, bấm Đổi mật khẩu.</p></details>
@@ -36,6 +39,17 @@
   <section id="in" hidden><p id="computer"></p><button id="go" type="button" data-t>Kết nối lại</button><button id="out" class="quiet" type="button" data-t>Đăng xuất</button></section>
   <p id="message" role="alert"></p>
   <button id="back" class="quiet" type="button" data-t hidden>Quay lại</button>
+  <section id="about" hidden>
+    <p data-t>Điều khiển máy tính của bạn từ trình duyệt này, trong mạng nội bộ hoặc VPN. Không cần tài khoản.</p>
+    <details><summary data-t>Trang này làm gì?</summary>
+      <p data-t>Trang này nối trình duyệt thẳng tới máy đã cài PhoLink. Hình, tiếng, chuột, phím và tin nhắn đi giữa hai thiết bị, không qua GitHub hay máy chủ nào của PhoLink.</p>
+      <p data-t>Trang không hỏi tài khoản Google, GitHub hay Microsoft. Mật khẩu duy nhất trang hỏi là mật khẩu PhoLink đặt ở máy kia. Mật khẩu đó chỉ gửi tới máy đó, và trang không lưu lại.</p>
+      <p data-t>Trình duyệt này giữ tên, địa chỉ của máy đã thêm và một khóa riêng không xuất ra được. Bấm ✕ cạnh tên máy là xóa.</p>
+      <p data-t>Trang không có quảng cáo hay công cụ theo dõi. GitHub phát trang này nên thấy địa chỉ IP của bạn, như mọi trang web khác.</p>
+      <p data-t>Chỉ dùng link do người bạn tin gửi, và kiểm tra địa chỉ trang là voidthrum.github.io/pholink trước khi nhập mật khẩu.</p>
+      <p><a href="https://github.com/VoidThrum/pholink" data-t>Xem mã nguồn</a></p>
+    </details>
+  </section>
 </main>
 <div id="session" hidden>
   <div id="stage">

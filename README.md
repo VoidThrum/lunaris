@@ -65,6 +65,16 @@ sequenceDiagram
 
 GitHub serves the page. The browser then connects to computer A over the LAN or VPN; GitHub does not see the link's secret, the password or the session.
 
+### What voidthrum.github.io/pholink does
+
+The page is the viewer: it shows computer A's screen in your browser and sends your mouse and keys to it. It is the files in [agent/src/web/page](agent/src/web/page), published by [this workflow](.github/workflows/pages.yml), and it has no server of its own.
+
+It never asks for a Google, GitHub or Microsoft account. The only password it asks for is the PhoLink password that was set on computer A. That password is sent to computer A only, and the page does not save it (your browser may offer to). It has no ads or trackers.
+
+The browser keeps the names and addresses of the computers you added, and one key for each. The key cannot be exported. GitHub sees your IP address when the page loads, as any website does.
+
+Before you type a password, check that the address is `voidthrum.github.io/pholink`. If you would rather not use the page on GitHub, click "Other ways" in the window: computer A then serves the same page itself.
+
 ### Every time after that
 
 ```mermaid
