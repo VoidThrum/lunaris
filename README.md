@@ -86,6 +86,8 @@ While a terminal is open, the window says so and shows what is on it, and you ca
 
 Some programs can outlive it: those started through a service such as Docker or `systemd-run`, those that hide their environment and leave the session, and those that run as root through `sudo`.
 
+A zellij or tmux session that was started elsewhere outlives it, too. For long work, start the session in a terminal on the computer itself and attach to it here (`zellij attach <name>`): what runs in it goes on when the phone is gone. A session that is started inside this terminal ends with it. This also means that "Disconnect", removing the device and a new password do not stop what was typed into such a session. If you suspect somebody else used it, end it as well (`zellij kill-session <name>`, `tmux kill-session -t <name>`).
+
 ### If something does not work
 
 If the computer's address changes, click "Copy link to new address" in its window and open that link in the paired browser.

@@ -45,7 +45,7 @@ Examples of what to report:
 These are known limits, described in the [README](README.md):
 
 - whoever controls the computer has its mouse and keyboard, and can do what its user can, including closing the warning or PhoLink itself
-- a device that is allowed a terminal can run any command as the computer's user, and start programs that outlive the terminal: through a service (Docker, `systemd-run`), by leaving the session and hiding their environment, or as root through `sudo`
+- a device that is allowed a terminal can run any command as the computer's user, and start programs that outlive the terminal: through a service (Docker, `systemd-run`), by leaving the session and hiding their environment, as root through `sudo`, or inside a zellij or tmux session that was started elsewhere
 - whoever can publish to this repository can change the page on GitHub; "Other ways" in the window avoids it
 - a changed page can use the session of a person who signs in there, and register a passkey of its own when the password is typed
 - on a LAN, the self-signed page is only safe if the fingerprint is compared
