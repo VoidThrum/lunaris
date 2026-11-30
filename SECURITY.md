@@ -6,7 +6,7 @@ PhoLink gives full control of a computer, so please report anything that weakens
 
 Only the [latest release](https://github.com/VoidThrum/pholink/releases) gets security fixes. There are no fixes for older versions: install the new one. PhoLink does not update itself, so watch the releases of this repository if you use it.
 
-All releases so far are pre-releases. The Windows version has never run on a real computer.
+The Windows version is experimental: it has never run on a real computer. Releases before 0.9.5 were pre-releases.
 
 ## Reporting a vulnerability
 

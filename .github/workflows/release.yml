@@ -345,4 +345,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           { cat "docs/releases/$GITHUB_REF_NAME.md"; echo; echo '## SHA-256'; echo; echo '```'; cat release/SHA256SUMS; echo '```'; echo; echo "Built by GitHub Actions from commit $GITHUB_SHA ([log]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID))."; } > notes.md
-          gh release create "$GITHUB_REF_NAME" release/* --verify-tag --prerelease --title "PhoLink ${GITHUB_REF_NAME#v}" --notes-file notes.md
+          gh release create "$GITHUB_REF_NAME" release/* --verify-tag --title "PhoLink ${GITHUB_REF_NAME#v}" --notes-file notes.md
