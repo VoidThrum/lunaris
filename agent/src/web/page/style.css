@@ -78,6 +78,8 @@ td:last-child, th:last-child { width: 11rem; padding-right: 0; }
 form, label { display: grid; gap: .5rem; }
 #byPasskey:not([hidden]) { display: grid; gap: .75rem; }
 #byPasskey .note { margin: 0; }
+#renew:not([hidden]) { display: grid; gap: .75rem; justify-items: start; }
+#renew .note { margin: 0; opacity: 1; }
 label.line input { flex: none; }
 form { gap: 1rem; }
 #about { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--edge); font-size: .875rem; }

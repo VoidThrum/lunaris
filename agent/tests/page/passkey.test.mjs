@@ -22,3 +22,54 @@ test('what was kept is looked at', () => {
   assert.deepEqual(read(JSON.stringify({ id: 'a-_1', key, more: 1 })), { id: 'a-_1', key });
   for (const bad of [null, '', '{', '{}', 'null', JSON.stringify({ id: 'a b', key }), JSON.stringify({ id: 'a', key: '04' }), JSON.stringify({ id: 1, key: 2 })]) assert.equal(read(bad), null);
 });
+
+// What is kept is replaced by nothing but a key a computer took, with a right
+// password: whoever else has that computer's page open cannot lose it for them.
+test('the passkey that is kept stays until a computer took another', async () => {
+  const box = new Map();
+  globalThis.localStorage = { getItem: (k) => box.get(k) ?? null, setItem: (k, v) => box.set(k, v) };
+  globalThis.location = { hostname: 'voidthrum.github.io' };
+  const asked = [];
+  let there = false;
+  let n = 0;
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+  const spki = await crypto.subtle.exportKey('spki', pair.publicKey);
+  Object.defineProperty(globalThis.navigator, 'credentials', { configurable: true, value: {
+    get: async () => { asked.push('get'); if (!there) throw new DOMException('no', 'NotAllowedError'); return {}; },
+    create: async () => { asked.push('create'); return { rawId: Uint8Array.of(++n), response: { getPublicKey: () => spki } }; },
+  } });
+  const { ASK, kept, remembered, toRemember } = await import('../../src/web/page/passkey.js');
+  const go = (more, signal = new AbortController().signal) => toRemember({ known: false, who: 'a', fresh: false, ...more }, signal);
+  const said = () => asked.splice(0).join();
+  // The first one: made, and kept only once it was taken.
+  const first = await go({});
+  assert.deepEqual([said(), kept()], ['create', null]);
+  assert.equal(await go({}), first, 'after a wrong password: the same one');
+  assert.equal(said(), '');
+  remembered(first);
+  assert.deepEqual(kept(), first);
+  // There: one touch. Cancelled: asked, not made.
+  there = true;
+  assert.deepEqual(await go({}), first);
+  there = false;
+  said();
+  assert.equal(await go({}), ASK);
+  assert.deepEqual([said(), kept()], ['get', first]);
+  assert.deepEqual(await go({ known: true }), first);
+  assert.equal(said(), '');
+  // Wanted: made, and the old one stays until then; for that computer only.
+  const second = await go({ fresh: true });
+  assert.deepEqual([said(), kept()], ['create', first]);
+  assert.equal(await go({}), second);
+  assert.equal(await go({ who: 'b' }), ASK);
+  assert.deepEqual(kept(), first);
+  remembered(second);
+  assert.deepEqual(kept(), second);
+  // Gone elsewhere meanwhile: nothing is made.
+  const gone = new AbortController();
+  gone.abort();
+  said();
+  assert.equal(await go({}, gone.signal), null);
+  assert.equal(await go({ fresh: true, who: 'c' }, gone.signal), null);
+  assert.ok(!said().includes('create'));
+});

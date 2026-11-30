@@ -120,6 +120,7 @@ const askPassword = (text = '') => {
   if ($('login').hidden) $('password').value = '';
   const there = DIRECT && passkey.offered() ? way?.passkey : '';
   $('byPasskey').hidden = there !== 'ready' || !passkey.kept();
+  $('renew').hidden = true;
   $('rememberLine').hidden = !(there === 'allowed' || there === 'expired' || (there === 'ready' && !passkey.kept()));
   $('remember').checked = there === 'expired';
   $('passkeyOff').hidden = there !== 'off';
@@ -319,6 +320,10 @@ $('usePasskey').addEventListener('click', () => run((mine) => byPasskey(way, me,
 
 $('reveal').addEventListener('change', () => { $('password').type = $('reveal').checked ? 'text' : 'password'; });
 
+/** A new passkey is wanted, in place of the one there is. */
+let fresh = false;
+$('newPasskey').addEventListener('click', () => { fresh = $('login').reportValidity(); if (fresh) $('login').requestSubmit(); });
+
 $('login').addEventListener('submit', (e) => {
   e.preventDefault();
   run(async (mine) => {
@@ -328,8 +333,12 @@ $('login').addEventListener('submit', (e) => {
     const password = $('password').value;
     // Before the password is looked at: browsers ask only right after a press.
     const remember = !$('rememberLine').hidden && $('remember').checked;
-    const key = remember ? await passkey.toRemember(w.passkey === 'expired', touch.signal) : null;
+    const wanted = fresh;
+    fresh = false;
+    const key = remember ? await passkey.toRemember({ known: w.passkey === 'expired', who: who.id, fresh: wanted }, touch.signal) : null;
     still(mine);
+    $('renew').hidden = key !== passkey.ASK;
+    if (key === passkey.ASK) return;
     const about = await signIn(w, who, { password, ...(key && { remember: key }) }, mine);
     still(mine);
     if (!about) {
@@ -342,6 +351,7 @@ $('login').addEventListener('submit', (e) => {
       return;
     }
     $('password').value = '';
+    if (key && about.remembered) passkey.remembered(key);
     await entered(w, who, about, mine);
     if (remember && !key) viewer?.tell(t('Chưa nhớ được thiết bị này: trình duyệt không tạo được passkey.'));
     else if (remember && !about.remembered) viewer?.tell(t('Máy kia đang giữ passkey khác của thiết bị này. Ở máy đó, tắt rồi bật lại Vân tay.'));
@@ -383,6 +393,7 @@ const entered = async (w, who, about, mine) => {
     w.computer = found;
     who = found;
   }
+  if (!DIRECT) out('');
   control(w, who, about);
 };
 
@@ -394,10 +405,42 @@ $('go').addEventListener('click', () => run(async (mine) => {
   if (about) await entered(w, who, about, mine);
   else askPassword();
 }));
+
+/** Signed out here, and the computer may not know yet: this page does not get
+ *  itself in again (its cookie may still be good). */
+const OUT = 'lm_out';
+const out = (text) => { try { if (text === undefined) return localStorage.getItem(OUT); if (text) localStorage.setItem(OUT, text); else localStorage.removeItem(OUT); } catch { /* private window */ } return null; };
+const NOT_OUT = () => t('Máy kia chưa nhận được lệnh đăng xuất. Để chắc chắn, đổi mật khẩu PhoLink ở máy đó.');
+
+/** Signs out, tried for `time` at most, whatever the person does here
+ *  meanwhile: over a way of its own, which nobody closes. Whether it got there. */
+const signOut = async (w, time = 20000) => {
+  const own = Object.assign(Object.create(Object.getPrototypeOf(w)), w, { open: null, ready: false, over: false });
+  const { token } = w;
+  if (DIRECT && !token) return true;
+  if (DIRECT) w.token = null;
+  else out('1');
+  const end = Date.now() + time;
+  let done = false;
+  while (!done && Date.now() < end) {
+    const answer = DIRECT ? own.ask('logout', { token }).then(() => true) : own.logout();
+    done = !!await Promise.race([answer, new Promise((late) => setTimeout(late, 8000))]).catch(() => null);
+    if (!done) {
+      if (DIRECT) own.drop();
+      await new Promise((go) => setTimeout(go, 1000));
+    }
+  }
+  if (DIRECT) own.close();
+  else if (done) out('');
+  return done;
+};
+
 $('out').addEventListener('click', () => run(async (mine) => {
-  await way.logout().catch(() => {});
+  const w = way;
+  busy(t('Đang đăng xuất…'));
+  const done = await signOut(w);
   still(mine);
-  if (DIRECT) await begin();
+  if (DIRECT || !done) await begin(done ? '' : NOT_OUT());
   else location.reload();
 }));
 $('back').addEventListener('click', () => run(() => begin()));
@@ -408,6 +451,13 @@ const start = async (mine) => {
   const link = takeLink();
   if (DIRECT && !('WebTransport' in window)) { say(NO_LINKS()); return; }
   if (link) { await byLink(link, mine); return; }
+  if (!DIRECT && out()) {
+    busy(t('Đang đăng xuất…'));
+    const done = await signOut(way, 5000);
+    still(mine);
+    await begin(done ? '' : NOT_OUT());
+    return;
+  }
   if (!DIRECT) {
     const about = await way.resume();
     still(mine);
@@ -415,7 +465,7 @@ const start = async (mine) => {
     still(mine);
     if (who) { me = who; await entered(way, who, about, mine); return; }
     // Signed in, but what this browser was is gone (its data was cleared).
-    if (about) { await way.logout().catch(() => {}); still(mine); }
+    if (about) { await signOut(way, 5000); still(mine); }
   }
   await begin();
 };

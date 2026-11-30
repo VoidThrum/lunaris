@@ -50,18 +50,37 @@ const create = async (signal) => {
   const spki = made?.response.getPublicKey?.();
   const key = spki && point(spki);
   if (!key) return null;
-  const passkey = { id: url64(made.rawId), key };
-  try { localStorage.setItem(NAME, JSON.stringify(passkey)); } catch { return null; }
+  return { id: url64(made.rawId), key };
+};
+
+/** There is one, and the person did not touch: a new one is made only when
+ *  they say so (other computers know the one there is). */
+export const ASK = 'ask';
+/** Made, and taken by no computer yet: {who, passkey}. */
+let made = null;
+
+/** The passkey to remember this browser by at the computer `who`, ASK, or
+ *  null. `known`: that computer has it already, so only the password was
+ *  missing. `fresh`: the person wants a new one. Otherwise one touch: that the
+ *  one kept here is still there. */
+export const toRemember = async ({ known, who, fresh }, signal) => {
+  const old = kept();
+  if (old && known) return old;
+  if (made?.who === who) return made.passkey;
+  if (old && !fresh) {
+    if (await get(random(), old, signal)) return old;
+    return signal.aborted ? null : ASK;
+  }
+  if (signal.aborted) return null;
+  const passkey = await create(signal);
+  made = passkey && { who, passkey };
   return passkey;
 };
 
-/** The passkey to remember this browser by. `known`: that computer has it
- *  already, so only the password was missing. Otherwise one touch: that the
- *  one kept here is still there, or a new one is made. */
-export const toRemember = async (known, signal) => {
-  const old = kept();
-  if (old && (known || await get(random(), old, signal))) return old;
-  return signal.aborted ? null : create(signal);
+/** A computer took it, and with a right password: only now it is the one. */
+export const remembered = (passkey) => {
+  try { localStorage.setItem(NAME, JSON.stringify(passkey)); } catch { /* private window */ }
+  made = null;
 };
 
 /** Its answer, for this computer, this device and this once. */
