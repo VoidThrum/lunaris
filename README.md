@@ -122,7 +122,7 @@ Drag one finger to move the pointer and tap to click. The bar at the bottom has 
 
 <img src="docs/images/6-phone.png" width="220" alt="A computer controlled from a phone"> <img src="docs/images/7-phone-controls.png" width="220" alt="The controls behind the ⋮ button"> <img src="docs/images/8-phone-chat.png" width="220" alt="The chat on a phone">
 
-The phone pictures are from an emulated phone with an example desktop. The digits on it and the IP address in the window were changed for the guide.
+The pictures are of an emulated phone and an example desktop. The IP address in the window was changed for the guide.
 
 ### If something does not work
 

@@ -1,10 +1,8 @@
 pragma Singleton
 import QtQuick
 
-// Colours and sizes (from Lunaris).
-// Theme.*       follows the OS light/dark preference (or `mode`).
-// Theme.live.*  is always dark — used by the streaming UI so nothing glares
-//               around the video.
+// Colours and sizes: those of the icon, as on the page (style.css). They follow
+// the light/dark preference of the desktop (or `mode`).
 QtObject {
     id: theme
 
@@ -16,54 +14,32 @@ QtObject {
         && Qt.styleHints.colorScheme === Qt.ColorScheme.Light
     readonly property bool dark: mode === "dark" || (mode !== "light" && !systemLight)
 
-    readonly property color bg:          dark ? "#0a0a0c" : "#f6f6f7"
-    readonly property color surface:     dark ? "#111114" : "#ffffff"
-    readonly property color surface2:    dark ? "#18181c" : "#f4f4f5"
-    readonly property color surface3:    dark ? "#212126" : "#e9e9ec"
-    readonly property color textStrong:  dark ? "#fafafa" : "#09090b"
-    readonly property color text:        dark ? "#e4e4e7" : "#27272a"
-    readonly property color textMuted:   dark ? "#a1a1aa" : "#52525b"
+    readonly property color bg:          dark ? "#0b1a16" : "#eef4f1"
+    readonly property color surface:     dark ? "#10241e" : "#ffffff"
+    readonly property color surface2:    dark ? "#183029" : "#e8f0ec"
+    readonly property color surface3:    dark ? "#214038" : "#d9e6e0"
+    readonly property color textStrong:  dark ? "#f4faf7" : "#0c1d18"
+    readonly property color text:        dark ? "#e0ebe6" : "#1f332c"
+    readonly property color textMuted:   dark ? "#a3b8b0" : "#4c5f59"
     readonly property color textSubtle:  "#71717a"
-    readonly property color accent:      "#2563eb"   // fills: 5.2:1 with white text
-    readonly property color accentHover: "#1d4ed8"
-    readonly property color accentFg:    dark ? "#60a5fa" : "#1d4ed8"   // accent text/borders
+    readonly property color accent:      dark ? "#1a7a63" : "#0f6b57"   // fills: 5:1 and more with white text
+    readonly property color accentHover: dark ? "#156a56" : "#0c5646"
+    readonly property color accentFg:    dark ? "#7fd8bd" : "#0b6350"   // accent text/borders
     readonly property color textOnAccent:    "#ffffff"
-    readonly property color success:     "#22c55e"
+    readonly property color success:     dark ? "#4cc9a0" : "#0f7a5c"
+    // The bowl of the icon: glaze, and broth for "somebody is in control".
+    readonly property color glaze:       "#0f5c4c"
+    readonly property color broth:       "#ffd166"
     readonly property color warning:     "#f59e0b"
-    readonly property color danger:      "#ef4444"
+    readonly property color danger:      "#c53a2e"
     readonly property color border:       ink(0.08)
     readonly property color borderStrong: ink(0.14)
 
-    function ink(a) { return dark ? Qt.rgba(1, 1, 1, a) : Qt.rgba(24 / 255, 24 / 255, 27 / 255, a) }
-    function accentA(a) { return dark ? Qt.rgba(59 / 255, 130 / 255, 246 / 255, a) : Qt.rgba(37 / 255, 99 / 255, 235 / 255, a) }
-    function surfaceA(a) { return dark ? Qt.rgba(17 / 255, 17 / 255, 20 / 255, a) : Qt.rgba(1, 1, 1, a) }
+    function ink(a) { return dark ? Qt.rgba(0.82, 1, 0.92, a) : Qt.rgba(15 / 255, 92 / 255, 76 / 255, a * 1.6) }
+    function accentA(a) { return Qt.rgba(52 / 255, 180 / 255, 145 / 255, a) }
+    function brothA(a) { return Qt.rgba(1, 209 / 255, 102 / 255, a) }
 
     readonly property int radiusSm: 6
     readonly property int radius: 10
     readonly property int radiusLg: 14
-
-    component LivePalette: QtObject {
-        readonly property color bg:          "#0a0a0c"
-        readonly property color surface:     "#111114"
-        readonly property color surface2:    "#18181c"
-        readonly property color surface3:    "#212126"
-        readonly property color textStrong:  "#fafafa"
-        readonly property color text:        "#e4e4e7"
-        readonly property color textMuted:   "#a1a1aa"
-        readonly property color textSubtle:  "#71717a"
-        readonly property color accent:      "#2563eb"
-        readonly property color accentHover: "#1d4ed8"
-        readonly property color accentFg:    "#60a5fa"
-        readonly property color textOnAccent:    "#ffffff"
-        readonly property color success:     "#22c55e"
-        readonly property color warning:     "#f59e0b"
-        readonly property color danger:      "#ef4444"
-        readonly property color border:       Qt.rgba(1, 1, 1, 0.08)
-        readonly property color borderStrong: Qt.rgba(1, 1, 1, 0.14)
-        function ink(a) { return Qt.rgba(1, 1, 1, a) }
-        function accentA(a) { return Qt.rgba(59 / 255, 130 / 255, 246 / 255, a) }
-        function surfaceA(a) { return Qt.rgba(17 / 255, 17 / 255, 20 / 255, a) }
-    }
-
-    readonly property LivePalette live: LivePalette {}
 }

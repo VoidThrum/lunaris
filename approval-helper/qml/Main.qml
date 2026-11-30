@@ -217,6 +217,53 @@ ApplicationWindow {
         }
     }
 
+    component Field: TextField {
+        id: field
+        color: Theme.textStrong
+        placeholderTextColor: Theme.textMuted
+        selectionColor: Theme.accent
+        selectedTextColor: "#ffffff"
+        font.pixelSize: 13
+        implicitHeight: 34
+        leftPadding: 10; rightPadding: 10
+        verticalAlignment: TextInput.AlignVCenter
+        background: Rectangle { radius: Theme.radiusSm; color: Theme.bg; border.width: field.activeFocus ? 2 : 1; border.color: field.activeFocus ? Theme.accentFg : Theme.borderStrong }
+    }
+    component Toggle: Switch {
+        id: toggle
+        indicator: Rectangle {
+            implicitWidth: 40; implicitHeight: 22; radius: 11
+            x: toggle.leftPadding; anchors.verticalCenter: parent.verticalCenter
+            color: toggle.checked ? Theme.accent : Theme.surface3
+            border.width: toggle.activeFocus ? 2 : 1
+            border.color: toggle.activeFocus ? Theme.accentFg : Theme.borderStrong
+            Rectangle { width: 16; height: 16; radius: 8; y: 3; x: toggle.checked ? 21 : 3; color: toggle.checked ? "#ffffff" : Theme.textMuted }
+        }
+    }
+    component Check: CheckBox {
+        id: check
+        indicator: Rectangle {
+            implicitWidth: 18; implicitHeight: 18; radius: 4
+            x: check.leftPadding; anchors.verticalCenter: parent.verticalCenter
+            color: check.checked ? Theme.accent : Theme.bg
+            border.width: check.activeFocus ? 2 : 1
+            border.color: check.activeFocus ? Theme.accentFg : Theme.borderStrong
+            Text { anchors.centerIn: parent; visible: check.checked; text: "\u2713"; color: "#ffffff"; font.pixelSize: 13; font.bold: true }
+        }
+        contentItem: Text { text: check.text; color: Theme.text; font.pixelSize: 13; leftPadding: check.indicator.width + 8; verticalAlignment: Text.AlignVCenter }
+    }
+
+    header: Rectangle {
+        implicitHeight: 56
+        color: Theme.glaze
+        RowLayout {
+            anchors { fill: parent; leftMargin: 18; rightMargin: 18 }
+            spacing: 10
+            Image { source: "qrc:/icons/icon.png"; Layout.preferredWidth: 40; Layout.preferredHeight: 40; fillMode: Image.PreserveAspectFit; smooth: true; mipmap: true }
+            Text { text: "PhoLink"; color: "#ffffff"; font.pixelSize: 19; font.weight: Font.Bold; Layout.fillWidth: true }
+        }
+    }
+
     TextEdit { id: clipText; visible: false }
 
     ScrollView {
@@ -228,11 +275,11 @@ ApplicationWindow {
             spacing: 12
 
             Card {
-                tint: window.state.controlled_by ? Theme.accentA(0.15) : Theme.surface
+                tint: window.state.controlled_by ? Theme.brothA(Theme.dark ? 0.14 : 0.35) : Theme.surface
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: 12
-                    Rectangle { width: 12; height: 12; radius: 6; color: window.state.controlled_by ? Theme.accent : window.answered ? Theme.success : Theme.warning }
+                    Rectangle { width: 12; height: 12; radius: 6; color: window.state.controlled_by ? (Theme.dark ? Theme.broth : "#b7791f") : window.answered ? Theme.success : Theme.warning }
                     ColumnLayout {
                         spacing: 0
                         Label {
@@ -278,7 +325,7 @@ ApplicationWindow {
                 RowLayout {
                     visible: !!window.state.controlled_by
                     Layout.fillWidth: true
-                    TextField { id: chatText; objectName: "chatText"; Layout.fillWidth: true; maximumLength: 1000; placeholderText: window.t("Write a message", "Viết tin nhắn"); property int to: 0
+                    Field { id: chatText; objectName: "chatText"; Layout.fillWidth: true; maximumLength: 1000; placeholderText: window.t("Write a message", "Viết tin nhắn"); property int to: 0
                         // Whom it is for: who is there when it is begun.
                         onTextChanged: if (text === "") to = 0; else if (to === 0) to = window.state.chat_with || 0
                         onAccepted: if (text.trim() !== "") window.ask({ cmd: "chat", text: text, to: to }) }
@@ -321,7 +368,7 @@ ApplicationWindow {
                 }
                 Label { color: Theme.textMuted; text: window.t("Same Wi-Fi or VPN. Works once, for ten minutes: send it to nobody else.", "Hai máy chung Wi-Fi hoặc VPN. Link dùng một lần trong 10 phút, đừng gửi cho người khác.") }
                 RowLayout {
-                    BusyIndicator { implicitWidth: 24; implicitHeight: 24; running: window.step === "invite" && window.visible }
+                    BusyIndicator { palette { dark: Theme.accentFg; text: Theme.accentFg } implicitWidth: 24; implicitHeight: 24; running: window.step === "invite" && window.visible }
                     Label { color: Theme.textMuted; text: window.t("Waiting for the other device...", "Đang chờ máy kia...") }
                     Press { text: window.t("Copy again", "Copy lại"); onClicked: window.copy(window.link, "link") }
                 }
@@ -343,8 +390,8 @@ ApplicationWindow {
                 visible: window.step === "confirm"
                 Title { Layout.topMargin: 0; text: window.t("Change the password", "Đổi mật khẩu") }
                 Label { text: window.t("Every device is asked for the new one.", "Mọi thiết bị sẽ phải nhập mật khẩu mới.") }
-                TextField { id: own; Layout.fillWidth: true; echoMode: see.checked ? TextInput.Normal : TextInput.Password; placeholderText: window.t("Your own, 12 characters or more", "Tự đặt, từ 12 ký tự"); onAccepted: if (save.enabled) save.clicked() }
-                CheckBox { id: see; text: window.t("Show", "Hiện") }
+                Field { id: own; Layout.fillWidth: true; echoMode: see.checked ? TextInput.Normal : TextInput.Password; placeholderText: window.t("Your own, 12 characters or more", "Tự đặt, từ 12 ký tự"); onAccepted: if (save.enabled) save.clicked() }
+                Check { id: see; text: window.t("Show", "Hiện") }
                 RowLayout {
                     Press { id: save; main: true; enabled: own.text.length >= 12; text: window.t("Save", "Lưu"); onClicked: window.ask({ cmd: "password", password: own.text }) }
                     Press { text: window.t("Make a strong one", "Tạo mật khẩu mạnh"); onClicked: window.ask({ cmd: "new_password" }) }
@@ -387,7 +434,7 @@ ApplicationWindow {
                 RowLayout {
                     visible: window.links.some(l => !l.ready)
                     Layout.fillWidth: true
-                    TextField { id: lanProof; Layout.fillWidth: true; font.family: "monospace"; placeholderText: "SHA-256: AB:12:CD:…"; onAccepted: lanGo.clicked() }
+                    Field { id: lanProof; Layout.fillWidth: true; font.family: "monospace"; placeholderText: "SHA-256: AB:12:CD:…"; onAccepted: lanGo.clicked() }
                     Press { id: lanGo; main: true; enabled: lanProof.text.replace(/[\s:]/g, "").length >= 16; text: window.t("Get the link", "Lấy link"); onClicked: window.ask({ cmd: "link", fingerprint: lanProof.text }) }
                 }
                 RowLayout {
@@ -404,7 +451,7 @@ ApplicationWindow {
                     model: window.state.addresses || []
                     TextEdit { required property string modelData; text: modelData; readOnly: true; selectByMouse: true; color: Theme.accentFg; font.pixelSize: 14; Layout.fillWidth: true }
                 }
-                TextField { id: typed; Layout.fillWidth: true; font.family: "monospace"; placeholderText: "AB:12:CD:…"; onAccepted: next.clicked() }
+                Field { id: typed; Layout.fillWidth: true; font.family: "monospace"; placeholderText: "AB:12:CD:…"; onAccepted: next.clicked() }
                 RowLayout {
                     Press { id: next; main: true; enabled: window.waitingFor === ""; text: window.t("Get the code", "Lấy mã"); onClicked: window.ask({ cmd: "pair", fingerprint: typed.text }) }
                     Press { text: window.t("Cancel", "Thôi"); onClicked: window.leave() }
@@ -464,7 +511,7 @@ ApplicationWindow {
                         Label { font.pixelSize: 14; text: window.t("Copy and paste between the two computers", "Copy và dán giữa hai máy") }
                         Label { color: Theme.textMuted; text: window.t("On: from the next connection. Off: at once.", "Bật: dùng từ lần kết nối sau. Tắt: có hiệu lực ngay.") }
                     }
-                    Switch { checked: !!window.state.clipboard; onToggled: { window.ask({ cmd: "clipboard", on: checked }); checked = Qt.binding(() => !!window.state.clipboard) } }
+                    Toggle { checked: !!window.state.clipboard; onToggled: { window.ask({ cmd: "clipboard", on: checked }); checked = Qt.binding(() => !!window.state.clipboard) } }
                 }
                 RowLayout {
                     visible: !!window.state.password

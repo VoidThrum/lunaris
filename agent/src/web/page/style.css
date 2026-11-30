@@ -73,9 +73,9 @@ form { gap: 1rem; }
 input, button, select { font: inherit; padding: .7rem .9rem; border-radius: 10px; border: 1px solid #8888; }
 input[type=checkbox] { width: 1.1rem; height: 1.1rem; }
 main button { background: var(--act); }
-button { background: #2563eb; color: #fff; border: 0; cursor: pointer; }
+button { background: #0f6b57; color: #fff; border: 0; cursor: pointer; }
 main button.quiet, button.quiet { background: #8883; color: inherit; }
-:focus-visible { outline: 2px solid #60a5fa; outline-offset: 2px; }
+:focus-visible { outline: 2px solid #1f9d7c; outline-offset: 2px; }
 #computers { list-style: none; margin: .75rem 0; padding: 0; display: grid; gap: .5rem; }
 #computers li { display: flex; gap: .5rem; }
 #computers li button:first-child { flex: 1; text-align: left; font-weight: 600; overflow-wrap: anywhere; }
@@ -102,7 +102,7 @@ main button.quiet, button.quiet { background: #8883; color: inherit; }
 #menu { position: absolute; top: 2.75rem; left: 50%; transform: translateX(-50%); display: grid; gap: .5rem; width: min(18rem, 92vw); padding: .75rem; background: #222; color: #fff; border-radius: 12px; box-shadow: 0 8px 30px #0008; }
 #menu label { grid-template-columns: 6rem 1fr; align-items: center; }
 #menu select, #menu button { background: #3a3a3a; color: #fff; border: 0; padding: .55rem .7rem; text-align: left; }
-#menu [aria-pressed="true"] { background: #2563eb; }
+#menu [aria-pressed="true"] { background: #0f6b57; }
 #pointer { position: absolute; top: 0; left: 0; z-index: 2; pointer-events: none; will-change: transform; }
 #pointerImage { display: block; max-width: none; }
 #pointerArrow { display: block; width: 20px; height: 24px; fill: #fff; stroke: #000; stroke-width: 1.2; }
@@ -114,14 +114,14 @@ main button.quiet, button.quiet { background: #8883; color: inherit; }
 .phone #bar { display: none; }
 .phone #hint { top: 1rem; width: max-content; }
 .phone #menu { top: auto; bottom: calc(64px + env(safe-area-inset-bottom)); z-index: 6; }
-.phone #footer { display: flex; justify-content: space-around; padding: 6px 4px max(env(safe-area-inset-bottom), 6px); background: #2563eb; color: #fff; touch-action: manipulation; }
+.phone #footer { display: flex; justify-content: space-around; padding: 6px 4px max(env(safe-area-inset-bottom), 6px); background: #0f6b57; color: #fff; touch-action: manipulation; }
 #footer button { display: grid; place-items: center; flex: 1; max-width: 56px; height: 44px; padding: 0; background: none; color: #ffffffd9; border-radius: 8px; }
 #footer button:active, #footer button.active { background: #fff3; color: #fff; }
 .phone #pull { display: grid; place-items: center; position: absolute; bottom: 0; left: 50%; transform: translateX(-50%); z-index: 4; width: 56px; height: 28px; padding: 0; border-radius: 10px 10px 0 0; }
 .phone.typing #footer, .phone.typing #pull { display: none; }
 .phone.typing #keysBar { display: flex; align-items: center; gap: 4px; padding: 5px 4px; background: #1c1c1e; }
 #keysBar button { flex: none; min-width: 36px; height: 42px; padding: 0 8px; border: 1px solid #fff3; border-radius: 7px; background: #2c2c2e; color: #f2f2f7; font-size: 13px; font-weight: 600; touch-action: manipulation; }
-#keysBar button[aria-pressed="true"] { background: #2563eb; }
+#keysBar button[aria-pressed="true"] { background: #0f6b57; }
 #keysBar button:active { background: #48484a; }
 #keysRow { display: flex; gap: 4px; min-width: 0; flex: 1; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
 #sheet { position: absolute; inset: 0; z-index: 8; display: flex; align-items: flex-end; justify-content: center; background: #0006; }
@@ -132,7 +132,7 @@ main button.quiet, button.quiet { background: #8883; color: inherit; }
 #sheetClose { display: grid; place-items: center; width: 40px; height: 40px; padding: 0; border-radius: 50%; background: #8883; color: inherit; }
 #modes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 #modes button { display: grid; gap: 4px; align-content: start; padding: 10px 12px; text-align: left; background: #8882; color: inherit; border: 1px solid #8884; }
-#modes button[aria-checked="true"] { border-color: #2563eb; background: #2563eb22; box-shadow: inset 0 0 0 1px #2563eb; }
+#modes button[aria-checked="true"] { border-color: #0f6b57; background: #1a7a6333; box-shadow: inset 0 0 0 1px #0f6b57; }
 #modes span, #sheetCard label span span { font-size: .8rem; opacity: .75; }
 #sheetCard ul { list-style: none; margin: 10px 0 0; padding: 0; border: 1px solid #8884; border-radius: 10px; }
 #sheetCard li { display: flex; justify-content: space-between; gap: 12px; padding: 8px 12px; font-size: .85rem; }
@@ -154,7 +154,7 @@ main button.quiet, button.quiet { background: #8883; color: inherit; }
 #chatEmpty { opacity: .7; }
 #chatLines { flex: 1; min-height: 0; overflow-y: auto; list-style: none; margin: 8px 0; padding: 0; }
 #chatLines li { max-width: 85%; width: fit-content; margin: 0 0 8px; padding: 6px 10px; border-radius: 10px; background: #8883; }
-#chatLines .mine { margin-left: auto; background: #2563eb; color: #fff; }
+#chatLines .mine { margin-left: auto; background: #0f6b57; color: #fff; }
 #chatLines .failed { background: #b91c1c; }
 #chatLines p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 #chatLines small { opacity: .7; font-size: .7rem; }
