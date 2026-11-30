@@ -20,5 +20,6 @@ QtObject {
     function openManager() {}
     function firewallWanted() { return firewall }
     function openFirewall() {}
-    function notify(title, text, ms) {}
+    property string notified: ""
+    function notify(title, text, ms) { notified = title + " " + text }
 }

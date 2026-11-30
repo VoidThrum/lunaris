@@ -61,6 +61,10 @@ pub struct Controller(Mutex<Control>);
 #[derive(Default)]
 struct Control {
     holder: Option<Holder>,
+    /// Whose turn it is: another number for another device. And the device
+    /// that had control last.
+    turn: u64,
+    last_device: String,
     /// Open connection -> its device.
     open: HashMap<String, String>,
     /// The connection the person here is being asked about.
@@ -185,6 +189,10 @@ impl Controller {
             }
             None => None,
         };
+        if control.last_device != device {
+            control.last_device = device.into();
+            control.turn += 1;
+        }
         control.holder = Some(Holder { device: device.into(), conn: conn.into(), tx: tx.clone(), close: None });
         Ok(replaced)
     }
@@ -200,9 +208,17 @@ impl Controller {
         }
     }
 
-    /// To the browser in control, if there is one.
-    pub fn tell(&self, message: SignalingMessage) -> bool {
-        self.lock().holder.as_ref().is_some_and(|h| h.tx.send(message).is_ok())
+    /// To the browser in control, if it still is `turn`'s device: what was
+    /// written to one must not reach another that came in between.
+    pub fn tell(&self, turn: u64, message: SignalingMessage) -> bool {
+        let control = self.lock();
+        control.turn == turn && control.holder.as_ref().is_some_and(|h| h.tx.send(message).is_ok())
+    }
+
+    /// Whose turn it is now (0: nobody's).
+    pub fn turn(&self) -> u64 {
+        let control = self.lock();
+        if control.holder.is_some() { control.turn } else { 0 }
     }
 
     /// The device in control, for the person at this computer.
@@ -1359,7 +1375,7 @@ mod tests {
         let (mut wa, mut wb) = (s.socket(&ca).await, s.socket(&cb).await);
         let status = |v: Option<SignalingMessage>| match v { Some(SignalingMessage::ChatSent { status, .. }) => status, other => format!("{other:?}") };
         // Nobody is in control yet.
-        assert!(answer(&s.web, Request::Chat { text: "hi".into() })["error"].is_string());
+        assert!(answer(&s.web, Request::Chat { text: "hi".into(), to: s.web.controller.turn() })["error"].is_string());
         say(&mut wa, chat("a-1", "not yet")).await;
         assert_eq!(status(told(&mut wa).await), "refused");
         say(&mut wa, request_session()).await;
@@ -1377,11 +1393,21 @@ mod tests {
         assert_eq!((lines["lines"][0]["text"].as_str(), lines["lines"][0]["here"].as_bool()), (Some("<b>hello</b>"), Some(false)));
         assert_eq!(answer(&s.web, Request::Status)["chat"], 1);
         // Back: to the one in control only.
-        assert_eq!(answer(&s.web, Request::Chat { text: " hello there ".into() })["ok"], true);
+        assert_eq!(answer(&s.web, Request::Chat { text: " hello there ".into(), to: s.web.controller.turn() })["ok"], true);
         assert!(matches!(told(&mut wa).await, Some(SignalingMessage::Chat { text, id, .. }) if text == "hello there" && id.is_empty()));
         assert!(told(&mut wb).await.is_none());
         assert_eq!(answer(&s.web, Request::ChatLines { after: 1 })["lines"][0]["here"], true);
-        assert!(answer(&s.web, Request::Chat { text: " ".into() })["error"].is_string());
+        // Written to the first, sent when a second has taken its place.
+        let to_a = s.web.controller.turn();
+        s.web.controller.lock().holder = None;
+        assert!(answer(&s.web, Request::Chat { text: "x".into(), to: to_a })["error"].is_string(), "gone");
+        say(&mut wb, request_session()).await;
+        assert!(hears(&mut s.inbound).await.is_some());
+        assert_ne!(s.web.controller.turn(), to_a);
+        assert!(answer(&s.web, Request::Chat { text: "for a".into(), to: to_a })["error"].is_string());
+        assert!(told(&mut wb).await.is_none());
+        assert_eq!(answer(&s.web, Request::Status)["chat_with"], s.web.controller.turn());
+        assert!(answer(&s.web, Request::Chat { text: " ".into(), to: s.web.controller.turn() })["error"].is_string());
     }
 
     /// A browser that takes nothing must not put its own end off.

@@ -105,20 +105,26 @@ TestCase {
 
     function test_theChat() {
         verify(!button("chatText") || !button("chatText").visible);
-        ready({ controlled_by: "Chrome (Android)", chat: 1 });
+        ready({ controlled_by: "Chrome (Android)", chat: 1, chat_with: 7 });
         tryVerify(() => last() && last().cmd === "chat_lines" && last().after === 0);
         bridge.answer("chat_lines", { lines: [{ seq: 1, here: false, from: "Chrome (Android)", text: "<b>hi</b>" }] });
         tryCompare(window, "chatCount", 1);
         compare(window.chatSeen, 1);
+        verify(bridge.notified.indexOf("Chrome (Android)") >= 0 && bridge.notified.indexOf("<b>") < 0);
         tryVerify(() => button("chatText").visible);
         button("chatText").text = "hello";
         button("chatSend").clicked();
-        compare(last().cmd, "chat"); compare(last().text, "hello");
-        // Not lost when it could not be sent.
-        bridge.answer("chat", { error: "nobody is connected" });
+        compare(last().cmd, "chat"); compare(last().text, "hello"); compare(last().to, 7);
+        // Another device has control by then: not sent to it, and not lost.
+        ready({ controlled_by: "Edge", chat: 1, chat_with: 8 });
+        tryVerify(() => window.state.chat_with === 8);
+        button("chatSend").clicked();
+        compare(last().to, 7);
+        bridge.answer("chat", { error: "not connected any more" });
         tryVerify(() => window.problem !== "");
         compare(button("chatText").text, "hello");
         button("chatSend").clicked();
+        compare(last().to, 8);
         bridge.answer("chat", { ok: true });
         tryCompare(button("chatText"), "text", "");
         // The agent started again: its numbers begin anew.

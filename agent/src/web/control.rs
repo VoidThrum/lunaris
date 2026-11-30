@@ -48,8 +48,9 @@ pub enum Request {
     NewPassword,
     /// Clipboard sharing.
     Clipboard { on: bool },
-    /// A line of the chat, to the browser in control.
-    Chat { text: String },
+    /// A line of the chat, to the browser in control, if it is the one that
+    /// `Status` named in `chat_with`.
+    Chat { text: String, to: u64 },
     /// The chat's lines after number `after`.
     ChatLines { after: u64 },
     /// Ends what is open now; the device has to sign in again.
@@ -145,15 +146,15 @@ pub fn answer(web: &Web, request: Request) -> Value {
             }
         }
         Request::Clipboard { on } => done(clipboard(web, on)),
-        Request::Chat { text } => match super::chat::clean(&text) {
+        Request::Chat { text, to } => match super::chat::clean(&text) {
             None => json!({ "error": "nothing to send, or too long" }),
             Some(text) => {
                 let message = common::SignalingMessage::Chat { target_id: "this".into(), id: String::new(), text: text.clone() };
-                if web.controller.tell(message) {
+                if web.controller.tell(to, message) {
                     web.chat.from_here(&text);
                     json!({ "ok": true })
                 } else {
-                    json!({ "error": "nobody is connected" })
+                    json!({ "error": "not connected any more" })
                 }
             }
         },
@@ -169,7 +170,7 @@ pub fn answer(web: &Web, request: Request) -> Value {
             let controlled_by = web.controller.device().map(|id| known.iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or(id));
             let devices: Vec<Value> = known.iter().map(|d| json!({ "id": d.id, "name": d.name, "last_used": d.last_used })).collect();
             let addresses = web.addresses.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            json!({ "password": web.access.has_password(), "chat": web.chat.last(), "clipboard": web.clipboard.load(std::sync::atomic::Ordering::Relaxed), "controlled_by": controlled_by, "addresses": addresses, "devices": devices, "pending": web.access.pending(now), "open": web.access.pairing_open(now) || web.access.link_open(now) })
+            json!({ "password": web.access.has_password(), "chat": web.chat.last(), "chat_with": web.controller.turn(), "clipboard": web.clipboard.load(std::sync::atomic::Ordering::Relaxed), "controlled_by": controlled_by, "addresses": addresses, "devices": devices, "pending": web.access.pending(now), "open": web.access.pairing_open(now) || web.access.link_open(now) })
         },
     }
 }

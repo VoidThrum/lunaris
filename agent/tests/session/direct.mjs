@@ -118,7 +118,7 @@ await sleep(400); const lines1 = (await ctl({ cmd: 'chat_lines', after: 0 })).li
 check('chat: arrives at the computer', lines1.length === 1 && lines1[0].text === 'xin chào <b>' && !lines1[0].here, JSON.stringify(lines1));
 check('chat: nobody is at the window there, and that is said', await until(`document.getElementById('chatNote').textContent!==''`, 3), await text('chatNote'));
 await ev(`document.getElementById('chatClose').click()`);
-await ctl({ cmd: 'chat', text: '<i>hello</i>' });
+await ctl({ cmd: 'chat', text: '<i>hello</i>', to: (await ctl({ cmd: 'status' })).chat_with });
 check('chat: an answer is shown as unread, as text', await until(`document.querySelector('#chatButton .unread').textContent==='1'`, 3) && await ev(`!document.querySelector('#chatLines i') && document.getElementById('chatLines').textContent.includes('<i>hello</i>')`));
 const typedBefore = readFileSync(`${H}/events`, 'utf8').split('\n').length;
 await ev(`document.getElementById('chatButton').click()`); await ev(`document.getElementById('chatText').focus()`);

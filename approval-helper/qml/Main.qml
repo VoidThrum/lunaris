@@ -53,17 +53,18 @@ ApplicationWindow {
         bridge.control(JSON.stringify(request));
     }
     function parse(text) { try { return JSON.parse(text) } catch (e) { return null } }
-    /// Lines of the chat. New ones of the other side bring the window up, but
+    /// Lines of the chat. (A notification says only whom they are from: some
+    /// desktops take its text for markup.) New ones of the other side bring the window up, but
     /// do not take the keyboard from whoever types elsewhere.
     function gotLines(lines) {
         var news = "";
         for (var i = 0; i < lines.length; i++) {
             chatLines.append({ here: lines[i].here, from: lines[i].from, said: lines[i].text });
             chatSeen = Math.max(chatSeen, lines[i].seq);
-            if (!lines[i].here) news = lines[i].text;
+            if (!lines[i].here) news = lines[i].from;
         }
         while (chatLines.count > 200) chatLines.remove(0);
-        if (news !== "") { if (!visible) show(); raise(); bridge.notify(t("Message", "Tin nhắn"), news, 6000) }
+        if (news !== "") { if (!visible) show(); raise(); bridge.notify(t("New message", "Tin nhắn mới"), news, 6000) }
     }
     function bringUp() { show(); raise(); requestActivate() }
     function copy(text, what) { clipText.text = text; clipText.selectAll(); clipText.copy(); clipText.text = ""; copied = what }
@@ -80,7 +81,7 @@ ApplicationWindow {
         if (error.indexOf("the password needs") === 0) return "Mật khẩu cần ít nhất 12 ký tự.";
         if (error.indexOf("too many paired devices") === 0) return "Đã đủ số thiết bị. Xóa bớt rồi thêm.";
         if (error.indexOf("this computer has no address") === 0) return "Máy này chưa có mạng LAN hoặc VPN.";
-        if (error === "nobody is connected") return "Không có ai đang kết nối.";
+        if (error === "not connected any more") return "Chưa gửi: thiết bị đó không còn điều khiển nữa. Bấm Gửi lần nữa nếu muốn nhắn cho thiết bị đang điều khiển.";
         if (error.indexOf("nothing to send") === 0) return "Tin nhắn trống hoặc dài quá.";
         if (error.indexOf("links do not work") === 0) return "Link chưa dùng được trên máy này. Dùng \"Cách khác\".";
         if (error === "not running" || error === "not served") return "PhoLink chưa chạy trên máy này.";
@@ -126,6 +127,7 @@ ApplicationWindow {
                 r = r.answer;
                 if (asked === window.waitingFor) window.waitingFor = "";
                 if (asked === "chat_lines") { window.chatAsked = false; window.gotLines(r.lines || []); return }
+                if (r.error && asked === "chat") chatText.to = window.state.chat_with || 0;
                 if (r.error) { window.problem = window.said(r.error); if (asked === "new_password") window.inviteNext = false }
                 else if (asked === "answer") { window.leave(); if (window.secret !== "") window.step = "added" }
                 else if (asked === "invite") { window.step = "invite"; window.link = r.link; window.copy(r.link, "link") }
@@ -260,8 +262,11 @@ ApplicationWindow {
                 RowLayout {
                     visible: !!window.state.controlled_by
                     Layout.fillWidth: true
-                    TextField { id: chatText; objectName: "chatText"; Layout.fillWidth: true; maximumLength: 1000; placeholderText: window.t("Write a message", "Viết tin nhắn"); onAccepted: if (text.trim() !== "") window.ask({ cmd: "chat", text: text }) }
-                    Press { objectName: "chatSend"; text: window.t("Send", "Gửi"); enabled: chatText.text.trim() !== ""; onClicked: window.ask({ cmd: "chat", text: chatText.text }) }
+                    TextField { id: chatText; objectName: "chatText"; Layout.fillWidth: true; maximumLength: 1000; placeholderText: window.t("Write a message", "Viết tin nhắn"); property int to: 0
+                        // Whom it is for: who is there when it is begun.
+                        onTextChanged: if (text === "") to = 0; else if (to === 0) to = window.state.chat_with || 0
+                        onAccepted: if (text.trim() !== "") window.ask({ cmd: "chat", text: text, to: to }) }
+                    Press { objectName: "chatSend"; text: window.t("Send", "Gửi"); enabled: chatText.text.trim() !== ""; onClicked: window.ask({ cmd: "chat", text: chatText.text, to: chatText.to }) }
                 }
             }
 
