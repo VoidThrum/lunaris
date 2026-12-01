@@ -70,7 +70,16 @@ await ev(`document.getElementById('password').value=${JSON.stringify(pw)};docume
 check('again', await until(PICTURE));
 await ctl({ cmd: 'disconnect' }); await until(`document.getElementById('session').hidden && ${on('login')}`);
 const { id } = (await ctl({ cmd: 'devices' })).devices[0];
-await ctl({ cmd: 'terminal_allow', id, mode: 'always' }); await ctl({ cmd: 'passkey_allow', id, on: true });
+click(...Array(8).fill('240,500,5')); await win('w-allows');
+await ctl({ cmd: 'terminal_allow', id, mode: 'ask' }); await open(`${SITE}/pholink/`); await until(`document.querySelectorAll('#computers li').length===1`);
+await ev(`document.querySelector('#computers button').click()`); await until(on('login'));
+await ev(`document.getElementById('password').value=${JSON.stringify(pw)};document.getElementById('login').requestSubmit()`);
+check('to be asked', await until(PICTURE)); await sleep(2500); await shot('phone-bar');
+const at = await ev(`(()=>{const r=document.getElementById('phoneTerminal').getBoundingClientRect();return [r.x,r.y,r.width,r.height].map(Math.round)})()`); writeFileSync(`${H}/bar.json`, JSON.stringify(at));
+await ev(`document.getElementById('phoneTerminal').click()`); await sleep(2500); await shot('phone-asking');
+execSync(`ffmpeg -loglevel error -y -f x11grab -video_size 520x960 -i :97 -frames:v 1 ${H}/w-ask.png`);
+await ctl({ cmd: 'disconnect' }); await until(`document.getElementById('session').hidden && ${on('login')}`); await sleep(500);
+click(...Array(12).fill('240,500,4')); await ctl({ cmd: 'terminal_allow', id, mode: 'always' }); await ctl({ cmd: 'passkey_allow', id, on: true });
 await open(`${SITE}/pholink/`); await until(`document.querySelectorAll('#computers li').length===1`);
 await ev(`document.querySelector('#computers button').click()`); await until(on('rememberLine')); await sleep(400); await shot('phone-remember');
 await ev(`document.getElementById('password').value=${JSON.stringify(pw)};document.getElementById('login').requestSubmit()`);

@@ -76,9 +76,23 @@ The pictures are of an emulated phone and an example computer ([how they are mad
 
 ### A terminal in the browser (Linux)
 
-A device can open a shell of the controlled computer as text, which is easier to use on a phone than the picture of a terminal window. It is off for every device. To allow it, open PhoLink on the controlled computer and choose "Ask each time" or "Always" for that device in the list. You can only allow more while nobody is in control. "Always" also works while nobody is at the computer, so use it for your own devices.
+A device can open a shell of the controlled computer as text, which is easier to use on a phone than the picture of a terminal window. It is off for every device.
 
-<img src="docs/images/12-terminal.png" width="220" alt="A terminal on a phone"> <img src="docs/images/13-terminal-window.png" width="300" alt="The window while a terminal is open">
+1. On the controlled computer, open PhoLink and find the device in the list. Beside "Terminal", choose "ask each time" or "always" and confirm. You can only allow more while nobody is in control. "Always" also works while nobody is at the computer, so use it for your own devices.
+
+   <img src="docs/images/17-terminal-allow.png" width="300" alt="The device in the list, with the terminal choices off, ask each time and always">
+
+2. On the other device, connect as usual and press the terminal button in the bar.
+
+   <img src="docs/images/18-terminal-button.png" width="300" alt="The bar on a phone, with a ring around the terminal button">
+
+3. If you chose "ask each time", the controlled computer asks. Click "Accept" there with the mouse within 30 seconds. With "always" nothing is asked.
+
+   <img src="docs/images/20-terminal-waiting.png" width="220" alt="The phone waits for the terminal to be allowed"> <img src="docs/images/19-terminal-ask.png" width="300" alt="The window asks whether to allow the terminal">
+
+4. Type in the terminal. The row at the bottom has the keys a phone lacks, and "Compose" lets you write a whole text before you send it. "Close" only hides the terminal; "End" ends the shell.
+
+   <img src="docs/images/12-terminal.png" width="220" alt="A terminal on a phone"> <img src="docs/images/13-terminal-window.png" width="300" alt="The window while a terminal is open">
 
 It is an ordinary shell of the user PhoLink runs as. You can run any program in it. PhoLink does not read or type anything there by itself, and knows nothing of what you run.
 
