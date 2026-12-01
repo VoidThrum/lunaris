@@ -30,7 +30,6 @@ Every code change starts from CodeGraph: it shows callers, callees and routes th
 ## What CodeGraph does not see
 
 - QML, shell, PowerShell, NSIS, CSS, HTML, `Cargo.toml`: Read and grep them, after a CodeGraph look at the code that uses them.
-- The `lunaris-media` crate (capture, encoders, `InputInjector`): its source is in cargo's checkout, see lunaris-media.
 - String contracts: JSON keys, data channel labels. Also `git grep` the string.
 - `cfg(target_os)` code: indexed, but this machine compiles only its own.
 

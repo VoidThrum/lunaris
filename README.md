@@ -254,7 +254,7 @@ For Linux, run `scripts/packaging/linux/build-packages.sh <output dir>` in an `u
 |---|---|
 | Original project | [Lunaris](https://github.com/collyn/lunaris) |
 | Original author | Nguyen Tien Huy ([@collyn](https://github.com/collyn)) |
-| Capture and encoding | [lunaris-media](https://github.com/collyn/lunaris-media), same author, used unmodified |
+| Capture and encoding | [lunaris-media](https://github.com/collyn/lunaris-media), same author, revision `1dc3e66` (GPL-3.0-or-later), kept in [media](media) with security fixes ([what was changed](media/PHOLINK.md)) |
 | Forked from | Lunaris 0.8.10, commit [`6f588f2`](https://github.com/collyn/lunaris/commit/6f588f20d3977396477e33369c940fcff698a624), modified since 2026-11-29 |
 | Fork by | [VoidThrum](https://github.com/VoidThrum), with the help of an AI assistant |
 | License | GPL-3.0-or-later, the same as the original: [LICENSE](LICENSE) |

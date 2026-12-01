@@ -5,13 +5,9 @@ description: Use when working on screen capture, encoders, codecs, bitrate, fram
 
 # Picture, sound and injected input
 
-The code is in two places. The agent: `bridge.rs`, `media_hub.rs`, `video/`. The crate `lunaris-media`: a git dependency pinned in `Cargo.lock`, NOT in this repository. Find its source with:
+The code is in two places. The agent: `bridge.rs`, `media_hub.rs`, `video/`. The crate `lunaris-media`: in `media/` (a copy of `1dc3e66`, GPL; not a workspace member, so `Cargo.lock` stays small). Note what is changed in `media/PHOLINK.md`. Later upstream revisions are AGPL: never copy from them without the user's decision. Never in a folder named `vendor`: CodeGraph skips those.
 
-```bash
-ls -d ~/.cargo/git/checkouts/lunaris-media-*/*/
-```
-
-Read it there, never edit it there (cargo overwrites it). A change needs a fork of the crate and the user's decision. CodeGraph does not index it.
+Its tests: copy `Cargo.lock` to `media/`, `cargo test --manifest-path media/Cargo.toml --lib --no-run`, remove it again; run the program in bwrap without /dev and /run, then `media/tests/x11.sh <program>`.
 
 ## Chain
 

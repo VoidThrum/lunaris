@@ -4,8 +4,9 @@ PhoLink is free software under the GNU General Public License v3.0 or
 later (`GPL-3.0-or-later`, see `LICENSE`), a modified version of Lunaris,
 Copyright (c) collyn and contributors (https://github.com/collyn/lunaris). Its
 corresponding source code is the PhoLink repository
-(https://github.com/VoidThrum/pholink), plus
-https://github.com/collyn/lunaris-media at the revision pinned in `Cargo.lock`.
+(https://github.com/VoidThrum/pholink). It has a modified copy of
+https://github.com/collyn/lunaris-media (same author, GPL-3.0-or-later, revision
+1dc3e66) in `media`; `media/PHOLINK.md` says what was changed.
 
 The packages also contain the components below. All are GPL-3.0-compatible;
 nothing "nonfree" is included.

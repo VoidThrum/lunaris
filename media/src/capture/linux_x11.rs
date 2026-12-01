@@ -12,6 +12,7 @@
 //! | XShmGetImage | None (reuse)  | Minimal             | 0 (shared) |
 
 use std::ptr;
+use std::sync::atomic::{AtomicU32, Ordering};
 use x11::xlib;
 use x11::xshm;
 
@@ -19,6 +20,46 @@ use crate::capture::gpu_buffer::GpuBuffer;
 use crate::capture::{CapturedFrame, ScreenCapture};
 use crate::error::MediaError;
 use crate::types::*;
+
+/// X errors while `attached` looks (PhoLink).
+static X_ERRORS: AtomicU32 = AtomicU32::new(0);
+
+unsafe extern "C" fn counted(_: *mut xlib::Display, _: *mut xlib::XErrorEvent) -> libc::c_int {
+    X_ERRORS.fetch_add(1, Ordering::Relaxed);
+    0
+}
+
+/// XShmAttach, and whether the server has anything against it: that comes as
+/// an error, later. (Otherwise X errors are for the program's own handler.)
+unsafe fn attached(display: *mut xlib::Display, info: &mut xshm::XShmSegmentInfo) -> bool {
+    xlib::XSync(display, xlib::False);
+    let before = X_ERRORS.load(Ordering::Relaxed);
+    let handler = xlib::XSetErrorHandler(Some(counted));
+    let ok = xshm::XShmAttach(display, info) != 0;
+    xlib::XSync(display, xlib::False);
+    xlib::XSetErrorHandler(handler);
+    ok && X_ERRORS.load(Ordering::Relaxed) == before
+}
+
+/// Where the part of the screen that is asked for (`at`, `size`) lies on a
+/// screen of `root`: that of it which there is. None: nothing.
+fn on_screen(at: (i32, i32), size: (u32, u32), root: (u32, u32)) -> Option<(u32, u32)> {
+    let along = |at: i32, size: u32, root: u32| u32::try_from(at).ok().and_then(|at| root.checked_sub(at)).map(|left| left.min(size)).filter(|n| *n > 0);
+    Some((along(at.0, size.0, root.0)?, along(at.1, size.1, root.1)?))
+}
+
+/// The rows of a grabbed picture in the one that was asked for; black where
+/// the screen has nothing.
+fn placed(src: &[u8], stride: usize, grab: (u32, u32), size: (u32, u32)) -> Vec<u8> {
+    let (row, wide) = (grab.0.min(size.0) as usize * 4, size.0 as usize * 4);
+    let mut out = vec![0; wide * size.1 as usize];
+    for (from, to) in src.chunks(stride).zip(out.chunks_mut(wide.max(1))).take(grab.1.min(size.1) as usize) {
+        if from.len() >= row {
+            to[..row].copy_from_slice(&from[..row]);
+        }
+    }
+    out
+}
 
 /// X11-based screen capture backend using XShm for zero-copy shared memory.
 pub struct X11Capture {
@@ -37,6 +78,10 @@ pub struct X11Capture {
     shm_image: *mut xlib::XImage,
     /// Whether XShm was successfully initialized.
     shm_active: bool,
+    /// What of the picture the screen has: that much is grabbed.
+    grab: (u32, u32),
+    /// XShm did not work: not tried again at every size.
+    shm_failed: bool,
     /// Fallback: reusable BGRA buffer for non-XShm path.
     bgra_buffer: Vec<u8>,
 }
@@ -86,6 +131,8 @@ impl X11Capture {
             shm_info: unsafe { std::mem::zeroed() },
             shm_image: ptr::null_mut(),
             shm_active: false,
+            grab: (0, 0),
+            shm_failed: false,
             bgra_buffer: Vec::new(),
         })
     }
@@ -114,8 +161,8 @@ impl X11Capture {
                 xlib::ZPixmap,
                 ptr::null_mut(),
                 &mut self.shm_info,
-                self.width,
-                self.height,
+                self.grab.0,
+                self.grab.1,
             )
         };
 
@@ -124,15 +171,22 @@ impl X11Capture {
             return false;
         }
 
+        if !Self::four_bytes(image) {
+            log::warn!("The screen's pixels are not of 32 bits: no XShm");
+            unsafe { xlib::XDestroyImage(image) };
+            return false;
+        }
+
         // Calculate shared memory size
-        let image_size = unsafe { (*image).bytes_per_line * (*image).height };
+        let image_size = unsafe { (*image).bytes_per_line as usize * (*image).height as usize };
 
         // Create shared memory segment
         let shmid = unsafe {
             libc::shmget(
                 libc::IPC_PRIVATE,
-                image_size as usize,
-                libc::IPC_CREAT | 0o777,
+                image_size,
+                // PhoLink: the picture of the screen is nobody else's to read.
+                libc::IPC_CREAT | 0o600,
             )
         };
 
@@ -165,12 +219,12 @@ impl X11Capture {
         }
 
         // Attach to X server
-        let attached = unsafe { xshm::XShmAttach(self.display, &mut self.shm_info) };
-        if attached == 0 {
+        if !unsafe { attached(self.display, &mut self.shm_info) } {
             log::warn!("XShmAttach failed, falling back to XGetImage");
             unsafe {
                 libc::shmdt(shmaddr);
                 libc::shmctl(shmid, libc::IPC_RMID, ptr::null_mut());
+                (*image).data = ptr::null_mut();
                 xlib::XDestroyImage(image);
             }
             return false;
@@ -186,8 +240,8 @@ impl X11Capture {
 
         log::info!(
             "XShm initialized: {}x{} depth={} shm_size={}MB",
-            self.width,
-            self.height,
+            self.grab.0,
+            self.grab.1,
             depth,
             image_size / (1024 * 1024)
         );
@@ -223,9 +277,7 @@ impl X11Capture {
 
     /// Capture using XShm (fast path — no per-frame allocation, no X round-trip).
     fn capture_shm(&mut self) -> Result<CapturedFrame, MediaError> {
-        let data_len = (self.width * self.height * 4) as usize;
-
-        {
+        let data = {
             let _lock = crate::X11_MUTEX.lock().unwrap();
 
             // XShmGetImage captures directly into shared memory — no allocation
@@ -243,126 +295,80 @@ impl X11Capture {
             if result == 0 {
                 return Err(MediaError::CaptureError("XShmGetImage failed".into()));
             }
-
-            // Draw cursor directly onto the shared memory buffer
-            let bgra_slice = unsafe {
-                std::slice::from_raw_parts_mut(self.shm_info.shmaddr as *mut u8, data_len)
-            };
-            if crate::capture::should_embed_host_cursor() {
-                unsafe {
-                    draw_cursor(
-                        self.display,
-                        self.root,
-                        bgra_slice,
-                        self.width,
-                        self.height,
-                        self.capture_x,
-                        self.capture_y,
-                    );
-                }
-            }
-        }
-        // Lock released — input injection can proceed immediately
-
-        // Copy from shared memory into reusable buffer (single memcpy, no allocation).
-        // We must copy because the shm buffer will be overwritten next frame.
-        self.bgra_buffer.resize(data_len, 0);
-        unsafe {
-            ptr::copy_nonoverlapping(
-                self.shm_info.shmaddr as *const u8,
-                self.bgra_buffer.as_mut_ptr(),
-                data_len,
-            );
-        }
-
-        // Swap buffer out to avoid clone (zero-copy handoff to encoder)
-        let frame_data = std::mem::take(&mut self.bgra_buffer);
-
-        let timestamp_us = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_micros() as u64;
-
-        Ok(CapturedFrame {
-            buffer: GpuBuffer::CpuBuffer {
-                data: frame_data,
-                stride: self.width * 4,
-                format: PixelFormat::BGRA,
-                width: self.width,
-                height: self.height,
-            },
-            timestamp_us,
-            width: self.width,
-            height: self.height,
-            format: PixelFormat::BGRA,
-            is_new_frame: true,
-            cursor: None,
-        })
+            // SAFETY: `init_shm` made the segment of this size, for an image
+            // of four bytes a pixel.
+            unsafe { self.copied(self.shm_image) }
+        };
+        Ok(self.frame(data))
     }
 
     /// Capture using XGetImage (slow fallback).
     fn capture_xgetimage(&mut self) -> Result<CapturedFrame, MediaError> {
-        let image = {
+        let data = {
             let _lock = crate::X11_MUTEX.lock().unwrap();
-            let img = unsafe {
+            let image = unsafe {
                 xlib::XGetImage(
                     self.display,
                     self.root,
                     self.capture_x,
                     self.capture_y,
-                    self.width,
-                    self.height,
+                    self.grab.0,
+                    self.grab.1,
                     xlib::XAllPlanes(),
                     xlib::ZPixmap,
                 )
             };
-
-            if !img.is_null() {
-                let data_len = (self.width * self.height * 4) as usize;
-                let bgra_slice =
-                    unsafe { std::slice::from_raw_parts_mut((*img).data as *mut u8, data_len) };
-                if crate::capture::should_embed_host_cursor() {
-                    unsafe {
-                        draw_cursor(
-                            self.display,
-                            self.root,
-                            bgra_slice,
-                            self.width,
-                            self.height,
-                            self.capture_x,
-                            self.capture_y,
-                        );
-                    }
-                }
+            if image.is_null() {
+                return Err(MediaError::CaptureError("XGetImage returned NULL".into()));
             }
-            img
+            if !Self::four_bytes(image) {
+                unsafe { xlib::XDestroyImage(image) };
+                return Err(MediaError::CaptureError("the screen's pixels are not of 32 bits".into()));
+            }
+            // SAFETY: Xlib made an image of this size, of four bytes a pixel.
+            let data = unsafe { self.copied(image) };
+            unsafe { xlib::XDestroyImage(image) };
+            data
         };
+        Ok(self.frame(data))
+    }
 
-        if image.is_null() {
-            return Err(MediaError::CaptureError("XGetImage returned NULL".into()));
+    /// Whether a pixel is four bytes, as all that follows takes it to be.
+    fn four_bytes(image: *mut xlib::XImage) -> bool {
+        let i = unsafe { &*image };
+        i.bits_per_pixel == 32 && i.width > 0 && i.height > 0 && i.bytes_per_line as usize >= i.width as usize * 4
+    }
+
+    /// The picture in `image`, with the pointer where that is wanted.
+    ///
+    /// # Safety
+    /// `image` passed `four_bytes`, and its data has all of its lines.
+    unsafe fn copied(&mut self, image: *mut xlib::XImage) -> Vec<u8> {
+        let i = &*image;
+        let stride = i.bytes_per_line as usize;
+        let src = std::slice::from_raw_parts_mut(i.data as *mut u8, stride * i.height as usize);
+        let grab = (i.width as u32, i.height as u32);
+        if crate::capture::should_embed_host_cursor() && stride == grab.0 as usize * 4 {
+            draw_cursor(self.display, self.root, src, grab.0, grab.1, self.capture_x, self.capture_y);
         }
-
-        let data_len = (self.width * self.height * 4) as usize;
-        self.bgra_buffer.resize(data_len, 0);
-        unsafe {
-            let src = (*image).data as *const u8;
-            ptr::copy_nonoverlapping(src, self.bgra_buffer.as_mut_ptr(), data_len);
+        if grab == (self.width, self.height) && stride == self.width as usize * 4 {
+            let mut data = std::mem::take(&mut self.bgra_buffer);
+            data.clear();
+            data.extend_from_slice(src);
+            data
+        } else {
+            placed(src, stride, grab, (self.width, self.height))
         }
+    }
 
-        unsafe {
-            xlib::XDestroyImage(image);
-        }
-
-        let frame_data = std::mem::take(&mut self.bgra_buffer);
-
+    fn frame(&self, data: Vec<u8>) -> CapturedFrame {
         let timestamp_us = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
             .as_micros() as u64;
-
-        Ok(CapturedFrame {
+        CapturedFrame {
             buffer: GpuBuffer::CpuBuffer {
-                data: frame_data,
+                data,
                 stride: self.width * 4,
                 format: PixelFormat::BGRA,
                 width: self.width,
@@ -374,7 +380,27 @@ impl X11Capture {
             format: PixelFormat::BGRA,
             is_new_frame: true,
             cursor: None,
-        })
+        }
+    }
+
+    /// As much as the screen has now: it may have been made smaller. False:
+    /// nothing of what is asked for is on it.
+    fn fit(&mut self) -> bool {
+        let root = {
+            let _lock = crate::X11_MUTEX.lock().unwrap();
+            let (mut window, mut x, mut y, mut w, mut h, mut border, mut depth) = (0, 0, 0, 0, 0, 0, 0);
+            let ok = unsafe { xlib::XGetGeometry(self.display, self.root, &mut window, &mut x, &mut y, &mut w, &mut h, &mut border, &mut depth) };
+            if ok == 0 { (0, 0) } else { (w, h) }
+        };
+        let Some(grab) = on_screen((self.capture_x, self.capture_y), (self.width, self.height), root) else { return false };
+        if grab != self.grab {
+            self.cleanup_shm();
+            self.grab = grab;
+        }
+        if !self.shm_active && !self.shm_failed {
+            self.shm_failed = !self.init_shm();
+        }
+        true
     }
 
     /// Parses `xrandr --query` output to enumerate connected displays.
@@ -552,11 +578,16 @@ impl ScreenCapture for X11Capture {
             }
         }
 
-        // Try to initialize XShm for fast capture
-        if !self.shm_active {
-            if !self.init_shm() {
-                log::warn!("XShm init failed; will use XGetImage fallback (slower)");
-            }
+        self.cleanup_shm();
+        self.grab = (0, 0);
+        self.shm_failed = false;
+        if !self.fit() {
+            return Err(MediaError::CaptureError("what is asked for is not on the screen".into()));
+        }
+        if self.shm_failed {
+            log::warn!("XShm init failed; will use XGetImage fallback (slower)");
+            // (Said now, not at every frame.)
+            self.capture_xgetimage()?;
         }
 
         self.capturing = true;
@@ -584,6 +615,9 @@ impl ScreenCapture for X11Capture {
         self.last_frame_time = std::time::Instant::now();
         tokio::task::yield_now().await;
 
+        if !self.fit() {
+            return Ok(self.frame(vec![0; self.width as usize * self.height as usize * 4]));
+        }
         // Use XShm fast path if available, otherwise fall back to XGetImage
         if self.shm_active {
             self.capture_shm()
@@ -701,5 +735,43 @@ DP-2 connected 1920x1080+3840+0 (normal left inverted right x axis y axis) 530mm
         assert_eq!(displays[1].height, 1080);
         assert!((displays[1].refresh_rate - 60.0).abs() < 0.01);
         assert!(!displays[1].is_primary);
+    }
+
+    #[test]
+    fn only_what_is_on_the_screen_is_grabbed() {
+        assert_eq!(on_screen((0, 0), (1280, 720), (1280, 720)), Some((1280, 720)));
+        assert_eq!(on_screen((0, 0), (8192, 8192), (1280, 720)), Some((1280, 720)));
+        assert_eq!(on_screen((1920, 0), (1920, 1080), (2560, 1080)), Some((640, 1080)));
+        assert_eq!(on_screen((0, 0), (1, 1), (0, 0)), None);
+        for at in [(1280, 0), (0, 720), (5000, 0), (-1, 0), (0, i32::MIN), (i32::MAX, 0)] {
+            assert_eq!(on_screen(at, (100, 100), (1280, 720)), None, "{at:?}");
+        }
+        let src: Vec<u8> = (0..2 * 12).collect();
+        // Two lines of two pixels, with four bytes after each line.
+        assert_eq!(placed(&src, 12, (2, 2), (3, 3)), [&src[0..8], &[0; 4], &src[12..20], &[0; 16]].concat());
+        assert_eq!(placed(&src, 12, (2, 2), (1, 1)), src[0..4]);
+        assert_eq!(placed(&src, 12, (2, 9), (2, 3)).len(), 24);
+    }
+
+    /// With an X server of its own: tests/x11.sh.
+    #[tokio::test]
+    #[ignore = "needs an X server: tests/x11.sh"]
+    async fn on_a_server() {
+        let number = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u32>().ok());
+        let (w, h) = (number("X11_W").expect("tests/x11.sh"), number("X11_H").unwrap());
+        let mut c = X11Capture::new().unwrap();
+        let started = c.start("default", &StreamConfig { width: w, height: h, fps: 30, ..Default::default() }).await;
+        println!("started {}", started.is_ok());
+        if started.is_err() {
+            return;
+        }
+        for _ in 0..number("X11_FRAMES").unwrap() {
+            let f = c.next_frame().await.unwrap();
+            let GpuBuffer::CpuBuffer { data, .. } = &f.buffer else { panic!() };
+            assert_eq!(data.len(), (w * h * 4) as usize);
+            println!("first {:02x?} last {:02x?} shm {} grab {:?}", &data[..3], &data[data.len() - 4..data.len() - 1], c.shm_active, c.grab);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        println!("to the end");
     }
 }

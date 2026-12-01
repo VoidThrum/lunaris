@@ -934,41 +934,26 @@ fn run_pipewire_loop(
             let offset = chunk.offset as usize;
             let size = chunk.size as usize;
             let stride = chunk.stride as u32;
-            let data: Option<Vec<u8>> = if !spa_data.data.is_null()
-                && offset.saturating_add(size) <= spa_data.maxsize as usize
-            {
-                // MAP_BUFFERS maps MemFd too, so `data` is usually valid.
+            let data: Option<Vec<u8>> = if offset.saturating_add(size) > spa_data.maxsize as usize {
+                None
+            } else if spa_data.type_ == spa::SPA_DATA_MemFd && spa_data.fd >= 0 {
+                // Read, not mapped: where its owner makes it shorter
+                // meanwhile, a mapping would end the program.
+                let data = read_at(spa_data.fd as i32, spa_data.mapoffset as u64 + offset as u64, size);
+                if data.is_none() {
+                    log::warn!("PipeWire: a MemFd could not be read");
+                }
+                data
+            } else if !spa_data.data.is_null() {
                 Some(unsafe {
                     std::slice::from_raw_parts((spa_data.data as *const u8).add(offset), size)
                         .to_vec()
                 })
-            } else if spa_data.type_ == spa::SPA_DATA_MemFd && spa_data.fd >= 0 {
-                let map_size = offset.saturating_add(size);
-                let mapped = unsafe {
-                    libc::mmap(
-                        std::ptr::null_mut(),
-                        map_size,
-                        libc::PROT_READ,
-                        libc::MAP_SHARED,
-                        spa_data.fd as i32,
-                        0,
-                    )
-                };
-                if mapped == libc::MAP_FAILED {
-                    log::warn!("PipeWire: MemFd mmap failed: {}", std::io::Error::last_os_error());
-                    None
-                } else {
-                    let v = unsafe {
-                        std::slice::from_raw_parts((mapped as *const u8).add(offset), size).to_vec()
-                    };
-                    unsafe { libc::munmap(mapped, map_size) };
-                    Some(v)
-                }
             } else {
                 None
             };
 
-            if let Some(data) = data {
+            if let Some(data) = data.and_then(|d| whole(d, stride, width, height)) {
                 let _ = tx.try_send(CapturedFrame {
                     buffer: GpuBuffer::CpuBuffer {
                         data,
@@ -1056,10 +1041,11 @@ fn extract_cursor_meta(
             return None;
         }
         let meta = &*meta_ptr;
-        if meta.data.is_null() || meta.size == 0 {
+        if meta.data.is_null() || (meta.size as usize) < std::mem::size_of::<pipewire::spa::sys::spa_meta_cursor>() {
             return None;
         }
-        let cursor = &*(meta.data as *const pipewire::spa::sys::spa_meta_cursor);
+        // (A copy: the other side can write to it while it is looked at.)
+        let cursor = std::ptr::read_unaligned(meta.data as *const pipewire::spa::sys::spa_meta_cursor);
         // id == 0 means no new cursor data this frame
         if cursor.id == 0 {
             return None;
@@ -1072,44 +1058,26 @@ fn extract_cursor_meta(
 
         // Check if bitmap data is available
         let cursor_meta_size = std::mem::size_of::<pipewire::spa::sys::spa_meta_cursor>() as u32;
-        let image = if cursor.bitmap_offset >= cursor_meta_size {
-            let bitmap_ptr = (meta.data as *const u8).add(cursor.bitmap_offset as usize)
-                as *const pipewire::spa::sys::spa_meta_bitmap;
-            let bitmap = &*bitmap_ptr;
-            let bitmap_meta_size =
-                std::mem::size_of::<pipewire::spa::sys::spa_meta_bitmap>() as u32;
-
-            if bitmap.offset >= bitmap_meta_size
-                && bitmap.size.width > 0
-                && bitmap.size.height > 0
-            {
-                let pixel_data =
-                    (bitmap_ptr as *const u8).add(bitmap.offset as usize);
-                let width = bitmap.size.width;
-                let height = bitmap.size.height;
-                let stride = bitmap.stride as u32;
-                let expected_len = (stride * height) as usize;
-
-                // Convert pixel data to RGBA based on the spa_video_format
-                let rgba = convert_cursor_bitmap_to_rgba(
-                    pixel_data,
-                    expected_len,
-                    bitmap.format,
-                    width,
-                    height,
-                    stride,
-                );
-
-                rgba.map(|data| CursorImage {
+        let header = std::mem::size_of::<pipewire::spa::sys::spa_meta_bitmap>();
+        let size = meta.size as usize;
+        let at = cursor.bitmap_offset as usize;
+        let image = if cursor.bitmap_offset >= cursor_meta_size && at.checked_add(header).is_some_and(|end| end <= size) {
+            let bitmap = std::ptr::read_unaligned(
+                (meta.data as *const u8).add(at) as *const pipewire::spa::sys::spa_meta_bitmap,
+            );
+            let (width, height) = (bitmap.size.width, bitmap.size.height);
+            bitmap_bytes(size, at, header, bitmap.offset, (width, height), bitmap.stride).and_then(|(start, len)| {
+                // SAFETY: `bitmap_bytes` found them inside the meta.
+                let src = std::slice::from_raw_parts((meta.data as *const u8).add(start), len);
+                let rgba = convert_cursor_bitmap_to_rgba(src, bitmap.format, width, height, bitmap.stride as u32);
+                Some(CursorImage {
                     width,
                     height,
                     hotspot_x: hotspot_x.max(0) as u32,
                     hotspot_y: hotspot_y.max(0) as u32,
-                    rgba_data: data,
+                    rgba_data: rgba?,
                 })
-            } else {
-                None
-            }
+            })
         } else {
             None
         };
@@ -1125,21 +1093,60 @@ fn extract_cursor_meta(
     }
 }
 
+/// Where a cursor's pixels lie in a meta of `size` bytes whose bitmap begins
+/// at `at`. None: not in it, or nothing a cursor is.
+fn bitmap_bytes(size: usize, at: usize, header: usize, offset: u32, pixels: (u32, u32), stride: i32) -> Option<(usize, usize)> {
+    let (width, height) = (pixels.0 as usize, pixels.1 as usize);
+    let stride = usize::try_from(stride).ok()?;
+    let fits = (1..=1024).contains(&width) && (1..=1024).contains(&height) && stride >= width * 4 && offset as usize >= header;
+    if !fits {
+        return None;
+    }
+    let start = at.checked_add(offset as usize)?;
+    let len = stride.checked_mul(height)?;
+    (start.checked_add(len)? <= size).then_some((start, len))
+}
+
+/// A picture of these lines, all of them of full length (the encoder copies
+/// `stride * height` bytes; what comes may end with the last line's pixels).
+fn whole(mut data: Vec<u8>, stride: u32, width: u32, height: u32) -> Option<Vec<u8>> {
+    let (stride, row, lines) = (stride as u64, width as u64 * 4, height as u64);
+    if width == 0 || height == 0 || stride < row || (data.len() as u64) < stride * (lines - 1) + row {
+        return None;
+    }
+    data.resize(data.len().max((stride * lines) as usize), 0);
+    Some(data)
+}
+
+/// `len` bytes of a file from `at` on, or nothing.
+fn read_at(fd: i32, at: u64, len: usize) -> Option<Vec<u8>> {
+    let mut data = vec![0u8; len];
+    let mut done = 0;
+    while done < len {
+        let at = libc::off_t::try_from(at.checked_add(done as u64)?).ok()?;
+        // SAFETY: what is left of `data`.
+        let n = unsafe { libc::pread(fd, data[done..].as_mut_ptr().cast(), len - done, at) };
+        match n {
+            1.. => done += n as usize,
+            -1 if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted => {}
+            _ => return None,
+        }
+    }
+    Some(data)
+}
+
 /// Convert cursor bitmap pixel data from a spa_video_format to RGBA.
 fn convert_cursor_bitmap_to_rgba(
-    raw: *const u8,
-    raw_len: usize,
+    src: &[u8],
     format: u32,
     width: u32,
     height: u32,
     stride: u32,
 ) -> Option<Vec<u8>> {
     use pipewire::spa::sys::*;
-    let expected = (stride * height) as usize;
-    if raw_len < expected {
+    if src.len() < stride as usize * height as usize {
         return None;
     }
-    let src = unsafe { std::slice::from_raw_parts(raw, expected) };
     let mut rgba = Vec::with_capacity((width * height * 4) as usize);
 
     for row in 0..height {
@@ -1200,7 +1207,51 @@ fn convert_cursor_bitmap_to_rgba(
 
 #[cfg(test)]
 mod tests {
-    use super::scale_coord;
+    use super::{bitmap_bytes, read_at, scale_coord, whole};
+
+    #[test]
+    fn nothing_outside_of_what_was_given_is_read() {
+        // A meta of 1000 bytes, the bitmap at 28, its header 20 bytes.
+        let at = |offset, pixels, stride| bitmap_bytes(1000, 28, 20, offset, pixels, stride);
+        assert_eq!(at(20, (8, 8), 32), Some((48, 256)));
+        assert_eq!(bitmap_bytes(304, 28, 20, 20, (8, 8), 32), Some((48, 256)));
+        assert_eq!(bitmap_bytes(303, 28, 20, 20, (8, 8), 32), None);
+        for (offset, pixels, stride) in [
+            (19, (8, 8), 32), (u32::MAX, (8, 8), 32), (20, (0, 8), 32), (20, (8, 0), 32), (20, (8, 8), 31), (20, (8, 8), -32),
+            (20, (8, 8), i32::MAX), (20, (8, u32::MAX), 32), (20, (0x4000_0001, 4), 4), (20, (1025, 1), 4100), (20, (16, 16), 64),
+        ] {
+            assert_eq!(at(offset, pixels, stride), None, "{offset} {pixels:?} {stride}");
+        }
+        assert_eq!(bitmap_bytes(1000, usize::MAX, 20, 20, (8, 8), 32), None);
+        // There would be room for these.
+        assert_eq!(bitmap_bytes(1 << 20, 28, 20, 20, (1025, 1), 4100), None);
+        assert_eq!(bitmap_bytes(1 << 20, 28, 20, 20, (1, 1025), 4), None);
+        assert_eq!(bitmap_bytes(1 << 20, 28, 20, 20, (0, 1), 4), None);
+        let len = |n, stride, w, h| whole(vec![1; n], stride, w, h).map(|d| d.len());
+        assert_eq!(len(32 * 8, 32, 8, 8), Some(256));
+        // As long as what the encoder copies of it.
+        assert_eq!(len(40 * 7 + 32, 40, 8, 8), Some(320));
+        assert_eq!(len(400, 40, 8, 8), Some(400));
+        for (n, stride, w, h) in [(255, 32, 8, 8), (1 << 16, 31, 8, 8), (0, 0, 0, 0), (9, 0, 0, 8), (9, 32, 8, 0), (1 << 16, -32i32 as u32, 8, 8), (1 << 16, u32::MAX, u32::MAX, u32::MAX)] {
+            assert_eq!(len(n, stride, w, h), None, "{n} {stride} {w} {h}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_became_shorter_is_not_read() {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let fd = unsafe { libc::memfd_create(c"x".as_ptr(), 0) };
+        let file = unsafe { std::fs::File::from_raw_fd(fd) };
+        std::io::Write::write_all(&mut &file, &[7; 8192]).unwrap();
+        let fd = file.as_raw_fd();
+        assert_eq!(read_at(fd, 4096, 4096), Some(vec![7; 4096]));
+        assert_eq!(read_at(fd, 4097, 4096), None);
+        assert_eq!(read_at(fd, u64::MAX, 1), None);
+        assert_eq!(read_at(-1, 0, 1), None);
+        file.set_len(100).unwrap();
+        assert_eq!(read_at(fd, 0, 4096), None);
+        assert_eq!(read_at(fd, 0, 100), Some(vec![7; 100]));
+    }
 
     #[test]
     fn cursor_coordinates_follow_encoder_size() {
