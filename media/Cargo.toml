@@ -1,0 +1,64 @@
+[package]
+name = "lunaris-media"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-copy GPU screen capture and hardware-accelerated encoding library"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+thiserror = "2"
+log = "0.4"
+env_logger = "0.11"
+tokio = { version = "1", features = ["rt", "sync", "macros", "time", "rt-multi-thread"] }
+async-trait = "0.1"
+opus = "0.4"
+cpal = "0.18"
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# FFmpeg raw FFI for hardware contexts
+ffmpeg-next = "8"
+pipewire = "0.10"
+ashpd = { version = "0.14", default-features = false, features = ["tokio", "pipewire", "screencast"] }
+nix = { version = "0.31", features = ["mman", "fs"] }
+drm-fourcc = "2.2"
+x11 = { version = "2.21", features = ["xlib", "xtest", "xfixes", "dpms"] }
+evdev = "0.13"
+libloading = "0.9"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+# FFmpeg raw FFI for hardware contexts
+ffmpeg-next = "8"
+windows = { version = "0.62", features = [
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Direct3D",
+    # encode/d3d11_rgb_to_nv12.rs: D3DCompile.
+    "Win32_Graphics_Direct3D_Fxc",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_Com",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_System_Power",
+    "Win32_Media",
+    "Win32_System_Performance",
+    "Win32_System_StationsAndDesktops",
+    "Win32_Storage_FileSystem",
+    "Win32_Foundation",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# FFmpeg raw FFI for hardware contexts
+ffmpeg-next = "8"
+screencapturekit = "0.3"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }
+image = "0.25"
+
+

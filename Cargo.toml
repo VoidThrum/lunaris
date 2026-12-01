@@ -6,6 +6,7 @@ members = [
     "common",
     "updater",
 ]
+exclude = ["media"]
 resolver = "2"
 
 [workspace.package]
