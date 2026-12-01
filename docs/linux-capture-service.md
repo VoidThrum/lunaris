@@ -19,8 +19,8 @@ see "What the check does not stop". On X11 it is not used.
 
 The approach (a privileged KMS reader that passes DMA-BUFs to an
 unprivileged process) is the same idea as RustDesk's and Sunshine's
-`kmsgrab`. The code is our own (lunaris-media `capture/drm_service/`,
-written from the kernel UAPI headers).
+`kmsgrab`. The code is lunaris-media's own (`capture/drm_service/`, by the
+author of Lunaris, written from the kernel UAPI headers).
 
 ## Architecture
 

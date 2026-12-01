@@ -12,7 +12,7 @@ PhoLink is for one person and their own computers on a LAN or VPN. It started fr
 
 From Lunaris it has the part that does the hard work: capture and encoding ([lunaris-media](https://github.com/collyn/lunaris-media)), the WebRTC streaming with its pacing and quality control, mouse and keyboard input, the Windows service, the Wayland capture service and the channel between the agent and the window. Most of that code is still the original author's, changed where PhoLink needed it.
 
-Written for PhoLink are the page in the browser, pairing and signing in, the direct connection from the page on GitHub, passkeys, the terminal, and nearly all of the window. Lunaris's server, web client, native client, connectors, file transfer and game controllers are not in PhoLink.
+PhoLink's own code is the page in the browser, pairing and signing in, the direct connection from the page on GitHub, passkeys, the terminal, the log, devices that only look, waking other computers, receiving files, and nearly all of the window. Lunaris's server, web client, native client, connectors, file transfer and game controllers are not in PhoLink.
 
 | | Lunaris 0.8.12 | PhoLink |
 |---|---|---|
@@ -112,7 +112,7 @@ While a terminal is open, the window says so and shows what is on it, and you ca
 
 With the packaged service the shell runs in a cgroup of its own, and closing it kills everything in it at once, also what was started with `sudo`. So do not run a long upgrade in it without zellij or tmux (below): a lost connection would cut it off after two minutes.
 
-Programs that were started through a service such as Docker or `systemd-run`, or moved to another cgroup, outlive it. Where there is no cgroup, so do programs that hide their environment and leave the session, and those that run as root.
+Programs started through a service such as Docker or `systemd-run`, or moved to another cgroup, keep running after the shell is closed. Without a cgroup, so do programs that run as root, and programs that hide their environment and leave the session.
 
 A terminal is offered only where your login shell is listed in `/etc/shells`, and never to the account of `pholink-system`.
 
@@ -122,7 +122,7 @@ A zellij or tmux session that was started elsewhere outlives it, too. For long w
 
 When a device asks to be paired, choose "Allow, only to look" in the window, or run `pholink pair --view`. A device that is paired already has "Only look" in the list of devices; what it has open ends at once.
 
-Such a device sees the screen and can chat. The controlled computer ignores its mouse and keyboard and gives it no clipboard, sound, terminal or wake button, and it always signs in with the password. It cannot take over from a device that controls, and a device that controls takes over from it without a question. While it watches, others cannot: one device at a time, as before.
+Such a device sees the screen and can chat. The controlled computer ignores its mouse and keyboard and gives it no clipboard, sound, terminal or wake button, and it always signs in with the password. It cannot take over from a device that controls, and a device that controls takes over from it without a question. Only one device at a time can watch or control, so nobody else gets in while it watches.
 
 To let it control again, remove it and pair it anew. A PhoLink older than 0.9.8 does not know such devices and refuses them, so going back to an older version does not let them control.
 
@@ -130,15 +130,15 @@ To let it control again, remove it and pair it anew. A PhoLink older than 0.9.8 
 
 Say B is off and A, another PhoLink computer on the same network, is running. On A, open PhoLink and turn on "Wake other computers" under Settings (or `pholink set wake-others on`). Sign in once to B while it runs, so that the browser learns its network cards, and once to A, so that it learns that A wakes others.
 
-After that, when you choose B on the [PhoLink page](https://voidthrum.github.io/pholink/) and it does not answer, the page offers "Turn on through A". You sign in to A, and A sends the Wake-on-LAN signal. It is not controlled for that, but its window shows a notice and the log has a line.
+After that, when you choose B on the [PhoLink page](https://voidthrum.github.io/pholink/) and it does not answer, the page offers "Turn on through A". You sign in to A, and A sends the Wake-on-LAN signal. Nobody takes control of A for this, but A's window shows a notice and its log gets a line.
 
-B needs Wake-on-LAN turned on in its BIOS and its network card, and usually a cable. A takes nothing but hardware addresses from the browser, and sends only to the private networks of its own network cards. Both computers have to run Linux for now. The signal was checked to leave A; waking a real computer was not tried yet.
+B needs Wake-on-LAN turned on in its BIOS and its network card, and usually a cable. A takes nothing but hardware addresses from the browser, and sends only to the private networks of its own network cards. Both computers have to run Linux for now. A test saw the signal leave A; nobody has woken a real computer with it yet.
 
 ### Sending a file to the computer (Linux)
 
-Turn on "May send files" for a device in the window. While that device controls the computer, "Send a file" is in the ☰ menu. The person at the computer sees the name, the size and the device, and accepts each file with the mouse; nobody there means no file. While the question is up, the remote mouse and keyboard do nothing.
+Turn on "May send files" for a device in the window. While that device controls the computer, "Send a file" is in the ☰ menu. The person at the computer sees the name, the size and the device, and accepts each file with the mouse. If nobody is there, no file arrives. While the question is up, the remote mouse and keyboard do nothing.
 
-The file goes to `Downloads/PhoLink` in the home folder, under its name or that name with a number. It is readable by that user only and is not opened. The limits are 50 MB for a file and 20 files an hour, and 500 MB of the disk stay free. A file that does not arrive whole is deleted.
+The file goes to `Downloads/PhoLink` in the home folder, under its name or that name with a number. It is readable by that user only and is not opened. A file can be up to 50 MB, at most 20 files arrive in an hour, and PhoLink leaves at least 500 MB of the disk free. A file that does not arrive whole is deleted.
 
 A device cannot list, read or delete anything this way. `Downloads` has to be a real folder in the home folder; a link is refused. The system service has no files.
 

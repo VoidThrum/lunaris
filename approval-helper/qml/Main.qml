@@ -680,7 +680,7 @@ ApplicationWindow {
                 Label {
                     visible: window.links.some(l => !l.ready)
                     color: Theme.textMuted
-                    text: window.t("Tailscale, both computers yours: the 100.x link, at once. On a LAN, once: open the address there, show the certificate from the browser's warning (not from what a page says), copy its SHA-256 and paste it here. Then there is a link. If the browser warns again after that, stop.",
+                    text: window.t("If both computers are on your Tailscale, use the 100.x link now. On a LAN, do this once: open the address on the other computer, show the certificate from the browser's warning (not from anything the page says), copy its SHA-256 and paste it here to get a link. If the browser warns again later, stop.",
                                    "Hai máy cùng tài khoản Tailscale: dùng link 100.x ngay. Qua LAN: mở địa chỉ ở máy kia, xem chứng chỉ từ cảnh báo của trình duyệt (không lấy từ nội dung trang), copy dòng SHA-256 rồi dán vào đây để có link. Sau đó nếu trình duyệt cảnh báo lần nữa thì dừng lại.")
                 }
                 RowLayout {
@@ -784,7 +784,7 @@ ApplicationWindow {
                             id: fileRow
                             objectName: "fileChoice"
                             visible: window.state.files_supported === true && !window.onlyLooks && !device.modelData.view
-                            Said { name: window.t("May send files", "Được gửi file vào máy này"); more: window.t("Each is asked about here. Into Downloads/PhoLink, up to 50 MB.", "Mỗi file đều hỏi ở đây. Vào Downloads/PhoLink, tối đa 50 MB.") }
+                            Said { name: window.t("May send files", "Được gửi file vào máy này"); more: window.t("You are asked about each file here. It goes to Downloads/PhoLink, up to 50 MB.", "Mỗi file đều được hỏi ở đây. File vào Downloads/PhoLink, tối đa 50 MB.") }
                             Toggle { objectName: "filesOn"; Accessible.name: window.t("May send files", "Được gửi file vào máy này"); checked: device.modelData.files === true; onToggled: { window.ask({ cmd: "files_allow", id: device.modelData.id, on: checked }); checked = Qt.binding(() => device.modelData.files === true) } }
                         }
                         Rule { visible: finger.visible }

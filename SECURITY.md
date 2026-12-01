@@ -36,6 +36,9 @@ Examples of what to report:
 - opening a terminal, typing into one or reading one without being the device in control, or without it being allowed at the computer
 - a terminal that goes on after "Disconnect", after the device was removed or after its session ended
 - taking control without the warning on the controlled computer while the PhoLink icon is running
+- a device that was paired only to look getting its mouse, keys, clipboard or sound through, opening a terminal, or sending a file
+- a file that arrives without being accepted at the computer, lands outside `Downloads/PhoLink`, or replaces a file that was there
+- making a computer send Wake-on-LAN packets while "Wake other computers" is off, or to anything but the private networks of its own network cards
 - a connection from outside the LAN or VPN being accepted
 - crashing PhoLink, or locking its owner out, from the network
 - a user of the computer who is not its administrator managing the Windows service's devices or password
