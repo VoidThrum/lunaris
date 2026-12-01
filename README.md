@@ -2,26 +2,35 @@
 
 PhoLink lets you control a computer from a web browser on the same LAN or VPN. You install it on the computer you want to control. The other device needs only a browser, and there is no server or account to set up.
 
-> PhoLink is an unofficial fork of [Lunaris](https://github.com/collyn/lunaris) by Nguyen Tien Huy ([@collyn](https://github.com/collyn)), who wrote the screen capture, encoding, streaming, input and the Windows and Linux services. The fork is heavily modified, and the original author neither releases nor maintains it. If you need the full product, use [Lunaris](https://github.com/collyn/lunaris).
+> PhoLink is an unofficial, independent fork of [Lunaris](https://github.com/collyn/lunaris) 0.8.10 by Nguyen Tien Huy ([@collyn](https://github.com/collyn)). The original author wrote what makes it work underneath: the screen capture, encoding, streaming, input and the Windows and Linux services. The original author neither releases nor maintains PhoLink.
 
-## Why this fork exists
+## Lunaris and PhoLink
 
-Lunaris manages many computers and users through a central server. It has a native client, file transfer, chat and game controllers, works over the Internet, and can also connect to RDP, VNC, Sunshine and RustDesk.
+[Lunaris](https://github.com/collyn/lunaris) is a remote desktop for many computers and users, with a server that manages them. It works over the Internet, has a native client made for games, and shows computers of other types as well (RDP, VNC, Sunshine, RustDesk). If that is what you need, use Lunaris.
 
-PhoLink does one of those jobs, controlling a computer on the same LAN or VPN from a browser, and needs one package for it. It keeps Lunaris's streaming code.
+PhoLink is for one person and their own computers on a LAN or VPN. It started from Lunaris 0.8.10 and has gone its own way since.
 
-| | Lunaris | PhoLink |
+From Lunaris it has the part that does the hard work: capture and encoding ([lunaris-media](https://github.com/collyn/lunaris-media)), the WebRTC streaming with its pacing and quality control, mouse and keyboard input, the Windows service, the Wayland capture service and the channel between the agent and the window. Most of that code is still the original author's, changed where PhoLink needed it.
+
+Written for PhoLink are the page in the browser, pairing and signing in, the direct connection from the page on GitHub, passkeys, the terminal, and nearly all of the window. Lunaris's server, web client, native client, connectors, file transfer and game controllers are not in PhoLink.
+
+| | Lunaris 0.8.12 | PhoLink |
 |---|---|---|
+| Made for | many computers and users, also games | your own computers |
 | To install | server + agent, client optional | one package on the controlled computer |
 | Viewer | web, native client | browser |
 | Reach | LAN, VPN, Internet (TURN) | LAN, VPN |
-| Getting in | account on the server, or a direct password | a device approved at the computer **and** a password |
-| Many computers, users, groups | yes | no |
-| Text chat | yes | yes |
-| Touch controls for phones | yes | yes |
+| Getting in | account on the server (two-factor possible), direct password, invite link | a device approved at the computer **and** a password, or a passkey |
+| Several computers | yes, managed on the server | a list in the browser |
+| Users and groups, access log | yes | no |
+| Text chat, touch controls for phones | yes | yes |
+| Waking a black screen | by itself when a session starts (Linux) | a button |
+| Wake-on-LAN, restarting the computer | yes | no |
 | Terminal in the browser | no | yes, on Linux, off by default |
 | File transfer, game controllers | yes | no |
 | RDP, VNC, Sunshine, RustDesk | yes | no |
+| Updating the agents from the web page | yes | no |
+| License | AGPL-3.0-or-later since 0.8.11 | GPL-3.0-or-later |
 
 ## Usage
 
@@ -259,7 +268,7 @@ For Linux, run `scripts/packaging/linux/build-packages.sh <output dir>` in an `u
 | Capture and encoding | [lunaris-media](https://github.com/collyn/lunaris-media), same author, revision `1dc3e66` (GPL-3.0-or-later), kept in [media](media) with security fixes ([what was changed](media/PHOLINK.md)) |
 | Forked from | Lunaris 0.8.10, commit [`6f588f2`](https://github.com/collyn/lunaris/commit/6f588f20d3977396477e33369c940fcff698a624), modified since 2026-11-29 |
 | Fork by | [VoidThrum](https://github.com/VoidThrum), with the help of an AI assistant |
-| License | GPL-3.0-or-later, the same as the original: [LICENSE](LICENSE) |
+| License | GPL-3.0-or-later, the license of Lunaris 0.8.10: [LICENSE](LICENSE). Nothing from later, AGPL-licensed versions is in here |
 
 The repository keeps the original author's commit history. Please report problems with PhoLink here, and do not send them to the original author.
 

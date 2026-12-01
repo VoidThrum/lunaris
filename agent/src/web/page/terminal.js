@@ -25,7 +25,7 @@ const UNHEARD = [0, 1, 2, 8, 52];
 
 const BUSY = () => t('Máy kia đang bận với một Terminal khác. Đợi vài giây rồi thử lại.');
 const REFUSED = {
-  off: () => t('Máy kia đang tắt Terminal cho thiết bị này. Ngắt kết nối, rồi ở máy đó mở PhoLink, tìm thiết bị này trong danh sách thiết bị và chọn “hỏi mỗi lần” hoặc “luôn cho” ở mục Terminal.'),
+  off: () => t('Máy kia đang tắt Terminal cho thiết bị này. Ngắt kết nối, rồi ở máy đó mở PhoLink, tìm thiết bị này trong danh sách thiết bị và chọn “Hỏi mỗi lần” hoặc “Luôn cho” ở mục Terminal.'),
   denied: () => t('Người ở máy kia không cho mở Terminal. Nếu họ vừa từ chối thì đợi ít phút mới hỏi lại được.'),
   timeout: () => t('Không ai ở máy kia trả lời.'),
   unattended: () => t('Không có ai ở máy kia để cho phép.'),
