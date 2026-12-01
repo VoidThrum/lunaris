@@ -67,6 +67,9 @@ export class Viewer {
     this.way = way;
     this.ended = ended;
     this.clipboard = about.clipboard === true;
+    // (The computer takes nothing of it anyway.)
+    this.looks = about.view === true;
+    $('session').classList.toggle('looks', this.looks);
     this.video = $('video');
     this.held = new input.Held();
     this.wheel = new input.Wheel();
@@ -406,14 +409,14 @@ export class Viewer {
 
   out(channel, packet, droppable) {
     // (What is typed and where the mouse is are the terminal's.)
-    if (this.terminal?.shown) return;
+    if (this.looks || this.terminal?.shown) return;
     const c = this.channels[channel];
     // Positions that wait are old positions.
     if (c?.readyState === 'open' && !(droppable && c.bufferedAmount > 4096)) c.send(packet);
   }
 
   /** Whether what is pressed here gets there. */
-  canPress() { return !this.stop.signal.aborted && !this.terminal.shown && this.channels.keyboard?.readyState === 'open'; }
+  canPress() { return !this.looks && !this.stop.signal.aborted && !this.terminal.shown && this.channels.keyboard?.readyState === 'open'; }
 
   /** The mouse, a pixel to the side and back. */
   stir() {
@@ -620,6 +623,7 @@ export class Viewer {
 
   /** How this is used, the first time. */
   hint() {
+    if (this.looks) { this.tell(t('Thiết bị này chỉ xem được, không điều khiển.')); return; }
     const touch = $('session').classList.contains('phone');
     const name = touch ? 'hint_touchpad' : 'hint_mouse';
     if (setting(name, '')) return;

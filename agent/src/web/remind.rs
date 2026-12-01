@@ -83,6 +83,8 @@ pub struct Notice {
     pub terminal: bool,
     /// It lit up the screen, and controls nothing.
     pub woke: bool,
+    /// It may only look.
+    pub watches: bool,
     /// Seconds since it was made.
     pub age: u64,
     #[serde(skip)]
@@ -143,6 +145,7 @@ impl Listed {
         newest.terminal |= old.terminal;
         // (Control counts for more than the screen.)
         newest.woke &= old.woke;
+        newest.watches &= old.watches;
         if newest.seq == self.last {
             // Just made: nobody was told of it yet.
             self.list.insert(at, newest);
@@ -182,18 +185,18 @@ impl Notices {
     pub fn woke(&self, device: &str, name: String, address: String, now: Instant) {
         let again = |n: &Notice| n.woke && n.device == device && now.duration_since(n.made) < GAP;
         if !self.lock().list.iter().any(again) {
-            self.put_as(device, name, address, 0, (false, true), now);
+            self.put_as(device, name, address, 0, (false, true, false), now);
         }
     }
 
     fn put(&self, device: &str, name: String, address: String, minutes: u64, terminal: bool, now: Instant) {
-        self.put_as(device, name, address, minutes, (terminal, false), now);
+        self.put_as(device, name, address, minutes, (terminal, false, false), now);
     }
 
-    fn put_as(&self, device: &str, name: String, address: String, minutes: u64, (terminal, woke): (bool, bool), now: Instant) {
+    fn put_as(&self, device: &str, name: String, address: String, minutes: u64, (terminal, woke, watches): (bool, bool, bool), now: Instant) {
         let mut listed = self.lock();
         listed.last += 1;
-        let notice = Notice { seq: listed.last, name, address, minutes, more: 0, terminal, woke, age: 0, device: device.into(), made: now, shown: false };
+        let notice = Notice { seq: listed.last, name, address, minutes, more: 0, terminal, woke, watches, age: 0, device: device.into(), made: now, shown: false };
         listed.list.push_back(notice);
         while listed.list.len() > KEPT {
             listed.make_room();
@@ -273,10 +276,12 @@ async fn watch(web: &super::listener::Web) {
             }
         }
         for (who, minutes) in said {
+            // (Somebody before them, or not sure: in control.)
+            let watches = web.controller.watched() && web.controller.holder().as_ref() == Some(&who);
             let device = who.0.clone();
             let (name, address) = web.who(who);
-            tracing::info!("Web: telling the person here that {name} at {address} is in control ({minutes} min)");
-            web.notices.put(&device, name, address, minutes, web.terminal.is_open(), now);
+            tracing::info!("Web: telling the person here that {name} at {address} {} ({minutes} min)", if watches { "looks at the screen" } else { "is in control" });
+            web.notices.put_as(&device, name, address, minutes, (web.terminal.is_open(), false, watches), now);
         }
         if lost > 0 {
             tracing::warn!("Web: control was taken from {lost} more addresses than can be listed");
@@ -306,7 +311,7 @@ async fn show(web: &super::listener::Web) {
 
 #[cfg(target_os = "linux")]
 async fn send(notice: &Notice) -> bool {
-    let Notice { name, address, minutes, more, age, terminal, woke, .. } = notice;
+    let Notice { name, address, minutes, more, age, terminal, woke, watches, .. } = notice;
     let mut text = if *minutes == 0 { format!("{name}, IP {address}") } else { format!("{name}, IP {address}, for {minutes} minutes") };
     if *more > 0 {
         text += &format!(", and {more} more times");
@@ -315,7 +320,7 @@ async fn send(notice: &Notice) -> bool {
     if *age >= 120 {
         text += &format!(" ({} minutes ago)", age / 60);
     }
-    let title = if *woke { "PhoLink: this computer's screen was lit up" } else if *terminal { "PhoLink: a terminal of this computer is open" } else { "PhoLink: this computer is being controlled" };
+    let title = if *watches { "PhoLink: this computer's screen is being watched" } else if *woke { "PhoLink: this computer's screen was lit up" } else if *terminal { "PhoLink: a terminal of this computer is open" } else { "PhoLink: this computer is being controlled" };
     // As arguments, no shell. A name has no markup in it (clean_name).
     let sent = tokio::process::Command::new("/usr/bin/notify-send")
         .args(["--app-name=PhoLink", "--icon=pholink", "--urgency=critical", "--", title, &text])
@@ -489,6 +494,19 @@ mod tests {
     }
 
     /// What is counted in a notice while it is being shown was not shown.
+    /// Counted together with control, it was control.
+    #[test]
+    fn looking_hides_no_control() {
+        let n = Notices::default();
+        let t = Instant::now();
+        n.put_as("a", "a".into(), "b".into(), 0, (false, false, false), t);
+        for _ in 0..KEPT {
+            n.put_as("a", "a".into(), "b".into(), 0, (false, false, true), t);
+        }
+        let all = n.lock().list.iter().cloned().collect::<Vec<_>>();
+        assert!(all.iter().any(|x| x.more > 0 && !x.watches) && all.iter().any(|x| x.watches));
+    }
+
     #[test]
     fn what_is_added_while_it_is_shown_is_not_lost() {
         let n = Notices::default();

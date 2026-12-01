@@ -45,7 +45,7 @@ let bad = 0;
 const check = (what, ok, more = '') => { if (!ok) bad++; console.log(ok ? 'ok  ' : 'FAIL', what, more); };
 const open = async (url) => { await c('Page.navigate', { url: 'about:blank' }); await c('Page.navigate', { url }); };
 
-await c('Page.addScriptToEvaluateOnNewDocument', { source: `window.used = null; window.fail = 0; window.tried = 0; const real = window.WebTransport; if (real) window.WebTransport = class extends real { createBidirectionalStream() { if (fail > 0) { fail--; tried++; window.failed = this; return Promise.reject(new Error('flapping')); } used = this; return super.createBidirectionalStream(); } };` });
+await c('Page.addScriptToEvaluateOnNewDocument', { source: `window.channels = {}; const peer = window.RTCPeerConnection; window.RTCPeerConnection = class extends peer { constructor(...a) { super(...a); window.channels = {}; this.addEventListener('datachannel', (e) => { window.channels[e.channel.label] = e.channel; }); } }; window.used = null; window.fail = 0; window.tried = 0; const real = window.WebTransport; if (real) window.WebTransport = class extends real { createBidirectionalStream() { if (fail > 0) { fail--; tried++; window.failed = this; return Promise.reject(new Error('flapping')); } used = this; return super.createBidirectionalStream(); } };` });
 const agree = () => ev(`document.getElementById('agree').click()`);
 const stored0 = () => ev(`(async()=>{const b=await new Promise(r=>{const o=indexedDB.open('pholink',1);o.onupgradeneeded=()=>o.result.createObjectStore('device');o.onsuccess=()=>r(o.result)});const n=await new Promise(r=>{const q=b.transaction('device').objectStore('device').count();q.onsuccess=()=>r(q.result)});b.close();return n})()`);
 await c('Storage.clearDataForOrigin', { origin: SITE, storageTypes: 'all' });
@@ -457,7 +457,39 @@ await open(`${SITE}/pholink/`);
 check('once in the list', await until(`document.querySelectorAll('#computers li').length===1`));
 await ev(`document.querySelector('#computers button').click()`); await until(on('login')); await login(pw);
 check('and in', await until(PICTURE));
+// A device that may only look: what it sends is thrown away at the computer,
+// whatever its page does. The same is sent before, to see that it would get there.
+const raw = async () => {
+  const from = lines().length;
+  const sentTo = await ev(`(async () => { const i = await import('${SITE}/pholink/input.js'); const c = window.channels; const out = []; const go = (label, p) => { if (c[label]?.readyState === 'open') { c[label].send(p); out.push(label); } };
+    go('mouse_reliable', i.absolute(0.3, 0.3, 900001, { width: 1280, height: 720 })); go('mouse_absolute', i.absolute(0.31, 0.3, 900002, { width: 1280, height: 720 })); go('mouse_reliable', i.button(1, true)); go('mouse_reliable', i.button(1, false));
+    go('keyboard', i.key(0x5A, true, 0)); go('keyboard', i.key(0x5A, false, 0)); go('clipboard', JSON.stringify({ type: 'clipboard', text: 'not for here' }));
+    const text = JSON.stringify({ type: 'set_fps', value: 5 }); const g = new Uint8Array(2 + text.length); g[1] = text.length; g.set([...text].map((x) => x.charCodeAt(0)), 2); go('general', g); return out.join(' '); })()`);
+  await sleep(900);
+  return { sentTo, got: lines().slice(from).filter((l) => / (Motion|Button|Key)/.test(l)) };
+};
+const changed = () => (readFileSync(`${H}/log`, 'utf8').match(/Dynamic FPS change/g) ?? []).length; const changed0 = changed();
+const before = await raw(); const changed1 = changed();
+check('the frame rate it asks for, too', changed1 > changed0);
+check('what is sent as it is gets there from a device that may control', before.got.some((l) => / KeyPress .* z$/.test(l)) && before.got.some((l) => / ButtonPress /.test(l)), `${before.sentTo}: ${before.got.length}`);
 const { devices } = await ctl({ cmd: 'devices' });
+check('it may only look from now on', (await ctl({ cmd: 'look_only', id: devices[0].id })).ok === true);
+check('and what it had ended', await until(`document.getElementById('session').hidden`), await text('message'));
+const LOOKING = `!document.getElementById('session').hidden && window.channels.keyboard?.readyState === 'open' && ${PICTURE}`;
+await sleep(500); await ev(`document.getElementById('go').click()`); check('its session is not just taken up again', await until(`document.getElementById('login').checkVisibility()`) && await ev(`document.getElementById('session').hidden`), await text('message'));
+check('raising it again here is refused', !!(await ctl({ cmd: 'terminal_allow', id: devices[0].id, mode: 'ask' })).error && !!(await ctl({ cmd: 'passkey_allow', id: devices[0].id, on: true })).error);
+await login(pw); check('it sees the screen', await until(LOOKING), await text('state')); await shot('looks');
+check('the page shows nothing to control with', await ev(`['keysButton','terminalButton','lock','sound','menuKeys'].every((id) => getComputedStyle(document.getElementById(id)).display === 'none')`));
+const status1 = await ctl({ cmd: 'status' }); check('the person there is told that it only looks', status1.watched === true && status1.devices[0].view === true, JSON.stringify(status1.notices.at(-1)));
+const after = await raw();
+check('nothing of what it sends gets there', after.sentTo.includes('keyboard') && after.got.length === 0, `${after.sentTo}: ${after.got.join(' | ')}`);
+check('it has no clipboard, and the frame rate stays', !after.sentTo.includes('clipboard') && after.sentTo.includes('general') && changed() === changed1, after.sentTo);
+const fromPage = lines().length; await ev(`document.getElementById('video').focus()`); await c('Input.dispatchKeyEvent', { type: 'rawKeyDown', code: 'KeyZ', key: 'z', windowsVirtualKeyCode: 90 }); await c('Input.dispatchKeyEvent', { type: 'keyUp', code: 'KeyZ', key: 'z', windowsVirtualKeyCode: 90 }); await c('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 500, y: 300 }); await sleep(400);
+check('nor what is typed on its page', lines().length === fromPage);
+const useLog = readFileSync(`${H}/cfg/access_use.jsonl`, 'utf8'); check('the log says that it looked', /"what":"watch"/.test(useLog));
+// (The same device again within a minute is not said again.)
+await ev(`document.getElementById('leave').click()`); await sleep(62000); if (await ev(on('in'))) await ev(`document.getElementById('go').click()`); else await login(pw); check('it looks again', await until(LOOKING)); await sleep(1500);
+const lookedAt = (await ctl({ cmd: 'status' })).notices.at(-1); check('the notice says that it only looks', lookedAt?.watches === true, JSON.stringify(lookedAt));
 await ctl({ cmd: 'revoke', id: devices[0].id });
 check('removed there: said so, and out of the list', await until(on('home')) && await ev(`document.querySelectorAll('#computers li').length===0`), await text('message'));
 await shot('removed');

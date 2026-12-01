@@ -31,7 +31,7 @@ const LARGEST: u64 = 1024 * 1024;
 fn file_of(what: &str) -> usize {
     match what {
         "stranger" => 2,
-        "signed_in" | "wrong" | "control" | "control_end" | "terminal" | "terminal_end" | "woke" => 1,
+        "signed_in" | "wrong" | "watch" | "watch_end" | "control" | "control_end" | "terminal" | "terminal_end" | "woke" => 1,
         _ => 0,
     }
 }
@@ -54,7 +54,7 @@ pub struct Entry {
     /// And millionths: the files are read together, in order.
     pub us: u32,
     /// "paired", "refused", "removed", "signed_in", "wrong", "stranger",
-    /// "control", "control_end", "terminal", "terminal_end", "woke",
+    /// "control", "control_end", "watch", "watch_end", "terminal", "terminal_end", "woke",
     /// "password", "allowed", "lost".
     pub what: String,
     #[serde(skip_serializing_if = "String::is_empty")]

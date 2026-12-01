@@ -188,6 +188,7 @@ export const ENGLISH = {
   'Mở trang của Lunaris': 'Open Lunaris',
   'Bản độc lập, không chính thức, xây trên': 'An independent, unofficial project built on',
   'Từ bản 0.9.5: máy bị điều khiển hiện thanh cảnh báo kèm tên và IP khi có thiết bị vào điều khiển, nhắc lại mỗi 15 phút, và biểu tượng khay nhấp nháy.': 'From 0.9.5: the controlled computer shows a banner with the name and IP address when a device takes control, again every 15 minutes, and the tray icon blinks.',
+  'Thiết bị này chỉ xem được, không điều khiển.': 'This device may look, not control.',
   'Trò chuyện': 'Chat',
   'Nhắn cho người đang ngồi ở máy kia.': 'Write to the person at the other computer.',
   'Viết tin nhắn': 'Write a message',

@@ -128,6 +128,9 @@ enum Command {
         /// The page this computer serves itself, with a link
         #[arg(long, conflicts_with_all = ["trust_network", "code"])]
         link: bool,
+        /// The device may only look
+        #[arg(long)]
+        view: bool,
     },
     /// A link for paired browsers, after this computer's address changed
     Address,
@@ -285,7 +288,7 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
 
     match &args.command {
         Some(Command::Status) => return cli::status(&config_path).await,
-        Some(Command::Pair { trust_network, code, link }) => return cli::pair(&config_path, *trust_network, *code, *link),
+        Some(Command::Pair { trust_network, code, link, view }) => return cli::pair(&config_path, *trust_network, *code, *link, *view),
         Some(Command::Address) => return cli::address(&config_path),
         Some(Command::Devices) => return cli::devices(&config_path),
         Some(Command::Log { device }) => return cli::log(&config_path, device.as_deref()),
@@ -568,6 +571,12 @@ async fn close_stream(sessions: &mut std::collections::HashMap<String, Arc<Bridg
     true
 }
 
+/// Whether a session is one that may only look: also where its connection is
+/// not known (any more).
+fn look_only(web: Option<&web::listener::Web>, client: &str) -> bool {
+    web.is_some_and(|w| client.starts_with(web::CONN_PREFIX) && !w.controller.may_act(client))
+}
+
 /// The agent's session logic, driven by signaling from server and direct
 /// clients alike (addressed with the client's connection id). Replies go to
 /// `agent_tx`, which the hub routes.
@@ -638,6 +647,8 @@ async fn run_session_logic(
                     false,
                     None,
                     decode_codecs,
+                    // (Not what the browser says: what its device is.)
+                    look_only(web.as_deref(), &client_id),
                 )
                 .await
                 {

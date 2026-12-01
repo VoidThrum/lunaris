@@ -206,6 +206,10 @@ impl Terminal {
         if action == "close" && self.close_where("closed", |h| h.device == from.device) {
             return Next::Done;
         }
+        if !web.controller.may_act(from.conn) && web.controller.holds(from.conn) {
+            refused(from.tx, "off");
+            return Next::Done;
+        }
         // The connection in control and no other, whatever else it asks.
         if !web.controller.holds(from.conn) {
             refused(from.tx, "busy");

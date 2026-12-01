@@ -129,6 +129,9 @@ main button.quiet, button.quiet { background: #8883; color: inherit; }
 #footer svg, #pull svg, #keysBar svg, #sheet svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 [aria-pressed="true"] > svg .off, [aria-pressed="false"] > svg .on, svg .off { display: none; }
 [aria-pressed="false"] > svg .off { display: inline; }
+/* A device that may only look. */
+.looks :is(#terminalButton, #keysButton, #menuKeys, #lock, #sound, #keys, #phoneTerminal, #touchMode, #phoneSound, #sheetSend, #sheetSound) { display: none; }
+.looks #video { cursor: default; }
 .phone #bar { display: none; }
 .phone #hint { top: 1rem; width: max-content; }
 .phone #menu { top: auto; bottom: calc(64px + env(safe-area-inset-bottom)); z-index: 6; }

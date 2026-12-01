@@ -371,6 +371,57 @@ TestCase {
         tryVerify(() => passkeyRow(0) && !passkeyRow(0).visible);
     }
 
+    function lookRow(n) { var out = []; (function walk(item) { if (item.objectName === "lookChoice") out.push(item); for (var i = 0; i < (item.children || []).length; i++) walk(item.children[i]) })(window.contentItem); return out[n] }
+    function test_onlyLooking() {
+        const look = Object.assign({}, laptop, { view: true, terminal: "off", passkey: { state: "off", until: 0 } });
+        const act = Object.assign({}, phone, { view: false, passkey: { state: "off", until: 0 } });
+        ready({ devices: [act, look], terminal_supported: true });
+        tryVerify(() => lookRow(1));
+        verify(!lookRow(0).visible, "an agent that does not know it");
+        ready({ devices: [act, look], terminal_supported: true, look_only: true });
+        tryVerify(() => lookRow(1) && lookRow(1).visible);
+        verify(passkeyRow(0).visible && row(0).visible);
+        verify(!passkeyRow(1).visible && !row(1).visible && !find(lookRow(1), "lookOnly").visible);
+        // Said first what it means.
+        find(lookRow(0), "lookOnly").clicked();
+        tryVerify(() => find(lookRow(0), "lookWarning").visible && !window.idle());
+        compare(asks("look_only").length, 0);
+        find(lookRow(0), "lookNot").clicked();
+        verify(!find(lookRow(0), "lookWarning").visible);
+        find(lookRow(0), "lookOnly").clicked();
+        find(lookRow(0), "lookSure").clicked();
+        compare(JSON.stringify(last()), JSON.stringify({ cmd: "look_only", id: phone.id }));
+        bridge.answer("look_only", { ok: true });
+        // A new one can be let in so from the beginning.
+        ready({ devices: [], look_only: true, pending: { name: "x", address: "y", check: "123456" } });
+        tryVerify(() => button("letLook").visible && window.waitingFor === "");
+        button("letLook").clicked();
+        compare(JSON.stringify(last()), JSON.stringify({ cmd: "answer", check: "123456", accept: true, view: true }));
+        ready({ devices: [], pending: { name: "x", address: "y", check: "123456" } });
+        tryVerify(() => !button("letLook").visible);
+        // The banner says which it was. More than looking is never said to be looking.
+        const seen = { seq: 5, name: "x", address: "y", minutes: 0, age: 0, watches: true };
+        const title = () => find(window.warning.contentItem, "bannerTitle").text;
+        window.warning.counting = false;
+        ready({ devices: [act], controlled_by: "x", watched: true, notices: [seen], notices_of: "r1" });
+        tryVerify(() => window.warning.visible && title().indexOf("watched") > 0);
+        verify(window.noticeText(seen).indexOf("only looking") > 0);
+        ready({ devices: [act], notices: [seen], notices_of: "r1" });
+        tryVerify(() => title().indexOf("was watched") > 0);
+        ready({ devices: [act], controlled_by: "x", notices: [seen, Object.assign({}, seen, { seq: 6, watches: false })], notices_of: "r1" });
+        tryVerify(() => title().indexOf("controlled") > 0);
+        ready({ devices: [act], notices: [seen, Object.assign({}, seen, { seq: 6, watches: false })], notices_of: "r1" });
+        tryVerify(() => title().indexOf("was controlled") > 0);
+        window.warning.hide();
+        window.warning.counting = true;
+        // Not left behind.
+        ready({ devices: [act], look_only: true });
+        tryVerify(() => lookRow(0) && lookRow(0).visible);
+        find(lookRow(0), "lookOnly").clicked();
+        window.close();
+        compare(window.lowering, "");
+    }
+
     function test_theLog() {
         ready({ devices: [phone] });
         tryVerify(() => button("log"));

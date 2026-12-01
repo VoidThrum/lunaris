@@ -34,6 +34,7 @@ Nobody gets in by knowing the address, or by knowing the password. A device pair
 | A session of the page on GitHub is its device's: coming back takes the token AND a signature by the key | `Access::resume`, `proof` in way.js |
 | A passkey: allowed per device here, only while nobody is in control; stands in for the password beside the device's key, 30 days from the password; the first one is kept, another refused until it is allowed anew; what ends sessions ends it | `passkey.rs`, `Access::login`, `forget` |
 | Ending closes the connection, and does not wait for the browser or the queue | `session_ends`, `Controller::attach` |
+| A device that may only look: in memory a flag, in the file a list of its own (`watchers`) so that an older program refuses it; decided per connection before anything of it is heard (`Controller::looks`, `may_act`), an unknown connection may nothing; the bridge gets no input queue, no clipboard, no commands, no sound; never told as less than it was | `Stored::apart`, `look_only` (access.rs, lib.rs), `setup_bridge_session`, `Controller::watched` |
 | A yes counts for the holder it was asked about; one question at a time, back-off | `may_ask`, `claim` |
 | A service's management: administrators only; the screen's user gets a reduced status (who is in control and from where, not which devices there are) | `allowed_at_screen`, `at_screen`, `ADMIN_PIPE_NAME` |
 | Candidates are written anew; an SDP carries none | `candidate_of`, `sdp_of` |

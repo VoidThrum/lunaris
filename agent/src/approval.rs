@@ -195,7 +195,7 @@ fn allowed_at_screen(request: &crate::web::control::Request, as_system: bool) ->
 /// there are, nor a device waiting to be paired (its number).
 fn at_screen(mut answer: serde_json::Value, as_system: bool) -> serde_json::Value {
     if let Some(fields) = answer.as_object_mut().filter(|_| as_system) {
-        fields.retain(|name, _| ["ok", "error", "password", "controlled_by", "controlled_from", "notices", "notices_of", "addresses", "chat", "chat_with", "lines"].contains(&name.as_str()));
+        fields.retain(|name, _| ["ok", "error", "password", "watched", "controlled_by", "controlled_from", "notices", "notices_of", "addresses", "chat", "chat_with", "lines"].contains(&name.as_str()));
     }
     // Nor who was here before: another user of this computer may have been
     // at the screen then.
@@ -356,12 +356,13 @@ mod tests {
         use crate::web::control::Request::*;
         let managing = [
             Pair { fingerprint: String::new(), trust_network: true },
-            Answer { check: String::new(), accept: true },
+            Answer { check: String::new(), accept: true, view: false },
             Link { fingerprint: String::new() },
             Invite,
             Address,
             Revoke { id: String::new() },
             Log { device: String::new() },
+            LookOnly { id: String::new() },
             Password { password: String::new() },
             NewPassword,
             Clipboard { on: true },

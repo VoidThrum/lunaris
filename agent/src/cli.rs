@@ -129,7 +129,7 @@ pub fn devices(config_path: &str) -> Res<()> {
     }
     for d in devices {
         let now = if d["control"] == true { "in control" } else if d["connected"] == true { "connected" } else { "" };
-        println!("{}  {}  {}  {now}", plain(&d["id"]), plain(&d["name"]), plain(&d["address"]));
+        println!("{}  {}  {}  {}{now}", plain(&d["id"]), plain(&d["name"]), plain(&d["address"]), if d["view"] == true { "only looks " } else { "" });
     }
     Ok(())
 }
@@ -178,7 +178,7 @@ pub fn revoke(config_path: &str, id: &str) -> Res<()> {
 }
 
 /// `pholink pair`: only with a person at the terminal.
-pub fn pair(config_path: &str, trust_network: bool, code: bool, link: bool) -> Res<()> {
+pub fn pair(config_path: &str, trust_network: bool, code: bool, link: bool, view: bool) -> Res<()> {
     if !std::io::stdin().is_terminal() {
         return Err("a person has to accept the device: run this in a terminal".into());
     }
@@ -227,11 +227,11 @@ pub fn pair(config_path: &str, trust_network: bool, code: bool, link: bool) -> R
     };
     println!("\n{} from {} wants in.", plain(&waiting["name"]), plain(&waiting["address"]));
     println!("The browser must show the same number:  {}", plain(&waiting["check"]));
-    println!("Let it in? Type yes:");
+    println!("{} Type yes:", if view { "Let it in, only to look?" } else { "Let it in?" });
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line)?;
     let accept = line.trim().eq_ignore_ascii_case("yes");
-    ask(config_path, Request::Answer { check: plain(&waiting["check"]), accept })?;
+    ask(config_path, Request::Answer { check: plain(&waiting["check"]), accept, view })?;
     println!("{}", if accept { "Added." } else { "Refused." });
     Ok(())
 }

@@ -22,7 +22,7 @@ Agent, với thiết bị chỉ xem:
 - không tự đăng nhập lại bằng passkey (không hiện lựa chọn);
 - không giành được phiên của thiết bị điều khiển, và không được hỏi để giành. Thiết bị điều khiển thì giành được phiên của nó, không cần hỏi.
 
-Vẫn có: hình, tiếng (tắt được theo thiết bị, mặc định tắt), trò chuyện. Thanh cảnh báo và icon vẫn báo, ghi "đang xem".
+Vẫn có: hình, trò chuyện. Tiếng tắt hẳn (bản đầu không có công tắc theo thiết bị). Thanh cảnh báo và icon vẫn báo, ghi "đang xem".
 
 Vẫn một người một lúc. Nhiều người cùng xem là việc khác.
 

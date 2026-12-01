@@ -465,6 +465,8 @@ pub async fn setup_bridge_session(
     encoder_csc_mode: Option<i32>,
     // The codecs the client says it decodes; None from older clients.
     decode_codecs: Option<Vec<String>>,
+    // It may only look: nothing of it reaches this computer.
+    look_only: bool,
 ) -> Result<Arc<BridgeSession>> {
     info!("Media library active: host cursor visible by default (toggle with Ctrl+Alt+Shift+N)");
     // Do NOT hide host cursor by default — keeping cursor visible ensures:
@@ -1055,10 +1057,13 @@ pub async fn setup_bridge_session(
         .await?;
 
     // Clipboard sharing (share.rs).
-    match crate::share::attach(&peer_connection, &input).await {
-        Ok(tasks) => spawned_tasks.extend(tasks),
-        Err(e) => warn!("Clipboard channel unavailable: {}", e),
+    if !look_only {
+        match crate::share::attach(&peer_connection, &input).await {
+            Ok(tasks) => spawned_tasks.extend(tasks),
+            Err(e) => warn!("Clipboard channel unavailable: {}", e),
+        }
     }
+    let inputs = |device| (!look_only).then(|| (input.clone(), device));
     // One count for the mouse's channels, which deliver beside each other:
     // a position that comes late on one does not undo a newer one of another.
     let pointer_sequence = Arc::new(std::sync::atomic::AtomicU32::new(0));
@@ -1069,8 +1074,8 @@ pub async fn setup_bridge_session(
             general_channel,
             TransportChannel(TransportChannelId::GENERAL),
             Default::default(),
-            Some((input.clone(), Device::Mouse)),
-            Some(pipeline_cmd_tx_shared.clone()),
+            inputs(Device::Mouse),
+            (!look_only).then(|| pipeline_cmd_tx_shared.clone()),
             Some(latest_host_cursor_payload.clone()),
         )
         .await,
@@ -1080,7 +1085,7 @@ pub async fn setup_bridge_session(
             mouse_reliable_channel,
             TransportChannel(TransportChannelId::MOUSE_RELIABLE),
             pointer_sequence.clone(),
-            Some((input.clone(), Device::Mouse)),
+            inputs(Device::Mouse),
             None,
             None,
         )
@@ -1091,7 +1096,7 @@ pub async fn setup_bridge_session(
             mouse_absolute_channel,
             TransportChannel(TransportChannelId::MOUSE_ABSOLUTE),
             pointer_sequence.clone(),
-            Some((input.clone(), Device::Mouse)),
+            inputs(Device::Mouse),
             None,
             None,
         )
@@ -1102,7 +1107,7 @@ pub async fn setup_bridge_session(
             mouse_relative_channel,
             TransportChannel(TransportChannelId::MOUSE_RELATIVE),
             pointer_sequence.clone(),
-            Some((input.clone(), Device::Mouse)),
+            inputs(Device::Mouse),
             None,
             None,
         )
@@ -1113,7 +1118,7 @@ pub async fn setup_bridge_session(
             keyboard_channel,
             TransportChannel(TransportChannelId::KEYBOARD),
             Default::default(),
-            Some((input.clone(), Device::Keyboard)),
+            inputs(Device::Keyboard),
             None,
             None,
         )
@@ -1146,7 +1151,7 @@ pub async fn setup_bridge_session(
     let audio_tx_clone = audio_tx.clone();
 
     // Tests set this so that nothing they do moves the user's pointer.
-    let no_local_input = std::env::var_os("LUNARIS_TEST_NO_LOCAL_INPUT").is_some();
+    let no_local_input = look_only || std::env::var_os("LUNARIS_TEST_NO_LOCAL_INPUT").is_some();
     let local_injector = if no_local_input { None } else { lunaris_media::input::InputInjector::new() };
     if let Some(injector) = local_injector {
         // Absolute moves land on the screen this viewer watches (the id its
@@ -1181,6 +1186,8 @@ pub async fn setup_bridge_session(
                 do_keys(&keys, &injector_clone, &held_keys_clone);
             })
             .expect("Failed to spawn keyboard input thread");
+    } else if look_only {
+        info!("{client_id} may only look: no input, no clipboard, no sound");
     } else {
         error!(
             "InputInjector: no input backend available — remote mouse/keyboard disabled. \
@@ -1275,6 +1282,7 @@ pub async fn setup_bridge_session(
                         forwarded_bytes = 0;
                     }
                 }
+                lunaris_media::pipeline::MediaEvent::AudioFrame(_) if look_only => {}
                 lunaris_media::pipeline::MediaEvent::AudioFrame(frame) => {
                     let duration = Duration::from_micros(frame.duration);
                     let sample = Sample {

@@ -22,7 +22,8 @@ Written for PhoLink are the page in the browser, pairing and signing in, the dir
 | Reach | LAN, VPN, Internet (TURN) | LAN, VPN |
 | Getting in | account on the server (two-factor possible), direct password, invite link | a device approved at the computer **and** a password, or a passkey |
 | Several computers | yes, managed on the server | a list in the browser |
-| Users and groups, access log | yes | no |
+| Users and groups | yes | no |
+| Access log | yes, on the server | yes, on the controlled computer |
 | Text chat, touch controls for phones | yes | yes |
 | Waking a black screen | by itself when a session starts (Linux) | a button |
 | Wake-on-LAN, restarting the computer | yes | no |
@@ -114,6 +115,20 @@ Programs that were started through a service such as Docker or `systemd-run`, or
 A terminal is offered only where your login shell is listed in `/etc/shells`, and never to the account of `pholink-system`.
 
 A zellij or tmux session that was started elsewhere outlives it, too. For long work, start the session in a terminal on the computer itself and attach to it here (`zellij attach <name>`): what runs in it goes on when the phone is gone. A session that is started inside this terminal ends with it. This also means that "Disconnect", removing the device and a new password do not stop what was typed into such a session. If you suspect somebody else used it, end it as well (`zellij kill-session <name>`, `tmux kill-session -t <name>`).
+
+### A device that may only look
+
+When a device asks to be paired, choose "Allow, only to look" in the window, or run `pholink pair --view`. A device that is paired already has "Only look" in the list of devices; what it has open ends at once.
+
+Such a device sees the screen and can chat. The controlled computer ignores its mouse and keyboard and gives it no clipboard, sound, terminal or wake button, and it always signs in with the password. It cannot take over from a device that controls, and a device that controls takes over from it without a question. While it watches, others cannot: one device at a time, as before.
+
+To let it control again, remove it and pair it anew. A PhoLink older than 0.9.8 does not know such devices and refuses them, so going back to an older version does not let them control.
+
+### The log
+
+"Log" in the window, or `pholink log`, lists who was paired, signed in, controlled or only watched and for how long, wrong passwords, opened terminals, and changes of what a device may do. It is kept for 90 days at most and can only be read on that computer. What was typed, chatted, copied or run in a terminal is not in it.
+
+Whoever controls the computer can change these files, so they show you what happened but prove nothing.
 
 ### The screen is black
 

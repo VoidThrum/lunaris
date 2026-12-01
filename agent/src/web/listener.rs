@@ -87,6 +87,8 @@ struct Control {
     began_more: usize,
     /// Open connection -> its device, and where it comes from.
     open: HashMap<String, (String, IpAddr)>,
+    /// Connections of devices that may only look.
+    lookers: std::collections::HashSet<String>,
     /// The connection the person here is being asked about.
     asking: Option<String>,
     /// Device -> how often in a row it was not let in, and when last.
@@ -123,6 +125,18 @@ impl Controller {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// `conn` may only look. Said before anything of it is heard.
+    fn looks(&self, conn: &str) {
+        self.lock().lookers.insert(conn.into());
+    }
+
+    /// Whether what `conn` does here counts; not of one that is gone, or never
+    /// was.
+    pub fn may_act(&self, conn: &str) -> bool {
+        let control = self.lock();
+        control.open.contains_key(conn) && !control.lookers.contains(conn)
+    }
+
     /// Takes a new connection of `device` in, unless it has too many.
     fn enter(&self, conn: &str, device: &str, from: IpAddr) -> bool {
         let mut control = self.lock();
@@ -138,7 +152,7 @@ impl Controller {
     fn may_wake(&self, conn: &str) -> Option<bool> {
         let control = self.lock();
         match &control.holder {
-            _ if !control.open.contains_key(conn) => None,
+            _ if !control.open.contains_key(conn) || control.lookers.contains(conn) => None,
             Some(h) if h.conn == conn => Some(false),
             Some(_) => None,
             None => Some(true),
@@ -203,6 +217,7 @@ impl Controller {
         self.asked(conn, false);
         self.lock().open.remove(conn);
         self.release(conn);
+        self.lock().lookers.remove(conn);
     }
 
     /// Whether the person here may be asked about `conn` now: one question
@@ -211,6 +226,9 @@ impl Controller {
     fn may_ask(&self, conn: &str, device: &str, now: Instant) -> Option<String> {
         let mut control = self.lock();
         let holder = control.holder.as_ref().map(|h| h.conn.clone())?;
+        if control.lookers.contains(conn) {
+            return None;
+        }
         if control.asking.is_some() {
             return None;
         }
@@ -275,7 +293,10 @@ impl Controller {
         let mut control = self.lock();
         let replaced = match control.holder.as_ref() {
             Some(h) if h.conn == conn => return Ok(None),
-            Some(h) if h.device != device && allowed != Some(h.conn.as_str()) => return Err(()),
+            // Who may only look takes it from nobody. From them it is taken
+            // without a question.
+            Some(h) if h.device != device && control.lookers.contains(conn) => return Err(()),
+            Some(h) if h.device != device && allowed != Some(h.conn.as_str()) && !control.lookers.contains(&h.conn) => return Err(()),
             Some(h) => {
                 let _ = h.tx.send(SignalingMessage::EndSession { target_id: "this".into() });
                 Some(h.conn.clone())
@@ -356,6 +377,13 @@ impl Controller {
         self.holder()?.1
     }
 
+    /// Whether whoever has the screen now only looks. Not sure: no, so that
+    /// control is never said to be less.
+    pub fn watched(&self) -> bool {
+        let control = self.lock();
+        control.holder.as_ref().is_some_and(|h| control.lookers.contains(&h.conn))
+    }
+
     pub fn holder(&self) -> Option<super::remind::Who> {
         let control = self.lock();
         let holder = control.holder.as_ref()?;
@@ -433,7 +461,11 @@ impl Web {
         let addresses: Vec<String> = self.ips().iter().take(MAX_ADDRESSES_TOLD).map(|ip| ip.to_string()).collect();
         let hashes = self.certs.as_ref().map(|c| c.hashes(unix_now())).unwrap_or_default();
         let mut about = json!({ "computer": self.computer, "clipboard": self.clipboard.load(Relaxed), "addresses": addresses, "port": self.direct_port.load(Relaxed), "hashes": hashes, "chat": true, "wake": true });
-        if super::shell::supported() {
+        if self.access.only_looks(device) {
+            about["view"] = json!(true);
+            about["clipboard"] = json!(false);
+            about["wake"] = json!(false);
+        } else if super::shell::supported() {
             about["terminal"] = json!(self.access.terminal_allowed(device));
         }
         about
@@ -1106,6 +1138,10 @@ pub(super) async fn run_session(mut out: Outgoing, incoming: Incoming, shared: S
         out.last(SignalingMessage::Error { message: "too many".into() }).await;
         return;
     }
+    // (Made so after this, its session has ended: that is looked at next.)
+    if shared.web.access.only_looks(&device) {
+        shared.web.controller.looks(&conn);
+    }
     // Only now, and as long as it runs: a session token alone holds no place.
     if !known.signed_in() {
         shared.web.controller.leave(&conn);
@@ -1422,9 +1458,10 @@ fn take(shared: &Shared, who: &Who<'_>, tx: &mpsc::UnboundedSender<SignalingMess
         _ => {}
     }
     if matches!(sig, SignalingMessage::RequestSession { .. }) {
+        let what = if controller.may_act(conn) { "control" } else { "watch" };
         controller.logged(conn, || {
             let (name, _) = shared.web.who((device.into(), None));
-            shared.web.access.log.begin("control", device, &name, &who.peer.to_canonical().to_string())
+            shared.web.access.log.begin(what, device, &name, &who.peer.to_canonical().to_string())
         });
         controller.hears_of(conn);
     }
@@ -2327,6 +2364,110 @@ mod tests {
     }
 
     /// A page that only lights up the screen now and then is in use.
+    /// Who may only look takes control from nobody, wakes nothing and asks
+    /// nobody; who may do more takes it from them.
+    #[tokio::test]
+    async fn who_may_only_look_is_in_nobodys_way() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let c = Controller::default();
+        let from: IpAddr = "192.168.1.20".parse().unwrap();
+        for (conn, device) in [("look", "a"), ("act", "b"), ("act2", "c")] {
+            assert!(c.enter(conn, device, from));
+        }
+        c.looks("look");
+        assert!(c.may_act("act") && !c.may_act("look") && !c.may_act("nobody"));
+        let now = Instant::now();
+        assert_eq!((c.wakes("look", now), c.may_wake("look")), (None, None));
+        assert!(!c.watched());
+        assert!(c.claim("a", "look", &tx, None).unwrap().is_none());
+        assert!(c.watched());
+        assert_eq!((c.wakes("look", now), c.may_wake("look")), (None, None));
+        // Taken without a question.
+        assert_eq!(c.claim("b", "act", &tx, None).unwrap().as_deref(), Some("look"));
+        assert!(c.holds("act") && !c.watched());
+        // And not back, also if somebody said yes, nor may they be asked.
+        assert!(c.claim("a", "look", &tx, None).is_err());
+        assert!(c.claim("a", "look", &tx, Some("act")).is_err());
+        assert_eq!(c.may_ask("look", "a", now), None);
+        assert!(c.holds("act"));
+        // Two that may act ask each other as before.
+        assert!(c.claim("c", "act2", &tx, None).is_err());
+        assert_eq!(c.may_ask("act2", "c", now).as_deref(), Some("act"));
+        // Gone, it is nobody; the number is not somebody else's.
+        c.leave("look");
+        assert!(!c.may_act("look") && c.lock().lookers.is_empty());
+    }
+
+    /// Also if its terminal were allowed: the connection only looks.
+    #[tokio::test]
+    async fn a_connection_that_only_looks_has_no_terminal() {
+        let mut s = site().await;
+        let b = paired(&s.web.access).await;
+        s.web.access.allow_terminal(&b.id, super::super::access::Allowed::Always).unwrap();
+        let cookie = s.cookie(&b).await;
+        let mut ws = s.socket(&cookie).await;
+        say(&mut ws, request_session()).await;
+        let conn = hears(&mut s.inbound).await.unwrap().target().unwrap().to_string();
+        s.web.controller.looks(&conn);
+        for action in ["open", "input", "resize"] {
+            say(&mut ws, SignalingMessage::Terminal { target_id: "x".into(), action: action.into(), status: String::new(), data: String::new(), n: 0, cols: 80, rows: 24 }).await;
+            let Some(SignalingMessage::Terminal { action, status, .. }) = told(&mut ws).await else { panic!() };
+            assert_eq!((action.as_str(), status.as_str()), ("refused", "off"));
+        }
+        assert!(!s.web.terminal.is_open());
+    }
+
+    /// What a session may do is the computer's word: of one that is gone, or
+    /// not known, nothing.
+    #[tokio::test]
+    async fn the_session_logic_asks_what_a_device_may() {
+        let s = site().await;
+        let from: IpAddr = "192.168.1.20".parse().unwrap();
+        let (act, look) = (format!("{}1", super::super::CONN_PREFIX), format!("{}2", super::super::CONN_PREFIX));
+        assert!(s.web.controller.enter(&act, "a", from) && s.web.controller.enter(&look, "b", from));
+        s.web.controller.looks(&look);
+        assert!(!crate::look_only(Some(&s.web), &act));
+        assert!(crate::look_only(Some(&s.web), &look));
+        s.web.controller.leave(&act);
+        assert!(crate::look_only(Some(&s.web), &act));
+        // Said of the connection: one that was revoked while it controlled did not just look.
+        let (tx, _rx) = mpsc::unbounded_channel();
+        assert!(s.web.controller.enter(&act, "gone", from));
+        assert!(s.web.controller.claim("gone", &act, &tx, None).is_ok());
+        assert!(s.web.access.only_looks("gone") && !s.web.controller.watched());
+    }
+
+    /// The same over a connection: what the device is, not what it says.
+    #[tokio::test]
+    async fn a_device_that_may_only_look() {
+        let mut s = site().await;
+        let b = paired(&s.web.access).await;
+        let mut ws = { let cookie = s.cookie(&b).await; s.socket(&cookie).await };
+        s.web.access.look_only(&b.id).unwrap();
+        // Its session ended with that.
+        assert!(tokio::time::timeout(Duration::from_secs(5), async { while let Some(Ok(_)) = futures_util::StreamExt::next(&mut ws).await {} }).await.is_ok());
+        let cookie = s.cookie(&b).await;
+        let about = s.web.about(&b.id);
+        assert!(about["view"] == true && about["clipboard"] == false && about["wake"] == false && about.get("terminal").is_none());
+        let mut ws = s.socket(&cookie).await;
+        say(&mut ws, request_session()).await;
+        let Some(SignalingMessage::RequestSession { client_id, .. }) = tokio::time::timeout(Duration::from_secs(5), s.inbound.recv()).await.unwrap() else { panic!() };
+        assert!(s.web.controller.holds(&client_id) && !s.web.controller.may_act(&client_id));
+        // No terminal, and the screen is not lit up.
+        say(&mut ws, SignalingMessage::Terminal { target_id: "x".into(), action: "open".into(), status: String::new(), data: String::new(), n: 0, cols: 80, rows: 24 }).await;
+        say(&mut ws, SignalingMessage::Wake { target_id: "x".into() }).await;
+        let (mut refused, mut woken) = (false, None);
+        while !refused || woken.is_none() {
+            match tokio::time::timeout(Duration::from_secs(5), async { loop { if let Some(Ok(tokio_tungstenite::tungstenite::Message::Text(t))) = futures_util::StreamExt::next(&mut ws).await { break serde_json::from_str::<SignalingMessage>(&t).unwrap() } } }).await.unwrap() {
+                SignalingMessage::Terminal { action, status, .. } => { assert_eq!((action.as_str(), status.as_str()), ("refused", "off")); refused = true }
+                SignalingMessage::Woken { ok, .. } => woken = Some(ok),
+                _ => {}
+            }
+        }
+        assert_eq!(woken, Some(false));
+        assert!(!s.web.terminal.is_open());
+    }
+
     /// Who was in control, and for how long: however it ended.
     #[tokio::test]
     async fn control_is_in_the_log_until_it_ends() {

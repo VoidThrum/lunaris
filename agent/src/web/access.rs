@@ -92,6 +92,11 @@ pub struct Device {
     /// Its passkey, in place of the password for a while (passkey.rs).
     #[serde(default)]
     pub remembered: super::passkey::Remembered,
+    /// It sees the screen and does nothing here. Kept in a list of its own
+    /// (`Stored`): a program before this, which would let it control, does not
+    /// know it at all.
+    #[serde(skip)]
+    pub view: bool,
     /// When this was last written to the file.
     #[serde(skip)]
     saved: u64,
@@ -123,6 +128,26 @@ struct Stored {
     password_hash: Option<String>,
     #[serde(default)]
     devices: Vec<Device>,
+    /// In the file only: the devices that may only look.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    watchers: Vec<Device>,
+}
+
+impl Stored {
+    /// As it is in the file.
+    fn apart(&self) -> Stored {
+        let (watchers, devices) = self.devices.iter().cloned().partition(|d| d.view);
+        Stored { password_hash: self.password_hash.clone(), devices, watchers }
+    }
+
+    /// As it is in memory. A device in both lists may only look.
+    fn together(mut self) -> Stored {
+        let watchers = std::mem::take(&mut self.watchers);
+        self.devices.retain(|d| !watchers.iter().any(|w| w.id == d.id || w.public_key == d.public_key));
+        let only_look = |w: Device| Device { view: true, terminal: Allowed::Off, remembered: Default::default(), ..w };
+        self.devices.extend(watchers.into_iter().map(only_look));
+        self
+    }
 }
 
 /// A device that gave the right code and password and waits for the person here.
@@ -351,7 +376,7 @@ impl Access {
     pub fn open(file: Option<PathBuf>, cert: String) -> Result<Self, String> {
         let stored = match file.as_deref().map(std::fs::read_to_string) {
             None => Stored::default(),
-            Some(Ok(text)) => serde_json::from_str(&text).map_err(|e| format!("the list of paired devices cannot be read: {e}"))?,
+            Some(Ok(text)) => serde_json::from_str::<Stored>(&text).map_err(|e| format!("the list of paired devices cannot be read: {e}"))?.together(),
             Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => Stored::default(),
             Some(Err(e)) => return Err(format!("the list of paired devices cannot be read: {e}")),
         };
@@ -386,7 +411,7 @@ impl Access {
 
     fn save(&self, stored: &Stored) -> Result<(), String> {
         let Some(file) = &self.file else { return Ok(()) };
-        let text = serde_json::to_string_pretty(stored).map_err(|e| e.to_string())?;
+        let text = serde_json::to_string_pretty(&stored.apart()).map_err(|e| e.to_string())?;
         crate::pairing::write_private(file, text.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))
     }
 
@@ -557,7 +582,13 @@ impl Access {
 
     /// The person's answer to the device with this check number (so that an
     /// answer cannot land on another one that came in between).
+    #[cfg(test)]
     pub fn answer(&self, check: &str, accept: bool, now: Instant) -> Result<(), String> {
+        self.answer_as(check, accept, false, now)
+    }
+
+    /// `view`: it may only look.
+    pub fn answer_as(&self, check: &str, accept: bool, view: bool, now: Instant) -> Result<(), String> {
         let mut state = self.lock();
         let waiting = match std::mem::replace(&mut state.pairing, Pairing::Closed) {
             Pairing::Waiting(w) if now < w.until && w.pending.check == check => w,
@@ -572,7 +603,7 @@ impl Access {
             state.answered = Some((waiting.request, PairStatus::Refused));
             return Ok(());
         }
-        let device = waiting.device;
+        let device = Device { view, ..waiting.device };
         state.ticket = waiting.ticket.then(|| (waiting.request.clone(), device.id.clone(), now + TICKET));
         state.stored.devices.push(device.clone());
         if let Err(e) = self.save(&state.stored) {
@@ -582,7 +613,8 @@ impl Access {
             return Err(e);
         }
         info!("Web: device {:?} ({}) paired", device.name, device.id);
-        self.log.put(super::log::Entry { address: waiting.pending.address.clone(), ..Self::entry("paired", &device) });
+        let detail = if view { "view".into() } else { String::new() };
+        self.log.put(super::log::Entry { address: waiting.pending.address.clone(), detail, ..Self::entry("paired", &device) });
         state.answered = Some((waiting.request, PairStatus::Accepted { device: device.id, cert: self.cert.clone(), ticket: waiting.ticket }));
         Ok(())
     }
@@ -603,6 +635,31 @@ impl Access {
         }
     }
 
+    /// Whether a device may only look; also one that is not known (any more).
+    pub fn only_looks(&self, id: &str) -> bool {
+        self.lock().stored.devices.iter().find(|d| d.id == id).is_none_or(|d| d.view)
+    }
+
+    /// From now on it may only look, also when that cannot be written. What it
+    /// has open ends. The way back is to pair it again.
+    pub fn look_only(&self, id: &str) -> Result<(), String> {
+        let mut state = self.lock();
+        let Some(device) = state.stored.devices.iter_mut().find(|d| d.id == id) else {
+            return Err("no such device".into());
+        };
+        if device.view {
+            return Ok(());
+        }
+        (device.view, device.terminal, device.remembered) = (true, Allowed::Off, Default::default());
+        device.outs += 1;
+        let entry = Self::entry("allowed", device);
+        self.log.put(super::log::Entry { detail: "view".into(), ..entry });
+        self.end_sessions(&mut state, |s| s.device == id);
+        let saved = self.save(&state.stored);
+        state.unsaved = saved.is_err();
+        saved
+    }
+
     pub fn terminal_allowed(&self, id: &str) -> Allowed {
         self.lock().stored.devices.iter().find(|d| d.id == id).map_or(Allowed::Off, |d| d.terminal)
     }
@@ -613,6 +670,9 @@ impl Access {
         let Some(device) = state.stored.devices.iter_mut().find(|d| d.id == id) else {
             return Err("no such device".into());
         };
+        if device.view && allowed != Allowed::Off {
+            return Err("that device may only look".into());
+        }
         let old = std::mem::replace(&mut device.terminal, allowed);
         let saved = self.save(&state.stored);
         state.unsaved |= saved.is_err() && allowed < old;
@@ -724,6 +784,7 @@ impl Access {
 
     fn waits(&self, public_key: String, name: &str, ip: IpAddr, ticket: bool, now: Instant) -> Waiting {
         let device = Device {
+            view: false,
             id: hex(&random::<16>()),
             name: clean_name(name),
             public_key,
@@ -995,6 +1056,9 @@ impl Access {
         let Some(device) = state.stored.devices.iter_mut().find(|d| d.id == id) else {
             return Err("no such device".into());
         };
+        if device.view && on {
+            return Err("that device may only look".into());
+        }
         device.remembered = super::passkey::Remembered { allowed: on, ..Default::default() };
         let saved = self.save(&state.stored);
         if saved.is_ok() || !on {
@@ -1212,6 +1276,79 @@ pub(crate) mod tests {
     }
 
     /// What was done is in the log, and no secret is.
+    #[tokio::test]
+    async fn what_only_looks_has_a_list_of_its_own() {
+        let dir = std::env::temp_dir().join(format!("pholink-view-{}", crate::pairing::to_hex(&random::<6>())));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("web_access.json");
+        let a = Access::open(Some(file.clone()), "ab".repeat(32)).unwrap();
+        a.set_password(PW).unwrap();
+        let (b, c) = (paired(&a).await, paired(&a).await);
+        a.allow_terminal(&b.id, Allowed::Always).unwrap();
+        a.allow_passkey(&b.id, true).unwrap();
+        let token = b.login(&a, PW, Instant::now()).await.unwrap();
+        assert!(!a.only_looks(&b.id) && a.only_looks("nobody"));
+        let seen = a.ended().borrow().to_owned();
+        a.look_only(&b.id).unwrap();
+        // What it had ends, and what else it was allowed.
+        assert!(a.peek(&token, Instant::now()).is_none() && *a.ended().borrow() != seen);
+        assert!(a.only_looks(&b.id) && !a.only_looks(&c.id));
+        assert_eq!((a.terminal_allowed(&b.id), a.passkey(&b.id, unix_now())), (Allowed::Off, "off"));
+        assert!(a.allow_terminal(&b.id, Allowed::Ask).is_err() && a.allow_passkey(&b.id, true).is_err());
+        assert!(a.allow_terminal(&b.id, Allowed::Off).is_ok() && a.allow_passkey(&b.id, false).is_ok());
+        // It still gets in, with the password.
+        assert!(b.login(&a, PW, Instant::now()).await.is_ok());
+        // A program before this does not know it.
+        #[derive(Deserialize)]
+        struct Before {
+            devices: Vec<serde_json::Value>,
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        let before: Before = serde_json::from_str(&text).unwrap();
+        assert_eq!(before.devices.iter().map(|d| d["id"].as_str().unwrap()).collect::<Vec<_>>(), [c.id.as_str()]);
+        assert!(!text.contains("\"view\""));
+        // And this one, after a start.
+        drop(a);
+        let a = Access::open(Some(file.clone()), "ab".repeat(32)).unwrap();
+        assert!(a.only_looks(&b.id) && !a.only_looks(&c.id) && a.devices().len() == 2);
+        // In both lists, whoever put it there: it may only look.
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let mut twice = v["watchers"][0].clone();
+        twice["terminal"] = "always".into();
+        v["devices"].as_array_mut().unwrap().push(twice.clone());
+        v["watchers"][0] = twice;
+        std::fs::write(&file, v.to_string()).unwrap();
+        let a = Access::open(Some(file.clone()), "ab".repeat(32)).unwrap();
+        assert!(a.only_looks(&b.id) && a.devices().len() == 2 && a.terminal_allowed(&b.id) == Allowed::Off);
+        // Paired as such, from the beginning.
+        let now = Instant::now();
+        let code = a.open_pairing(now).unwrap();
+        let d = Browser::new();
+        let (request, check) = a.pair(&code, PW, "Chrome", &d.public(), ip(), now).await.unwrap();
+        a.answer_as(&check, true, true, now).unwrap();
+        let PairStatus::Accepted { device, .. } = a.pair_status(&request, now) else { panic!() };
+        assert!(a.only_looks(&device));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Less holds also when it cannot be written, and is written later.
+    #[tokio::test]
+    async fn only_looking_holds_also_when_it_cannot_be_written() {
+        let dir = std::env::temp_dir().join(format!("pholink-view-{}", crate::pairing::to_hex(&random::<6>())));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("web_access.json");
+        let a = Access::open(Some(file.clone()), "ab".repeat(32)).unwrap();
+        a.set_password(PW).unwrap();
+        let b = paired(&a).await;
+        std::fs::rename(&dir, dir.with_extension("away")).unwrap();
+        assert!(a.look_only(&b.id).is_err());
+        assert!(a.only_looks(&b.id));
+        std::fs::rename(dir.with_extension("away"), &dir).unwrap();
+        a.save_again();
+        assert!(Access::open(Some(file), "ab".repeat(32)).unwrap().only_looks(&b.id));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn what_happens_is_in_the_log() {
         let dir = std::env::temp_dir().join(format!("pholink-access-{}", crate::pairing::to_hex(&random::<6>())));

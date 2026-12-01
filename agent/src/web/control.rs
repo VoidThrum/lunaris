@@ -40,7 +40,15 @@ pub enum Request {
     },
     ClosePairing,
     Pending,
-    Answer { check: String, accept: bool },
+    /// `view`: it may only look.
+    Answer {
+        check: String,
+        accept: bool,
+        #[serde(default)]
+        view: bool,
+    },
+    /// It may only look from now on.
+    LookOnly { id: String },
     Devices,
     /// What happened (log.rs), the newest first; of a device, by its id or
     /// the beginning of it.
@@ -84,7 +92,7 @@ pub fn fingerprint_matches(typed: &str, cert: &str) -> bool {
 
 /// A paired device, for the administrator here.
 fn of_device(web: &Web, d: &super::access::Device, holder: Option<&str>) -> Value {
-    json!({ "id": d.id, "name": d.name, "added": d.added, "last_used": d.last_used, "address": d.address,
+    json!({ "id": d.id, "name": d.name, "view": d.view, "added": d.added, "last_used": d.last_used, "address": d.address,
         "terminal": d.terminal, "passkey": { "state": d.remembered.state(super::access::unix_now()), "until": d.remembered.until }, "connected": web.controller.connected(&d.id), "control": holder == Some(d.id.as_str()) })
 }
 
@@ -152,7 +160,8 @@ pub fn answer(web: &Web, request: Request) -> Value {
             json!({ "ok": true })
         }
         Request::Pending => json!({ "pending": web.access.pending(now), "open": web.access.pairing_open(now) || web.access.link_open(now) }),
-        Request::Answer { check, accept } => done(web.access.answer(&check, accept, now)),
+        Request::Answer { check, accept, view } => done(web.access.answer_as(&check, accept, view, now)),
+        Request::LookOnly { id } => done(web.access.look_only(&id)),
         Request::Devices => {
             let holder = web.controller.device();
             let devices: Vec<Value> = web.access.devices().iter().map(|d| of_device(web, d, holder.as_deref())).collect();
@@ -216,7 +225,7 @@ pub fn answer(web: &Web, request: Request) -> Value {
             let controlled_by = holder.clone().map(|id| known.iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or(id));
             let devices: Vec<Value> = known.iter().map(|d| of_device(web, d, holder.as_deref())).collect();
             let addresses = web.addresses.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            json!({ "log": true, "password": web.access.has_password(), "chat": web.chat.last(), "chat_with": web.controller.turn(), "clipboard": web.clipboard.load(std::sync::atomic::Ordering::Relaxed), "controlled_by": controlled_by, "notices": web.notices.waiting(now), "notices_of": web.notices.run, "controlled_from": web.controller.from().map(|ip| ip.to_string()), "addresses": addresses, "terminal_supported": super::shell::supported(), "terminal": web.terminal.status(web), "devices": devices, "pending": web.access.pending(now), "open": web.access.pairing_open(now) || web.access.link_open(now) })
+            json!({ "log": true, "look_only": true, "watched": web.controller.watched(), "password": web.access.has_password(), "chat": web.chat.last(), "chat_with": web.controller.turn(), "clipboard": web.clipboard.load(std::sync::atomic::Ordering::Relaxed), "controlled_by": controlled_by, "notices": web.notices.waiting(now), "notices_of": web.notices.run, "controlled_from": web.controller.from().map(|ip| ip.to_string()), "addresses": addresses, "terminal_supported": super::shell::supported(), "terminal": web.terminal.status(web), "devices": devices, "pending": web.access.pending(now), "open": web.access.pairing_open(now) || web.access.link_open(now) })
         },
     }
 }
@@ -371,7 +380,7 @@ mod tests {
         assert_eq!(ask(Request::Pending).await.unwrap()["open"], true);
         ask(Request::ClosePairing).await.unwrap();
         assert_eq!(ask(Request::Pending).await.unwrap()["open"], false);
-        assert!(ask(Request::Answer { check: "1".into(), accept: true }).await.is_err());
+        assert!(ask(Request::Answer { check: "1".into(), accept: true, view: false }).await.is_err());
         assert!(ask(Request::Revoke { id: "x".into() }).await.is_err());
         assert!(ask(Request::Link { fingerprint: String::new() }).await.is_err(), "no address");
         *web.addresses.lock().unwrap() = vec!["https://192.168.1.5:6868".into(), "https://100.96.0.5:6868".into()];
