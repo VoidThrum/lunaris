@@ -48,7 +48,7 @@ After that, open [voidthrum.github.io/pholink](https://voidthrum.github.io/pholi
 
 ### A fingerprint in place of the password
 
-On the page on GitHub a device can be remembered for 30 days. Open PhoLink on the controlled computer and, under that device, set "Fingerprint" to "in place of the password". Then type the password on the device once with "Remember this device" ticked. The browser makes a passkey, and from then on you choose the computer and touch the sensor (or use the face or the screen lock).
+On the page on GitHub a device can be remembered for 30 days. Open PhoLink on the controlled computer and, under that device, turn on "Fingerprint in place of the password". Then type the password on the device once with "Remember this device" ticked. The browser makes a passkey, and from then on you choose the computer and touch the sensor (or use the face or the screen lock).
 
 <img src="docs/images/14-remember.png" width="220" alt="The password form offers to remember the device">
 
@@ -58,7 +58,7 @@ The page a computer serves itself at `https://<address>:6868` has no passkeys, b
 
 ### You are told when somebody is in control
 
-When a device takes control, the PhoLink icon in the tray blinks red for as long as it lasts, and a yellow banner appears at the top left of the controlled computer's screen. The banner gives the name and the IP address of the device and has a "Disconnect" button. It appears at every connection, goes after 15 seconds or when you close it, and comes back every 15 minutes. PhoLink draws it itself. It is not a desktop notification, so it also appears when those are off.
+When a device takes control, the waves of the PhoLink icon in the tray blink for as long as it lasts, and a yellow banner appears at the top left of the controlled computer's screen. The banner gives the name and the IP address of the device and has a "Disconnect" button. It appears at every connection, goes after 15 seconds or when you close it, and comes back every 15 minutes. PhoLink draws it itself. It is not a desktop notification, so it also appears when those are off.
 
 <img src="docs/images/11-warning.png" width="380" alt="The banner on the controlled computer">
 
@@ -78,7 +78,7 @@ The pictures are of an emulated phone and an example computer ([how they are mad
 
 A device can open a shell of the controlled computer as text, which is easier to use on a phone than the picture of a terminal window. It is off for every device.
 
-1. On the controlled computer, open PhoLink and find the device in the list. Beside "Terminal", choose "ask each time" or "always" and confirm. You can only allow more while nobody is in control. "Always" also works while nobody is at the computer, so use it for your own devices.
+1. On the controlled computer, open PhoLink and find the device in the list. Under "Terminal", choose "Ask each time" or "Always" and confirm. You can only allow more while nobody is in control. "Always" also works while nobody is at the computer, so use it for your own devices.
 
    <img src="docs/images/17-terminal-allow.png" width="300" alt="The device in the list, with the terminal choices off, ask each time and always">
 
@@ -86,7 +86,7 @@ A device can open a shell of the controlled computer as text, which is easier to
 
    <img src="docs/images/18-terminal-button.png" width="300" alt="The bar on a phone, with a ring around the terminal button">
 
-3. If you chose "ask each time", the controlled computer asks. Click "Accept" there with the mouse within 30 seconds. With "always" nothing is asked.
+3. If you chose "Ask each time", the controlled computer asks. Click "Accept" there with the mouse within 30 seconds. With "Always" nothing is asked.
 
    <img src="docs/images/20-terminal-waiting.png" width="220" alt="The phone waits for the terminal to be allowed"> <img src="docs/images/19-terminal-ask.png" width="300" alt="The window asks whether to allow the terminal">
 
@@ -120,7 +120,7 @@ The "Send keys" menu has the keys and combinations that a browser keeps for itse
 
 ### If something does not work
 
-If the computer's address changes, click "Copy link to new address" in its window and open that link in the paired browser.
+If the computer's address changes, click "Copy" beside "Copy link to new address" in its window and open that link in the paired browser.
 
 If the link does not work in your browser, click "Other ways" in the window. You then use a page that computer A serves itself at `https://<address>:6868`, and compare its certificate once.
 

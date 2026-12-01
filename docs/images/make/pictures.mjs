@@ -52,7 +52,7 @@ const phone = async () => { await c('Emulation.setDeviceMetricsOverride', { widt
 await c('Storage.clearDataForOrigin', { origin: SITE, storageTypes: 'all' });
 await c('Emulation.setUserAgentOverride', { userAgent: (await ev('navigator.userAgent')).replace(/\([^)]*\)/, '(Linux; Android 10; K)'), acceptLanguage: 'en-US' });
 await phone(); await open(`${SITE}/pholink/`); await until(on('empty')); 
-click(); await win('w-ready'); click('240,172,1'); await win('w-link'); click('60,399,0'); const { link } = await ctl({ cmd: 'invite' }); await open(link);
+click(); await win('w-ready'); click('240,172,1'); await win('w-link'); click('60,373,0'); const { link } = await ctl({ cmd: 'invite' }); await open(link);
 check('number', await until(on('check'))); await sleep(400);
 await shot('phone-check'); await win('w-allow');
 const { pending } = await ctl({ cmd: 'pending' }); await ctl({ cmd: 'answer', check: pending.check, accept: true });
@@ -70,7 +70,7 @@ await ev(`document.getElementById('password').value=${JSON.stringify(pw)};docume
 check('again', await until(PICTURE));
 await ctl({ cmd: 'disconnect' }); await until(`document.getElementById('session').hidden && ${on('login')}`);
 const { id } = (await ctl({ cmd: 'devices' })).devices[0];
-click(...Array(8).fill('240,500,5')); await win('w-allows');
+click(...Array(2).fill('240,500,5')); await win('w-allows');
 await ctl({ cmd: 'terminal_allow', id, mode: 'ask' }); await open(`${SITE}/pholink/`); await until(`document.querySelectorAll('#computers li').length===1`);
 await ev(`document.querySelector('#computers button').click()`); await until(on('login'));
 await ev(`document.getElementById('password').value=${JSON.stringify(pw)};document.getElementById('login').requestSubmit()`);

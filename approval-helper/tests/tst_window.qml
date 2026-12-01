@@ -337,34 +337,34 @@ TestCase {
         const off = Object.assign({}, phone, { passkey: { state: "off", until: 0 } });
         const on = Object.assign({}, laptop, { passkey: { state: "ready", until: 1798000000 } });
         ready({ devices: [off, on] });
-        tryVerify(() => passkeyRow(1) && passkeyRow(1).visible && find(passkeyRow(1), "passkeyOn").on);
-        verify(find(passkeyRow(0), "passkeyOff").on && !find(passkeyRow(0), "passkeyState").visible);
+        tryVerify(() => passkeyRow(1) && passkeyRow(1).visible && find(passkeyRow(1), "passkeySwitch").checked);
+        verify(!find(passkeyRow(0), "passkeySwitch").checked && !find(passkeyRow(0), "passkeyState").visible);
         verify(find(passkeyRow(1), "passkeyState").text.indexOf("2026") >= 0);
         // Said first what it means; nothing is asked yet.
-        find(passkeyRow(0), "passkeyOn").clicked();
+        find(passkeyRow(0), "passkeySwitch").clicked();
         tryVerify(() => find(passkeyRow(0), "passkeyWarning").visible);
         verify(!find(passkeyRow(1), "passkeyWarning").visible && !window.idle());
         compare(asks("passkey_allow").length, 0);
         find(passkeyRow(0), "passkeyNot").clicked();
         verify(!find(passkeyRow(0), "passkeyWarning").visible);
-        find(passkeyRow(0), "passkeyOn").clicked();
+        find(passkeyRow(0), "passkeySwitch").clicked();
         find(passkeyRow(0), "passkeySure").clicked();
         compare(JSON.stringify(last()), JSON.stringify({ cmd: "passkey_allow", id: phone.id, on: true }));
-        verify(!find(passkeyRow(0), "passkeyOn").on, "what the agent says counts");
+        verify(!find(passkeyRow(0), "passkeySwitch").checked, "what the agent says counts");
         bridge.answer("passkey_allow", { error: "somebody is in control now" });
         tryVerify(() => find(passkeyRow(0), "passkeyProblem").visible);
         verify(!find(passkeyRow(1), "passkeyProblem").visible);
         // Less: at once.
-        find(passkeyRow(1), "passkeyOff").clicked();
+        find(passkeyRow(1), "passkeySwitch").clicked();
         compare(JSON.stringify(last()), JSON.stringify({ cmd: "passkey_allow", id: laptop.id, on: false }));
         for (const state of ["allowed", "expired"]) {
             ready({ devices: [Object.assign({}, off, { passkey: { state: state, until: 0 } })] });
-            tryVerify(() => passkeyRow(0) && find(passkeyRow(0), "passkeyOn").on && find(passkeyRow(0), "passkeyState").visible);
+            tryVerify(() => passkeyRow(0) && find(passkeyRow(0), "passkeySwitch").checked && find(passkeyRow(0), "passkeyState").visible);
         }
         // Not left behind, and nothing of it with an older agent.
         ready({ devices: [off] });
-        tryVerify(() => find(passkeyRow(0), "passkeyOff").on);
-        find(passkeyRow(0), "passkeyOn").clicked();
+        tryVerify(() => !find(passkeyRow(0), "passkeySwitch").checked);
+        find(passkeyRow(0), "passkeySwitch").clicked();
         window.close();
         compare(window.allowingPasskey, "");
         ready({ devices: [phone] });

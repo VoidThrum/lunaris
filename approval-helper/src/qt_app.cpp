@@ -2,7 +2,9 @@
 #include <QAction>
 #include <QApplication>
 #include <QCursor>
+#include <QGuiApplication>
 #include <QIcon>
+#include <QImage>
 #include <QLocale>
 #include <QMenu>
 #include <QPainter>
@@ -40,22 +42,16 @@ QString text(const char *en, const char *vi) {
     return QString::fromUtf8(QLocale::system().name().startsWith(QLatin1String("vi")) ? vi : en);
 }
 
-// The icon while somebody is in control: on red, with a ring.
-QIcon alarm_icon() {
-    QPixmap picture(QStringLiteral(":/icons/icon.png"));
-    QPixmap out(picture.size());
-    out.fill(Qt::transparent);
-    QPainter p(&out);
-    p.setRenderHint(QPainter::Antialiasing);
-    const qreal side = out.width();
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor(0xd9, 0x48, 0x3b));
-    p.drawRoundedRect(QRectF(0, 0, side, side), side * 0.12, side * 0.12);
-    p.setBrush(QColor(0xff, 0xd1, 0x66));
-    p.drawEllipse(QRectF(side * 0.2, side * 0.2, side * 0.6, side * 0.6));
-    p.setBrush(QColor(0xd9, 0x48, 0x3b));
-    p.drawEllipse(QRectF(side * 0.36, side * 0.36, side * 0.28, side * 0.28));
-    return QIcon(out);
+// The icon without its waves, which go and come while somebody is in control.
+// They are what is above the bowl (of 256: the rim begins at 150).
+QIcon still_icon() {
+    QImage picture = QImage(QStringLiteral(":/icons/icon.png")).convertToFormat(QImage::Format_ARGB32);
+    const qreal one = picture.width() / 256.0;
+    const QColor ground = picture.pixelColor(qRound(30 * one), qRound(128 * one));
+    QPainter p(&picture);
+    p.fillRect(QRectF(48 * one, 50 * one, 160 * one, 98 * one).toRect(), ground);
+    p.end();
+    return QIcon(QPixmap::fromImage(picture));
 }
 
 } // namespace
@@ -74,6 +70,9 @@ void create_widgets_application() {
         g_app = new QApplication(g_argc, g_argv);
         // Only a tray and a window that hides: keep running.
         QApplication::setQuitOnLastWindowClosed(false);
+        // For the task bar; on Wayland it looks for pholink.desktop.
+        QApplication::setWindowIcon(QIcon(QStringLiteral(":/icons/icon.png")));
+        QGuiApplication::setDesktopFileName(QStringLiteral("pholink"));
     }
 }
 
@@ -131,8 +130,8 @@ void create_tray() {
     };
     // It blinks as long as somebody is in control or a terminal is open,
     // whatever the desktop does with notifications.
-    const QIcon calm = g_tray->icon(), alarm = alarm_icon();
-    auto blink = [calm, alarm, on = false]() mutable {
+    const QIcon calm = g_tray->icon(), still = still_icon();
+    auto blink = [calm, still, on = false]() mutable {
         unsigned char who[256];
         const bool controlled = lunaris_helper_connected() && lunaris_helper_controller(who, sizeof who);
         unsigned char whose[256];
@@ -141,7 +140,7 @@ void create_tray() {
         if (!controlled && !terminal && !on && g_tray->toolTip() == QLatin1String("PhoLink"))
             return;
         on = (controlled || terminal) && !on;
-        g_tray->setIcon(on ? alarm : calm);
+        g_tray->setIcon(on ? still : calm);
         QString tip = controlled ? text("PhoLink: controlled by ", "PhoLink: đang bị điều khiển bởi ") + QString::fromUtf8(reinterpret_cast<const char *>(who))
                                        : QStringLiteral("PhoLink");
         if (terminal) {

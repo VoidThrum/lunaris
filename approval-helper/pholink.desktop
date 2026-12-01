@@ -6,4 +6,5 @@ Comment[vi]=Điều khiển máy này từ trình duyệt cùng mạng
 Exec=/usr/lib/pholink/start-session --show
 Icon=pholink
 Terminal=false
+StartupWMClass=pholink-helper
 Categories=Network;RemoteAccess;

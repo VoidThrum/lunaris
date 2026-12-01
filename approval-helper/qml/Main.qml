@@ -307,27 +307,56 @@ ApplicationWindow {
         contentItem: Text { text: quiet.text; color: quiet.sure ? "#ffffff" : Theme.dark ? "#ff8a7d" : "#b5372b"; font.pixelSize: 13; font.underline: quiet.hovered && !quiet.sure; verticalAlignment: Text.AlignVCenter }
     }
 
-    /// One of a few, of which one is so.
+    /// One of a few, of which one is so: as wide as each of the others.
     component Choice: Button {
         id: choice
         property bool on: false
-        property bool last: false
         property bool bad: false
         Layout.fillWidth: true
+        Layout.preferredWidth: 1
         implicitHeight: 30
-        leftPadding: 6; rightPadding: 6
+        leftPadding: 4; rightPadding: 4
         Accessible.role: Accessible.RadioButton
         Accessible.name: text
         Accessible.checked: on
         background: Rectangle {
             radius: Theme.radiusSm
-            color: choice.on ? (choice.bad ? Theme.chili : Theme.accent) : choice.hovered ? Theme.surface3 : Theme.surface
-            border.width: choice.visualFocus ? 2 : 1
-            border.color: choice.visualFocus ? Theme.accentFg : choice.on ? "transparent" : Theme.borderStrong
+            color: choice.on ? (choice.bad ? Theme.chili : Theme.accent) : choice.hovered ? Theme.surface3 : "transparent"
+            border.width: choice.visualFocus ? 2 : 0
+            border.color: Theme.accentFg
             opacity: choice.enabled ? 1 : 0.6
         }
-        contentItem: Text { text: choice.text; color: choice.on ? "#ffffff" : Theme.text; font.pixelSize: 13; font.weight: choice.on ? Font.DemiBold : Font.Normal; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+        contentItem: Text { text: choice.text; color: choice.on ? "#ffffff" : Theme.text; font.pixelSize: 13; font.weight: choice.on ? Font.DemiBold : Font.Normal; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight }
     }
+    /// What the choices lie in.
+    component Choices: Rectangle {
+        default property alias content: several.data
+        Layout.fillWidth: true
+        implicitHeight: several.implicitHeight + 6
+        radius: Theme.radius
+        color: Theme.bg
+        border.width: 1; border.color: Theme.border
+        RowLayout { id: several; spacing: 2; anchors { fill: parent; margins: 3 } }
+    }
+    /// What a row of the settings is about, beside what changes it.
+    component Said: ColumnLayout {
+        id: about
+        property string name: ""
+        property string more: ""
+        property string moreName: ""
+        Layout.fillWidth: true
+        Layout.alignment: Qt.AlignVCenter
+        spacing: 2
+        Label { text: about.name; color: Theme.textStrong; font.pixelSize: 14 }
+        Label { objectName: about.moreName; visible: about.more !== ""; text: about.more; color: Theme.textMuted; font.pixelSize: 12 }
+    }
+    component Setting: RowLayout { Layout.fillWidth: true; Layout.minimumHeight: 40; spacing: 16 }
+    /// The buttons at the end of the settings' rows, all of one width.
+    component Act: Press { Layout.preferredWidth: 112; Layout.fillWidth: false; Layout.alignment: Qt.AlignVCenter; leftPadding: 8; rightPadding: 8 }
+    /// Buttons side by side, each as wide as the others.
+    component Share: Press { Layout.fillWidth: true; Layout.preferredWidth: 1; leftPadding: 8; rightPadding: 8 }
+    /// A line of a card, from edge to edge.
+    component Rule: Rectangle { Layout.fillWidth: true; Layout.leftMargin: -16; Layout.rightMargin: -16; implicitHeight: 1; color: Theme.border }
 
     component Card: Rectangle {
         default property alias content: inside.data
@@ -340,7 +369,6 @@ ApplicationWindow {
     }
     /// What simply is there, on the ground itself.
     component Plain: ColumnLayout { Layout.fillWidth: true; Layout.topMargin: 6; spacing: 8 }
-    component Line: Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Theme.border }
     /// A phone, or a screen on its foot.
     component Glyph: Item {
         property bool phone: false
@@ -376,17 +404,21 @@ ApplicationWindow {
     }
     component Toggle: Switch {
         id: toggle
+        padding: 0
+        implicitWidth: 40; implicitHeight: 32
+        Layout.alignment: Qt.AlignVCenter
         indicator: Rectangle {
-            implicitWidth: 40; implicitHeight: 22; radius: 3
+            implicitWidth: 40; implicitHeight: 22; radius: 11
             x: toggle.leftPadding; anchors.verticalCenter: parent.verticalCenter
             color: toggle.checked ? Theme.accent : Theme.surface3
             border.width: toggle.activeFocus ? 2 : 1
             border.color: toggle.activeFocus ? Theme.accentFg : Theme.borderStrong
-            Rectangle { width: 16; height: 16; radius: 2; y: 3; x: toggle.checked ? 21 : 3; color: toggle.checked ? "#ffffff" : Theme.textMuted }
+            Rectangle { width: 16; height: 16; radius: 8; y: 3; x: toggle.checked ? 21 : 3; color: toggle.checked ? "#ffffff" : Theme.textMuted }
         }
     }
     component Check: CheckBox {
         id: check
+        leftPadding: 0
         indicator: Rectangle {
             implicitWidth: 18; implicitHeight: 18; radius: 2
             x: check.leftPadding; anchors.verticalCenter: parent.verticalCenter
@@ -433,11 +465,13 @@ ApplicationWindow {
     TextEdit { id: clipText; visible: false }
 
     ScrollView {
+        id: page
         anchors.fill: parent
-        anchors.margins: 16
+        anchors.topMargin: 16
         contentWidth: availableWidth
         ColumnLayout {
-            width: parent.width
+            x: Math.round((page.availableWidth - width) / 2)
+            width: Math.min(page.availableWidth - 32, 560)
             spacing: 12
 
             Card {
@@ -454,9 +488,9 @@ ApplicationWindow {
                 }
                 RowLayout {
                     spacing: 8
-                    Press { objectName: "terminalSee"; on: Theme.ink; text: window.t("See it", "Xem"); onClicked: { window.problem = ""; screenView.open() }
+                    Share { objectName: "terminalSee"; on: Theme.ink; text: window.t("See it", "Xem"); onClicked: { window.problem = ""; screenView.open() }
                         background: Rectangle { radius: Theme.radius; color: parent.hovered ? "#f3e6cc" : Theme.cream; border.width: parent.visualFocus ? 2 : 0; border.color: Theme.ink } }
-                    Press { objectName: "terminalClose"; on: "#ffffff"; text: window.t("Close it", "Đóng terminal"); onClicked: window.ask({ cmd: "terminal_close" })
+                    Share { objectName: "terminalClose"; on: "#ffffff"; text: window.t("Close it", "Đóng terminal"); onClicked: window.ask({ cmd: "terminal_close" })
                         background: Rectangle { radius: Theme.radius; color: parent.hovered ? Theme.danger : "transparent"; border.width: parent.visualFocus ? 2 : 1; border.color: Theme.cream } }
                 }
             }
@@ -480,7 +514,7 @@ ApplicationWindow {
                 visible: window.firewall
                 tint: Theme.surface2
                 Label { text: window.t("The firewall of this computer may keep other devices out.", "Tường lửa của máy này có thể chặn máy khác.") }
-                Press { text: window.t("Open it for PhoLink", "Mở tường lửa cho PhoLink"); onClicked: bridge.openFirewall() }
+                Share { Layout.preferredWidth: -1; text: window.t("Open it for PhoLink", "Mở tường lửa cho PhoLink"); onClicked: bridge.openFirewall() }
             }
 
             Label { visible: window.problem !== ""; color: Theme.dark ? "#ff8a7d" : "#b5372b"; text: window.problem }
@@ -527,9 +561,10 @@ ApplicationWindow {
                 Label { color: Theme.ink; text: window.t("Allow it only when it shows this number:", "Chỉ cho phép khi máy kia hiện đúng số này:") }
                 Text { text: (window.state.pending || {}).check || ""; color: Theme.chili; font.pixelSize: 44; font.weight: Font.Bold; font.letterSpacing: 6 }
                 RowLayout {
-                    Big { text: window.t("Allow", "Cho phép"); on: "#ffffff"; onClicked: window.ask({ cmd: "answer", check: window.state.pending.check, accept: true })
+                    spacing: 8
+                    Big { Layout.preferredWidth: 1; text: window.t("Allow", "Cho phép"); on: "#ffffff"; onClicked: window.ask({ cmd: "answer", check: window.state.pending.check, accept: true })
                         background: Rectangle { radius: Theme.radius; color: parent.hovered ? "#0c4c3f" : Theme.glaze } }
-                    Press { implicitHeight: 52; on: Theme.ink; text: window.t("Refuse", "Từ chối"); onClicked: window.ask({ cmd: "answer", check: window.state.pending.check, accept: false })
+                    Share { implicitHeight: 52; font.pixelSize: 15; on: Theme.ink; text: window.t("Refuse", "Từ chối"); onClicked: window.ask({ cmd: "answer", check: window.state.pending.check, accept: false })
                         background: Rectangle { radius: Theme.radius; color: parent.hovered ? "#f3e6cc" : "transparent"; border.width: 1; border.color: "#b9a988" } }
                 }
             }
@@ -554,14 +589,16 @@ ApplicationWindow {
                 }
                 Label { color: Theme.textMuted; text: window.t("Same Wi-Fi or VPN. Works once, for ten minutes: send it to nobody else.", "Hai máy chung Wi-Fi hoặc VPN. Link dùng một lần trong 10 phút, đừng gửi cho người khác.") }
                 RowLayout {
+                    spacing: 8
                     BusyIndicator { palette { dark: Theme.accentFg; text: Theme.accentFg } implicitWidth: 24; implicitHeight: 24; running: window.step === "invite" && window.visible }
                     Label { color: Theme.textMuted; text: window.t("Waiting for the other device...", "Đang chờ máy kia...") }
                     Press { text: window.t("Copy again", "Copy lại"); onClicked: window.copy(window.link, "link") }
                 }
                 Secret {}
                 RowLayout {
-                    Press { objectName: "cancel"; text: window.t("Cancel", "Thôi"); onClicked: { window.ask({ cmd: "close_pairing" }); window.leave() } }
-                    Press { text: window.t("Other ways", "Cách khác"); onClicked: window.ask({ cmd: "link" }) }
+                    spacing: 8
+                    Share { objectName: "cancel"; text: window.t("Cancel", "Thôi"); onClicked: { window.ask({ cmd: "close_pairing" }); window.leave() } }
+                    Share { text: window.t("Other ways", "Cách khác"); onClicked: window.ask({ cmd: "link" }) }
                 }
             }
 
@@ -569,7 +606,7 @@ ApplicationWindow {
                 visible: window.step === "added"
                 Title { Layout.topMargin: 0; text: window.t("Done: the device is added", "Xong, đã thêm thiết bị") }
                 Secret {}
-                Press { main: true; text: window.t("I wrote it down", "Đã ghi"); onClicked: { window.secret = ""; window.leave() } }
+                Share { Layout.preferredWidth: -1; main: true; text: window.t("I wrote it down", "Đã ghi"); onClicked: { window.secret = ""; window.leave() } }
             }
 
             Card {
@@ -579,16 +616,17 @@ ApplicationWindow {
                 Field { id: own; Layout.fillWidth: true; echoMode: see.checked ? TextInput.Normal : TextInput.Password; placeholderText: window.t("Your own, 12 characters or more", "Tự đặt, từ 12 ký tự"); onAccepted: if (save.enabled) save.clicked() }
                 Check { id: see; text: window.t("Show", "Hiện") }
                 RowLayout {
-                    Press { id: save; main: true; enabled: own.text.length >= 12; text: window.t("Save", "Lưu"); onClicked: window.ask({ cmd: "password", password: own.text }) }
-                    Press { text: window.t("Make a strong one", "Tạo mật khẩu mạnh"); onClicked: window.ask({ cmd: "new_password" }) }
-                    Press { text: window.t("Cancel", "Thôi"); onClicked: { own.text = ""; window.leave() } }
+                    spacing: 8
+                    Share { id: save; main: true; enabled: own.text.length >= 12; text: window.t("Save", "Lưu"); onClicked: window.ask({ cmd: "password", password: own.text }) }
+                    Share { text: window.t("Cancel", "Thôi"); onClicked: { own.text = ""; window.leave() } }
                 }
+                Share { Layout.preferredWidth: -1; text: window.t("Make a strong one", "Tạo mật khẩu mạnh"); onClicked: window.ask({ cmd: "new_password" }) }
             }
 
             Card {
                 visible: window.step === "password"
                 Secret {}
-                Press { main: true; text: window.t("I wrote it down", "Đã ghi"); onClicked: { window.secret = ""; window.leave() } }
+                Share { Layout.preferredWidth: -1; main: true; text: window.t("I wrote it down", "Đã ghi"); onClicked: { window.secret = ""; window.leave() } }
             }
 
             // ---- Other ways: the page this computer serves itself ----
@@ -604,6 +642,8 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         Label { text: one.modelData.address + (one.modelData.address.indexOf("100.") === 0 ? "  (Tailscale)" : "  (LAN)"); font.pixelSize: 15 }
                         Press {
+                            Layout.preferredWidth: 132
+                            leftPadding: 8; rightPadding: 8
                             main: one.modelData.ready
                             text: window.copied === one.modelData.address ? window.t("Copied", "Đã copy")
                                 : one.modelData.ready ? window.t("Copy link", "Copy link") : window.t("Copy address", "Copy địa chỉ")
@@ -624,8 +664,9 @@ ApplicationWindow {
                     Press { id: lanGo; main: true; enabled: lanProof.text.replace(/[\s:]/g, "").length >= 16; text: window.t("Get the link", "Lấy link"); onClicked: window.ask({ cmd: "link", fingerprint: lanProof.text }) }
                 }
                 RowLayout {
-                    Press { text: window.t("Type a code instead", "Gõ mã thay vì link"); onClicked: { window.links = []; window.ask({ cmd: "close_pairing" }); window.step = "fingerprint" } }
-                    Press { text: window.t("Cancel", "Thôi"); onClicked: { window.ask({ cmd: "close_pairing" }); window.leave() } }
+                    spacing: 8
+                    Share { text: window.t("Type a code instead", "Gõ mã thay vì link"); onClicked: { window.links = []; window.ask({ cmd: "close_pairing" }); window.step = "fingerprint" } }
+                    Share { text: window.t("Cancel", "Thôi"); onClicked: { window.ask({ cmd: "close_pairing" }); window.leave() } }
                 }
             }
 
@@ -639,8 +680,9 @@ ApplicationWindow {
                 }
                 Field { id: typed; Layout.fillWidth: true; font.family: "monospace"; placeholderText: "AB:12:CD:…"; onAccepted: next.clicked() }
                 RowLayout {
-                    Press { id: next; main: true; enabled: window.waitingFor === ""; text: window.t("Get the code", "Lấy mã"); onClicked: window.ask({ cmd: "pair", fingerprint: typed.text }) }
-                    Press { text: window.t("Cancel", "Thôi"); onClicked: window.leave() }
+                    spacing: 8
+                    Share { id: next; main: true; enabled: window.waitingFor === ""; text: window.t("Get the code", "Lấy mã"); onClicked: window.ask({ cmd: "pair", fingerprint: typed.text }) }
+                    Share { text: window.t("Cancel", "Thôi"); onClicked: window.leave() }
                 }
             }
 
@@ -655,17 +697,15 @@ ApplicationWindow {
 
             Plain {
                 visible: !!window.state.devices
+                spacing: 10
                 Title { text: window.t("Devices that may control it", "Thiết bị được phép điều khiển") }
                 Label { visible: (window.state.devices || []).length === 0; color: Theme.textMuted; text: window.t("None yet: nobody can connect.", "Chưa có: chưa ai kết nối được.") }
                 Repeater {
                     model: window.state.devices || []
-                    ColumnLayout {
+                    Card {
                         id: device
                         required property var modelData
                         property bool sure: false
-                        Layout.fillWidth: true
-                        spacing: 8
-                        Line {}
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 14
@@ -673,17 +713,24 @@ ApplicationWindow {
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 2
-                                Label { objectName: "deviceName"; text: device.modelData.name; color: Theme.textStrong; font.pixelSize: 15; font.weight: Font.DemiBold }
-                                Label { objectName: "deviceAddress"; text: "IP: " + (device.modelData.address || window.t("shown after its next connection", "hiện sau lần kết nối tới")) }
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    Label { objectName: "deviceName"; text: device.modelData.name; color: Theme.textStrong; font.pixelSize: 15; font.weight: Font.DemiBold }
+                                    Quiet {
+                                        Layout.alignment: Qt.AlignTop
+                                        Layout.topMargin: -7; Layout.bottomMargin: -7
+                                        Layout.rightMargin: sure ? 0 : -4
+                                        sure: device.sure
+                                        text: device.sure ? window.t("Really remove?", "Xóa thật?") : window.t("Remove", "Xóa")
+                                        onClicked: { if (device.sure) window.ask({ cmd: "revoke", id: device.modelData.id }); device.sure = !device.sure }
+                                    }
+                                }
                                 Label { objectName: "deviceNow"; text: window.whenSeen(device.modelData); color: device.modelData.connected ? (Theme.dark ? Theme.broth : Theme.accentFg) : Theme.textMuted }
+                                Label { objectName: "deviceAddress"; color: Theme.textMuted; text: "IP: " + (device.modelData.address || window.t("shown after its next connection", "hiện sau lần kết nối tới")) }
                                 Label { text: window.t("Added ", "Thêm lúc ") + window.date(device.modelData.added) + window.t(", ID ", ", mã ") + String(device.modelData.id).slice(0, 8); color: Theme.textMuted; font.pixelSize: 12 }
                             }
-                            Quiet {
-                                sure: device.sure
-                                text: device.sure ? window.t("Really remove?", "Xóa thật?") : window.t("Remove", "Xóa")
-                                onClicked: { if (device.sure) window.ask({ cmd: "revoke", id: device.modelData.id }); device.sure = !device.sure }
-                            }
                         }
+                        Rule { visible: finger.visible }
                         ColumnLayout {
                             id: finger
                             objectName: "passkeyChoice"
@@ -692,21 +739,22 @@ ApplicationWindow {
                             readonly property bool sure: window.allowingPasskey === device.modelData.id && now.state === "off"
                             visible: !!device.modelData.passkey && !window.onlyLooks
                             Layout.fillWidth: true
-                            spacing: 6
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 4
-                                Label { text: window.t("Fingerprint:", "Vân tay:"); color: Theme.textStrong; font.pixelSize: 13; Layout.rightMargin: 6 }
-                                Choice { objectName: "passkeyOff"; on: finger.now.state === "off"; text: window.t("off", "tắt"); onClicked: window.choosePasskey(device.modelData, false) }
-                                Choice { objectName: "passkeyOn"; on: finger.now.state !== "off"; text: window.t("in place of the password", "thay mật khẩu"); onClicked: window.choosePasskey(device.modelData, true) }
-                            }
-                            Label {
-                                objectName: "passkeyState"
-                                visible: finger.now.state !== "off"
-                                Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.textMuted; font.pixelSize: 12
-                                text: finger.now.state === "ready" ? window.t("Until ", "Đến ") + window.date(finger.now.until)
-                                    : finger.now.state === "expired" ? window.t("The password is asked for next time.", "Lần tới phải nhập mật khẩu.")
-                                    : window.t("On that device, type the password and tick \"Remember this device\".", "Ở thiết bị đó, nhập mật khẩu và chọn “Nhớ thiết bị này”.")
+                            spacing: 8
+                            Setting {
+                                Said {
+                                    name: window.t("Fingerprint in place of the password", "Vân tay thay mật khẩu")
+                                    moreName: "passkeyState"
+                                    more: finger.now.state === "off" ? "" : finger.now.state === "ready" ? window.t("Until ", "Đến ") + window.date(finger.now.until)
+                                                : finger.now.state === "expired" ? window.t("The password is asked for next time.", "Lần tới phải nhập mật khẩu.")
+                                                : window.t("On that device, type the password and tick \"Remember this device\".", "Ở thiết bị đó, nhập mật khẩu và chọn “Nhớ thiết bị này”.")
+                                }
+                                Toggle {
+                                    objectName: "passkeySwitch"
+                                    Accessible.name: window.t("Fingerprint in place of the password", "Vân tay thay mật khẩu")
+                                    checked: finger.now.state !== "off"
+                                    // (It shows what the agent says, not what was pressed.)
+                                    onClicked: { window.choosePasskey(device.modelData, finger.now.state === "off" && !finger.sure); checked = Qt.binding(() => finger.now.state !== "off") }
+                                }
                             }
                             Label {
                                 objectName: "passkeyWarning"
@@ -718,11 +766,12 @@ ApplicationWindow {
                             RowLayout {
                                 visible: finger.sure
                                 spacing: 8
-                                Press { objectName: "passkeySure"; enabled: window.waitingFor === ""; text: window.t("Allow", "Cho phép"); onClicked: window.allowPasskey(device.modelData.id, true) }
-                                Press { objectName: "passkeyNot"; text: window.t("Cancel", "Thôi"); onClicked: window.allowingPasskey = "" }
+                                Share { objectName: "passkeySure"; enabled: window.waitingFor === ""; text: window.t("Allow", "Cho phép"); onClicked: window.allowPasskey(device.modelData.id, true) }
+                                Share { objectName: "passkeyNot"; text: window.t("Cancel", "Thôi"); onClicked: window.allowingPasskey = "" }
                             }
                             Label { objectName: "passkeyProblem"; visible: window.problem !== "" && window.problemAt === "passkey " + device.modelData.id; Layout.fillWidth: true; wrapMode: Text.Wrap; color: Theme.dark ? "#ff8a7d" : "#b5372b"; text: window.problem }
                         }
+                        Rule { visible: allows.visible }
                         ColumnLayout {
                             id: allows
                             objectName: "terminalChoice"
@@ -730,14 +779,12 @@ ApplicationWindow {
                             readonly property bool raising: window.raising === device.modelData.id && window.raisingTo !== now
                             visible: window.terminals
                             Layout.fillWidth: true
-                            spacing: 6
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 4
-                                Label { Layout.fillWidth: false; Layout.rightMargin: 6; text: "Terminal:" }
-                                Choice { objectName: "terminalOff"; on: allows.now === "off"; text: window.t("off", "tắt"); onClicked: window.chooseTerminal(device.modelData, "off") }
-                                Choice { objectName: "terminalAsk"; on: allows.now === "ask"; text: window.t("ask each time", "hỏi mỗi lần"); onClicked: window.chooseTerminal(device.modelData, "ask") }
-                                Choice { objectName: "terminalAlways"; on: allows.now === "always"; bad: true; text: window.t("always", "luôn cho"); onClicked: window.chooseTerminal(device.modelData, "always") }
+                            spacing: 8
+                            Label { text: "Terminal"; color: Theme.textStrong; font.pixelSize: 14 }
+                            Choices {
+                                Choice { objectName: "terminalOff"; on: allows.now === "off"; text: window.t("Off", "Tắt"); onClicked: window.chooseTerminal(device.modelData, "off") }
+                                Choice { objectName: "terminalAsk"; on: allows.now === "ask"; text: window.t("Ask each time", "Hỏi mỗi lần"); onClicked: window.chooseTerminal(device.modelData, "ask") }
+                                Choice { objectName: "terminalAlways"; on: allows.now === "always"; bad: true; text: window.t("Always", "Luôn cho"); onClicked: window.chooseTerminal(device.modelData, "always") }
                             }
                             Label {
                                 objectName: "terminalWarning"
@@ -749,12 +796,8 @@ ApplicationWindow {
                                     : window.t("This device may then run any command as you, each time after you accept it here.",
                                                "Thiết bị này sẽ chạy được mọi lệnh với quyền của bạn, sau khi bạn chấp nhận từng lần ở đây.")
                             }
-                            RowLayout {
-                                visible: allows.raising
-                                spacing: 8
-                                Press { objectName: "terminalSure"; bad: true; enabled: window.waitingFor === ""; text: window.raisingTo === "always" ? window.t("Always allow it", "Luôn cho phép") : window.t("Allow, asking each time", "Cho phép, hỏi mỗi lần"); onClicked: window.allowTerminal(device.modelData.id, window.raisingTo) }
-                                Press { objectName: "terminalNot"; text: window.t("Cancel", "Thôi"); onClicked: window.raising = "" }
-                            }
+                            Share { Layout.preferredWidth: -1; objectName: "terminalSure"; visible: allows.raising; bad: true; enabled: window.waitingFor === ""; text: window.raisingTo === "always" ? window.t("Always allow it", "Luôn cho phép") : window.t("Allow, asking each time", "Cho phép, hỏi mỗi lần"); onClicked: window.allowTerminal(device.modelData.id, window.raisingTo) }
+                            Share { Layout.preferredWidth: -1; objectName: "terminalNot"; visible: allows.raising; text: window.t("Cancel", "Thôi"); onClicked: window.raising = "" }
                             Label { objectName: "terminalProblem"; visible: window.problem !== "" && window.problemAt === device.modelData.id; color: Theme.dark ? "#ff8a7d" : "#b5372b"; text: window.problem }
                         }
                     }
@@ -764,34 +807,25 @@ ApplicationWindow {
             Plain {
                 visible: !!window.state.devices
                 Layout.bottomMargin: 16
+                spacing: 10
                 Title { text: window.t("Settings", "Cài đặt") }
-                Line {}
-                RowLayout {
-                    Layout.fillWidth: true
-                    ColumnLayout {
-                        spacing: 0
-                        Label { font.pixelSize: 14; text: window.t("Copy and paste between the two computers", "Copy và dán giữa hai máy") }
-                        Label { color: Theme.textMuted; text: window.t("On: from the next connection. Off: at once.", "Bật: dùng từ lần kết nối sau. Tắt: có hiệu lực ngay.") }
+                Card {
+                    Setting {
+                        Said { name: window.t("Copy and paste between the two computers", "Copy và dán giữa hai máy"); more: window.t("On: from the next connection. Off: at once.", "Bật: dùng từ lần kết nối sau. Tắt: có hiệu lực ngay.") }
+                        Toggle { Accessible.name: window.t("Copy and paste between the two computers", "Copy và dán giữa hai máy"); checked: !!window.state.clipboard; onToggled: { window.ask({ cmd: "clipboard", on: checked }); checked = Qt.binding(() => !!window.state.clipboard) } }
                     }
-                    Toggle { checked: !!window.state.clipboard; onToggled: { window.ask({ cmd: "clipboard", on: checked }); checked = Qt.binding(() => !!window.state.clipboard) } }
-                }
-                Line { visible: !!window.state.password }
-                RowLayout {
-                    visible: !!window.state.password
-                    Layout.fillWidth: true
-                    Label { font.pixelSize: 14; text: window.t("Password", "Mật khẩu") }
-                    Press { enabled: window.step === "" && !window.state.pending; text: window.t("Change password", "Đổi mật khẩu"); onClicked: window.step = "confirm" }
-                }
-                Line { visible: (window.state.devices || []).length > 0 }
-                RowLayout {
-                    visible: (window.state.devices || []).length > 0
-                    Layout.fillWidth: true
-                    ColumnLayout {
-                        spacing: 0
-                        Label { font.pixelSize: 14; text: window.t("A device no longer finds this computer", "Thiết bị không còn tìm thấy máy này") }
-                        Label { color: Theme.textMuted; text: window.t("Send it this link. It still asks for the password.", "Gửi cho nó link này. Vẫn phải nhập mật khẩu.") }
+                    Rule { visible: !!window.state.password }
+                    Setting {
+                        visible: !!window.state.password
+                        Said { name: window.t("Change password", "Đổi mật khẩu"); more: window.t("A new one signs every device out.", "Đổi xong, mọi thiết bị phải nhập lại.") }
+                        Act { objectName: "change"; enabled: window.step === "" && !window.state.pending; text: window.t("Change", "Đổi"); Accessible.name: window.t("Change password", "Đổi mật khẩu"); onClicked: window.step = "confirm" }
                     }
-                    Press { objectName: "address"; text: window.copied === "address" ? window.t("Copied", "Đã copy") : window.t("Copy link to new address", "Copy link địa chỉ mới"); onClicked: window.ask({ cmd: "address" }) }
+                    Rule { visible: (window.state.devices || []).length > 0 }
+                    Setting {
+                        visible: (window.state.devices || []).length > 0
+                        Said { name: window.t("Copy link to new address", "Copy link địa chỉ mới"); more: window.t("For a device that no longer finds this computer. It still asks for the password.", "Cho thiết bị không còn tìm thấy máy này. Vẫn phải nhập mật khẩu.") }
+                        Act { objectName: "address"; text: window.copied === "address" ? window.t("Copied", "Đã copy") : window.t("Copy", "Copy"); Accessible.name: window.t("Copy link to new address", "Copy link địa chỉ mới"); onClicked: window.ask({ cmd: "address" }) }
+                    }
                 }
             }
         }
