@@ -31,7 +31,7 @@ const LARGEST: u64 = 1024 * 1024;
 fn file_of(what: &str) -> usize {
     match what {
         "stranger" => 2,
-        "signed_in" | "wrong" | "watch" | "watch_end" | "control" | "control_end" | "terminal" | "terminal_end" | "woke" | "woke_other" => 1,
+        "signed_in" | "wrong" | "watch" | "watch_end" | "control" | "control_end" | "terminal" | "terminal_end" | "woke" | "woke_other" | "file" => 1,
         _ => 0,
     }
 }
@@ -95,7 +95,7 @@ impl Often {
             Some((_, kept, more)) => {
                 *more += 1;
                 // What is not the same of all is said of none.
-                for (kept, new) in [(&mut kept.device, &entry.device), (&mut kept.name, &entry.name), (&mut kept.address, &entry.address)] {
+                for (kept, new) in [(&mut kept.device, &entry.device), (&mut kept.name, &entry.name), (&mut kept.address, &entry.address), (&mut kept.detail, &entry.detail)] {
                     if kept != new {
                         kept.clear();
                     }
@@ -605,6 +605,19 @@ mod tests {
             log.put(entry("removed", "d"));
         }
         assert_eq!(log.lost.load(Ordering::Relaxed), 0);
+    }
+
+    /// What is counted together names no computer that only the first was about.
+    #[test]
+    fn what_is_counted_together_says_only_what_all_have() {
+        let (mut often, t) = (Often::default(), Instant::now());
+        let woke = |mac: &str| Entry { detail: mac.into(), ..entry("woke_other", "d") };
+        assert_eq!(often.first(woke("a"), t).unwrap().detail, "a");
+        assert!(often.first(woke("b"), t).is_none());
+        let sum = often.over(t + AGAIN);
+        assert!(sum.len() == 1 && sum[0].detail.is_empty() && sum[0].device == "d", "{sum:?}");
+        assert!(often.first(woke("a"), t).is_some() && often.first(woke("a"), t).is_none());
+        assert_eq!(often.over(t + AGAIN)[0].detail, "a");
     }
 
     /// Short ones in a row are counted; a long one is always written.

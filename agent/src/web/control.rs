@@ -72,6 +72,8 @@ pub enum Request {
     TerminalAllow { id: String, mode: super::access::Allowed },
     /// Whether a device may sign in with a passkey.
     PasskeyAllow { id: String, on: bool },
+    /// Whether a device may send files here, each asked about.
+    FilesAllow { id: String, on: bool },
     /// What the open one shows, as text.
     TerminalScreen,
     TerminalClose,
@@ -91,7 +93,7 @@ pub fn fingerprint_matches(typed: &str, cert: &str) -> bool {
 
 /// A paired device, for the administrator here.
 fn of_device(web: &Web, d: &super::access::Device, holder: Option<&str>) -> Value {
-    json!({ "id": d.id, "name": d.name, "view": d.view, "added": d.added, "last_used": d.last_used, "address": d.address,
+    json!({ "id": d.id, "name": d.name, "view": d.view, "files": d.files, "added": d.added, "last_used": d.last_used, "address": d.address,
         "terminal": d.terminal, "passkey": { "state": d.remembered.state(super::access::unix_now()), "until": d.remembered.until }, "connected": web.controller.connected(&d.id), "control": holder == Some(d.id.as_str()) })
 }
 
@@ -209,6 +211,14 @@ pub fn answer(web: &Web, request: Request) -> Value {
             json!({ "error": "somebody is in control now: press Disconnect first" })
         }
         Request::PasskeyAllow { id, on } => done(web.access.allow_passkey(&id, on)),
+        Request::FilesAllow { on: true, .. } if web.controller.device().is_some() || web.terminal.is_open() => {
+            json!({ "error": "somebody is in control now: press Disconnect first" })
+        }
+        Request::FilesAllow { id, on } => {
+            let saved = web.access.allow_files(&id, on);
+            web.files.look(web);
+            done(saved)
+        }
         Request::TerminalScreen => web.terminal.screen(),
         Request::TerminalClose => {
             web.terminal.close("closed");
@@ -230,7 +240,7 @@ pub fn answer(web: &Web, request: Request) -> Value {
             let controlled_by = holder.clone().map(|id| known.iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or(id));
             let devices: Vec<Value> = known.iter().map(|d| of_device(web, d, holder.as_deref())).collect();
             let addresses = web.addresses.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            json!({ "log": true, "look_only": true, "wake_others": super::wol::supported().then(|| web.wol.is_on()), "watched": web.controller.watched(), "password": web.access.has_password(), "chat": web.chat.last(), "chat_with": web.controller.turn(), "clipboard": web.clipboard.load(std::sync::atomic::Ordering::Relaxed), "controlled_by": controlled_by, "notices": web.notices.waiting(now), "notices_of": web.notices.run, "controlled_from": web.controller.from().map(|ip| ip.to_string()), "addresses": addresses, "terminal_supported": super::shell::supported(), "terminal": web.terminal.status(web), "devices": devices, "pending": web.access.pending(now), "open": web.access.pairing_open(now) || web.access.link_open(now) })
+            json!({ "log": true, "look_only": true, "files_supported": super::files::supported(), "files_dir": web.files.folder(), "wake_others": super::wol::supported().then(|| web.wol.is_on()), "watched": web.controller.watched(), "password": web.access.has_password(), "chat": web.chat.last(), "chat_with": web.controller.turn(), "clipboard": web.clipboard.load(std::sync::atomic::Ordering::Relaxed), "controlled_by": controlled_by, "notices": web.notices.waiting(now), "notices_of": web.notices.run, "controlled_from": web.controller.from().map(|ip| ip.to_string()), "addresses": addresses, "terminal_supported": super::shell::supported(), "terminal": web.terminal.status(web), "devices": devices, "pending": web.access.pending(now), "open": web.access.pairing_open(now) || web.access.link_open(now) })
         },
     }
 }
@@ -377,7 +387,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lm-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(SOCKET);
-        let web = Arc::new(Web { access: Arc::new(Access::open(None, "ab01cd23ef456789".repeat(4)).unwrap()), controller: Controller::default(), computer: "x".into(), addresses: Default::default(), clipboard: Default::default(), certs: None, direct_port: Default::default(), config: Default::default(), chat: Default::default(), notices: Default::default(), terminal: Default::default(), wol: Default::default() });
+        let web = Arc::new(Web { access: Arc::new(Access::open(None, "ab01cd23ef456789".repeat(4)).unwrap()), controller: Controller::default(), computer: "x".into(), addresses: Default::default(), clipboard: Default::default(), certs: None, direct_port: Default::default(), config: Default::default(), chat: Default::default(), notices: Default::default(), terminal: Default::default(), wol: Default::default(), files: Default::default() });
         let task = tokio::spawn(serve(path.clone(), web.clone()));
         while !path.exists() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;

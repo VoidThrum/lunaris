@@ -194,6 +194,8 @@
     <p id="offerText" role="status"></p>
     <div><button id="offerWake" type="button"></button><button id="offerAgain" type="button" data-t hidden>Nối lại</button><button id="offerClose" type="button" data-label="Đóng"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></div>
   </div>
+  <div id="sending" role="group" data-label="Gửi file" hidden><p id="sendingText" role="status"></p><progress id="sendingShare" max="1" value="0"></progress><button id="sendingStop" type="button"></button></div>
+  <input id="file" type="file" hidden>
   <div id="bar">
     <button id="menuButton" type="button" data-label="Tùy chọn" aria-expanded="false">☰</button>
     <span id="name"></span>
@@ -208,6 +210,7 @@
     <label><span data-t>Chất lượng</span><select id="quality"><option value="auto" data-t>Tự động</option><option value="sharp" data-t>Nét</option><option value="smooth" data-t>Mượt</option></select></label>
     <button id="sound" type="button" aria-pressed="false" data-t>Tiếng</button>
     <button id="menuKeys" type="button" data-t>Gửi phím…</button>
+    <button id="sendFile" type="button" data-t hidden>Gửi file…</button>
     <button id="lock" type="button" data-t>Chế độ game (khóa chuột)</button>
   </div>
   <p id="stats" hidden></p>

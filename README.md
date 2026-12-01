@@ -29,7 +29,8 @@ Written for PhoLink are the page in the browser, pairing and signing in, the dir
 | Wake-on-LAN | yes | through another PhoLink computer on that network (Linux) |
 | Restarting the computer | yes | no |
 | Terminal in the browser | no | yes, on Linux, off by default |
-| File transfer, game controllers | yes | no |
+| File transfer | yes | small files to the controlled computer (Linux), each accepted there |
+| Game controllers | yes | no |
 | RDP, VNC, Sunshine, RustDesk | yes | no |
 | Updating the agents from the web page | yes | no |
 | License | AGPL-3.0-or-later since 0.8.11 | GPL-3.0-or-later |
@@ -133,9 +134,17 @@ After that, when you choose B on the [PhoLink page](https://voidthrum.github.io/
 
 B needs Wake-on-LAN turned on in its BIOS and its network card, and usually a cable. A takes nothing but hardware addresses from the browser, and sends only to the private networks of its own network cards. Both computers have to run Linux for now. The signal was checked to leave A; waking a real computer was not tried yet.
 
+### Sending a file to the computer (Linux)
+
+Turn on "May send files" for a device in the window. While that device controls the computer, "Send a file" is in the ☰ menu. The person at the computer sees the name, the size and the device, and accepts each file with the mouse; nobody there means no file. While the question is up, the remote mouse and keyboard do nothing.
+
+The file goes to `Downloads/PhoLink` in the home folder, under its name or that name with a number. It is readable by that user only and is not opened. The limits are 50 MB for a file and 20 files an hour, and 500 MB of the disk stay free. A file that does not arrive whole is deleted.
+
+A device cannot list, read or delete anything this way. `Downloads` has to be a real folder in the home folder; a link is refused. The system service has no files.
+
 ### The log
 
-"Log" in the window, or `pholink log`, lists who was paired, signed in, controlled or only watched and for how long, wrong passwords, opened terminals, and changes of what a device may do. It is kept for 90 days at most and can only be read on that computer. What was typed, chatted, copied or run in a terminal is not in it.
+"Log" in the window, or `pholink log`, lists who was paired, signed in, controlled or only watched and for how long, wrong passwords, opened terminals, received files, computers that were woken, and changes of what a device may do. It is kept for 90 days at most and can only be read on that computer. What was typed, chatted, copied or run in a terminal is not in it.
 
 Whoever controls the computer can change these files, so they show you what happened but prove nothing.
 

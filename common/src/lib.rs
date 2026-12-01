@@ -107,6 +107,21 @@ pub enum SignalingMessage {
         #[serde(default)]
         rows: u16,
     },
+    /// A file of the browser's, both ways: "offer" (name, `n` bytes), "data"
+    /// (base64), "end" (SHA-256), "cancel"; "waiting", "go", "ack" (`n` bytes
+    /// written), "done", "refused", "failed" (why).
+    File {
+        target_id: String,
+        action: String,
+        #[serde(default)]
+        status: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        data: String,
+        #[serde(default)]
+        n: u64,
+    },
     /// Browser: light up the display, if it went dark. Of the one in control, or
     /// while nobody is; at most once a second.
     Wake { #[serde(default)] target_id: String },
@@ -140,6 +155,7 @@ impl SignalingMessage {
             | Chat { target_id, .. }
             | ChatSent { target_id, .. }
             | Terminal { target_id, .. }
+            | File { target_id, .. }
             | Wake { target_id }
             | Woken { target_id, .. }
             | WakeOther { target_id, .. }
@@ -164,6 +180,7 @@ impl SignalingMessage {
             | Chat { target_id, .. }
             | ChatSent { target_id, .. }
             | Terminal { target_id, .. }
+            | File { target_id, .. }
             | Wake { target_id }
             | Woken { target_id, .. }
             | WakeOther { target_id, .. }

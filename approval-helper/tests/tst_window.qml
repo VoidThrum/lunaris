@@ -439,6 +439,31 @@ TestCase {
         compare(window.lowering, "");
     }
 
+    function fileRow(n) { var out = []; (function walk(item) { if (item.objectName === "fileChoice") out.push(item); for (var i = 0; i < (item.children || []).length; i++) walk(item.children[i]) })(window.contentItem); return out[n] }
+    function test_files() {
+        const on = Object.assign({}, laptop, { files: true }), off = Object.assign({}, phone, { files: false }), look = Object.assign({}, phone, { id: "x", view: true });
+        ready({ devices: [on, off, look] });
+        tryVerify(() => fileRow(2));
+        for (const n of [0, 1, 2]) verify(!fileRow(n).visible, "an agent that does not know it");
+        verify(!button("received").visible);
+        ready({ devices: [on, off, look], files_supported: true, files_dir: "/home/a b/#1/Downloads/PhoLink" });
+        tryVerify(() => fileRow(0) && fileRow(0).visible && fileRow(1).visible && !fileRow(2).visible);
+        verify(find(fileRow(0), "filesOn").checked && !find(fileRow(1), "filesOn").checked);
+        find(fileRow(1), "filesOn").checked = true;
+        find(fileRow(1), "filesOn").toggled();
+        compare(JSON.stringify(last()), JSON.stringify({ cmd: "files_allow", id: phone.id, on: true }));
+        verify(!find(fileRow(1), "filesOn").checked, "what the agent says");
+        bridge.answer("files_allow", { ok: true });
+        const opened = [];
+        window.openFolder = url => opened.push(url);
+        button("openReceived").clicked();
+        compare(JSON.stringify(opened), JSON.stringify(["file:///home/a%20b/%231/Downloads/PhoLink"]));
+        for (const dir of [null, undefined, "", 7, "relative"]) { ready({ devices: [on], files_supported: true, files_dir: dir }); tryVerify(() => !button("received").visible) }
+        compare(window.logWhat({ what: "file", detail: "a.txt (1 B)" }), "sent a file: a.txt (1 B)");
+        const mine = Object.assign({}, laptop);
+        ready({ devices: [mine], files_supported: true });
+    }
+
     function test_theLog() {
         ready({ devices: [phone] });
         tryVerify(() => button("log"));
@@ -715,12 +740,28 @@ TestCase {
         }
         // Nothing offered in a notification but the title and who.
         verify(bridge.notified.indexOf("terminal") > 0);
-        // Other questions take no keys, as before.
+        // A file: the same. What it is called is all there, and only text.
+        bridge.approved = [];
+        bridge.questions = question(8, "files");
+        tryVerify(() => window.approval.opened);
+        verify(!asked("approvalAccept").enabled && asked("approvalDecline").activeFocus);
+        tryVerify(() => window.approval.read, 4000);
+        for (const key of [Qt.Key_Tab, Qt.Key_A, Qt.Key_Y]) { keyClick(key); keyClick(key, Qt.AltModifier); compare(bridge.approved.length, 0) }
+        keyClick(Qt.Key_Return);
+        compare(JSON.stringify(bridge.approved), "[[8,false]]");
+        tryVerify(() => !window.approval.visible);
+        bridge.approved = [];
+        bridge.questions = JSON.stringify([{ id: 7, requester: "Chrome (Android) (10.0.0.9)\n" + "ế".repeat(100) + "<b>.pdf\n2.0 MB", kind: "files", timeout_s: 30 }]);
+        tryVerify(() => window.approval.opened);
+        verify(asked("approvalWho").lineCount >= 4 && !asked("approvalWho").truncated && asked("approvalWho").textFormat === Text.PlainText);
+        verify(asked("approvalTitle").text.indexOf("file") > 0 && asked("approvalWarning").text.indexOf("Downloads/PhoLink") > 0);
+        tryVerify(() => asked("approvalAccept").enabled, 4000);
+        mouseClick(asked("approvalAccept"));
+        compare(JSON.stringify(bridge.approved), "[[7,true]]");
+        tryVerify(() => !window.approval.visible);
         bridge.approved = [];
         bridge.questions = question(9, "files");
         tryVerify(() => window.approval.opened);
-        keyClick(Qt.Key_Return); keyClick(Qt.Key_Space);
-        compare(bridge.approved.length, 0);
         mouseClick(asked("approvalDecline"));
         compare(JSON.stringify(bridge.approved), "[[9,false]]");
     }

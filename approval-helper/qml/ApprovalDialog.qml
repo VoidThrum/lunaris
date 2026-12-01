@@ -27,9 +27,9 @@ Popup {
     // Vietnamese when the system is.
     readonly property bool vi: Qt.locale().name.indexOf("vi") === 0
     readonly property var viText: ({
-        "Someone wants to transfer files": "Có người muốn truyền file",
+        "Someone wants to send you a file": "Có người muốn gửi file cho bạn",
         "Someone wants to control this computer": "Có người muốn điều khiển máy này",
-        "They will be able to see, download and upload files on this computer.": "Họ sẽ xem, tải xuống và tải lên file trên máy này.",
+        "It is put into Downloads/PhoLink and is not opened. They cannot see your files. Only accept a file you expect.": "File được cất vào Downloads/PhoLink và không được mở. Họ không xem được file của bạn. Chỉ nhận file bạn đang chờ.",
         "They will see your screen and can use the keyboard and mouse. Only accept people you know.": "Họ sẽ thấy màn hình và dùng được bàn phím, chuột của bạn. Chỉ chấp nhận người bạn biết.",
         "Someone wants to open a terminal": "Có người muốn mở terminal",
         "They want to open a terminal: run any command as you on this computer. Only accept when you expect it.": "Họ muốn mở terminal: chạy mọi lệnh trên máy này với quyền của bạn. Chỉ chấp nhận khi bạn biết trước việc này.",
@@ -45,23 +45,26 @@ Popup {
     readonly property bool files: question !== null && question.kind === "files"
     readonly property bool terminal: question !== null && question.kind === "terminal"
     readonly property string heading: terminal ? t("Someone wants to open a terminal")
-        : files ? t("Someone wants to transfer files") : t("Someone wants to control this computer")
+        : files ? t("Someone wants to send you a file") : t("Someone wants to control this computer")
 
-    // A terminal is accepted with the mouse only, and only after the question
+    /// What must not be accepted by a key, or before it could be read.
+    readonly property bool careful: terminal || files
+
+    // A terminal, or a file, is accepted with the mouse only, and only after the question
     // could be read: 1.5 s after it was drawn (the second frame: the first may
     // be of before). Anew for each question, and when the window was hidden.
     readonly property bool onScreen: opened && question !== null && hostWindow.visible && hostWindow.visibility !== Window.Minimized
     property bool counting: true
     property int frames: 0
     property bool read: false
-    readonly property bool mayAccept: question !== null && (!terminal || read)
+    readonly property bool mayAccept: question !== null && (!careful || read)
     function unread() { frames = 0; read = false; reading.stop() }
     onOnScreenChanged: unread()
     onQuestionChanged: { unread(); if (opened) decline.forceActiveFocus() }
     onOpened: decline.forceActiveFocus()
     Connections {
         target: dialog.hostWindow
-        enabled: dialog.onScreen && dialog.terminal && dialog.counting && dialog.frames < 2
+        enabled: dialog.onScreen && dialog.careful && dialog.counting && dialog.frames < 2
         function onFrameSwapped() { if (++dialog.frames === 2) reading.start(); }
     }
     Timer { id: reading; interval: 1500; onTriggered: dialog.read = dialog.onScreen }
@@ -144,7 +147,9 @@ Popup {
                     text: dialog.question ? dialog.question.requester : ""
                     color: Theme.text
                     font.pixelSize: 13
-                    maximumLineCount: 1
+                    objectName: "approvalWho"
+                    maximumLineCount: dialog.files ? 8 : 1
+                    wrapMode: dialog.files ? Text.WrapAnywhere : Text.NoWrap
                     elide: Text.ElideRight
                 }
             }
@@ -155,7 +160,7 @@ Popup {
             text: dialog.terminal
                 ? dialog.t("They want to open a terminal: run any command as you on this computer. Only accept when you expect it.")
                 : dialog.files
-                ? dialog.t("They will be able to see, download and upload files on this computer.")
+                ? dialog.t("It is put into Downloads/PhoLink and is not opened. They cannot see your files. Only accept a file you expect.")
                 : dialog.t("They will see your screen and can use the keyboard and mouse. Only accept people you know.")
             color: dialog.terminal ? Theme.textStrong : Theme.textMuted
             font.pixelSize: dialog.terminal ? 13 : 12
@@ -177,7 +182,7 @@ Popup {
                 // A terminal's question: keys reach this one only, and decline.
                 activeFocusOnTab: false
                 Keys.onPressed: (e) => {
-                    if (!dialog.terminal) return;
+                    if (!dialog.careful) return;
                     e.accepted = true;
                     if (!e.isAutoRepeat && [Qt.Key_Return, Qt.Key_Enter, Qt.Key_Space, Qt.Key_Escape].indexOf(e.key) >= 0) dialog.answer(false);
                 }
@@ -185,8 +190,8 @@ Popup {
                 implicitWidth: declineLabel.implicitWidth + 28
                 radius: Theme.radius
                 color: declineMa.containsMouse ? Theme.surface2 : Theme.surface
-                border.width: dialog.terminal && activeFocus ? 2 : 1
-                border.color: dialog.terminal && activeFocus ? Theme.accentFg : Theme.borderStrong
+                border.width: dialog.careful && activeFocus ? 2 : 1
+                border.color: dialog.careful && activeFocus ? Theme.accentFg : Theme.borderStrong
                 Text { id: declineLabel; anchors.centerIn: parent; text: dialog.t("Decline"); color: Theme.textStrong; font.pixelSize: 13; font.weight: Font.DemiBold }
                 MouseArea { id: declineMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: dialog.answer(false) }
             }

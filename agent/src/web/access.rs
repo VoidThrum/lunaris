@@ -92,6 +92,9 @@ pub struct Device {
     /// Its passkey, in place of the password for a while (passkey.rs).
     #[serde(default)]
     pub remembered: super::passkey::Remembered,
+    /// Whether it may send files here, each asked about (files.rs).
+    #[serde(default)]
+    pub files: bool,
     /// It sees the screen and does nothing here. Kept in a list of its own
     /// (`Stored`): a program before this, which would let it control, does not
     /// know it at all.
@@ -144,7 +147,7 @@ impl Stored {
     fn together(mut self) -> Stored {
         let watchers = std::mem::take(&mut self.watchers);
         self.devices.retain(|d| !watchers.iter().any(|w| w.id == d.id || w.public_key == d.public_key));
-        let only_look = |w: Device| Device { view: true, terminal: Allowed::Off, remembered: Default::default(), ..w };
+        let only_look = |w: Device| Device { view: true, terminal: Allowed::Off, files: false, remembered: Default::default(), ..w };
         self.devices.extend(watchers.into_iter().map(only_look));
         self
     }
@@ -652,6 +655,7 @@ impl Access {
             return if state.unsaved { self.save_now(&mut state) } else { Ok(()) };
         }
         (device.view, device.terminal, device.remembered) = (true, Allowed::Off, Default::default());
+        device.files = false;
         device.outs += 1;
         let entry = Self::entry("allowed", device);
         self.log.put(super::log::Entry { detail: "view".into(), ..entry });
@@ -790,6 +794,7 @@ impl Access {
     fn waits(&self, public_key: String, name: &str, ip: IpAddr, ticket: bool, now: Instant) -> Waiting {
         let device = Device {
             view: false,
+            files: false,
             id: hex(&random::<16>()),
             name: clean_name(name),
             public_key,
@@ -1056,6 +1061,31 @@ impl Access {
 
     /// The person here allows a passkey, or takes it back. Either way the one
     /// there was counts no more.
+    pub fn files_allowed(&self, id: &str) -> bool {
+        self.lock().stored.devices.iter().any(|d| d.id == id && d.files && !d.view)
+    }
+
+    /// Less holds also when it cannot be written; more does not.
+    pub fn allow_files(&self, id: &str, on: bool) -> Result<(), String> {
+        let mut state = self.lock();
+        let Some(device) = state.stored.devices.iter_mut().find(|d| d.id == id) else {
+            return Err("no such device".into());
+        };
+        if device.view && on {
+            return Err("that device may only look".into());
+        }
+        let old = std::mem::replace(&mut device.files, on);
+        let entry = super::log::Entry { detail: format!("files {}", if on { "on" } else { "off" }), ..Self::entry("allowed", device) };
+        let saved = self.save(&state.stored);
+        if saved.is_ok() || !on {
+            self.log.put(entry);
+            state.unsaved = saved.is_err();
+        } else if let Some(device) = state.stored.devices.iter_mut().find(|d| d.id == id) {
+            device.files = old;
+        }
+        saved
+    }
+
     pub fn allow_passkey(&self, id: &str, on: bool) -> Result<(), String> {
         let mut state = self.lock();
         let Some(device) = state.stored.devices.iter_mut().find(|d| d.id == id) else {
@@ -1291,6 +1321,7 @@ pub(crate) mod tests {
         let (b, c) = (paired(&a).await, paired(&a).await);
         a.allow_terminal(&b.id, Allowed::Always).unwrap();
         a.allow_passkey(&b.id, true).unwrap();
+        a.allow_files(&b.id, true).unwrap();
         let token = b.login(&a, PW, Instant::now()).await.unwrap();
         assert!(!a.only_looks(&b.id) && a.only_looks("nobody"));
         let seen = a.ended().borrow().to_owned();
@@ -1299,6 +1330,8 @@ pub(crate) mod tests {
         assert!(a.peek(&token, Instant::now()).is_none() && *a.ended().borrow() != seen);
         assert!(a.only_looks(&b.id) && !a.only_looks(&c.id));
         assert_eq!((a.terminal_allowed(&b.id), a.passkey(&b.id, unix_now())), (Allowed::Off, "off"));
+        // Files too, also as the window shows it.
+        assert!(!a.files_allowed(&b.id) && !a.devices().iter().find(|d| d.id == b.id).unwrap().files);
         assert!(a.allow_terminal(&b.id, Allowed::Ask).is_err() && a.allow_passkey(&b.id, true).is_err());
         assert!(a.allow_terminal(&b.id, Allowed::Off).is_ok() && a.allow_passkey(&b.id, false).is_ok());
         // It still gets in, with the password.
@@ -1333,6 +1366,39 @@ pub(crate) mod tests {
         a.answer_as(&check, true, true, now).unwrap();
         let PairStatus::Accepted { device, .. } = a.pair_status(&request, now) else { panic!() };
         assert!(a.only_looks(&device));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn files_are_allowed_for_a_device_at_a_time() {
+        let dir = std::env::temp_dir().join(format!("pholink-files-{}", crate::pairing::to_hex(&random::<6>())));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("web_access.json");
+        let a = Access::open(Some(file.clone()), "ab".repeat(32)).unwrap();
+        a.set_password(PW).unwrap();
+        let (b, c) = (paired(&a).await, paired(&a).await);
+        assert!(!a.files_allowed(&b.id) && !a.files_allowed("nobody") && a.allow_files("nobody", true).is_err());
+        a.allow_files(&b.id, true).unwrap();
+        assert!(a.files_allowed(&b.id) && !a.files_allowed(&c.id));
+        assert!(Access::open(Some(file.clone()), "ab".repeat(32)).unwrap().files_allowed(&b.id));
+        // More does not hold when it cannot be written; less does, and is written later.
+        let away = dir.with_extension("away");
+        std::fs::rename(&dir, &away).unwrap();
+        assert!(a.allow_files(&c.id, true).is_err() && !a.files_allowed(&c.id));
+        assert!(a.allow_files(&b.id, false).is_err() && !a.files_allowed(&b.id));
+        std::fs::rename(&away, &dir).unwrap();
+        a.save_again();
+        assert!(!Access::open(Some(file.clone()), "ab".repeat(32)).unwrap().files_allowed(&b.id));
+        // Who may only look sends nothing, also if the file says so.
+        a.allow_files(&b.id, true).unwrap();
+        a.look_only(&b.id).unwrap();
+        assert!(!a.files_allowed(&b.id) && a.allow_files(&b.id, true).is_err() && a.allow_files(&b.id, false).is_ok());
+        let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(v["watchers"][0]["files"], false);
+        v["watchers"][0]["files"] = true.into();
+        std::fs::write(&file, v.to_string()).unwrap();
+        let a = Access::open(Some(file), "ab".repeat(32)).unwrap();
+        assert!(!a.files_allowed(&b.id) && !a.devices().iter().any(|d| d.files));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

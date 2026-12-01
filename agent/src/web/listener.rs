@@ -390,6 +390,11 @@ impl Controller {
         control.holder.as_ref().is_some_and(|h| control.lookers.contains(&h.conn))
     }
 
+    #[cfg(test)]
+    pub fn holder_conn(&self) -> String {
+        self.lock().holder.as_ref().map(|h| h.conn.clone()).unwrap_or_default()
+    }
+
     pub fn holder(&self) -> Option<super::remind::Who> {
         let control = self.lock();
         let holder = control.holder.as_ref()?;
@@ -457,6 +462,7 @@ pub struct Web {
     pub notices: super::remind::Notices,
     pub terminal: super::terminal::Terminal,
     pub wol: super::wol::Wol,
+    pub files: super::files::Files,
     /// Where settings are kept (nowhere in tests).
     pub config: std::sync::OnceLock<String>,
 }
@@ -474,6 +480,9 @@ impl Web {
             about["wake"] = json!(false);
         } else if super::shell::supported() {
             about["terminal"] = json!(self.access.terminal_allowed(device));
+        }
+        if about.get("view").is_none() && super::files::supported() {
+            about["files"] = json!(self.access.files_allowed(device));
         }
         // (Who may only look wakes nothing, and needs not know the cards.)
         if about.get("view").is_none() && super::wol::supported() {
@@ -1081,6 +1090,7 @@ impl Drop for Gone {
     fn drop(&mut self) {
         self.shared.hub.remove(&self.conn);
         self.shared.web.terminal.left(&self.conn);
+        self.shared.web.files.left(&self.conn);
         self.shared.web.controller.leave(&self.conn);
         if self.shared.web.controller.forget(&self.conn) {
             let _ = self.shared.inbound.send(SignalingMessage::EndSession { target_id: self.conn.clone() });
@@ -1222,6 +1232,8 @@ async fn pump(
     // The person here is asked to let it open a terminal. Dropped in any way
     // before the answer, it is withdrawn.
     let mut terminal: Option<AskedTerminal> = None;
+    // And to take a file of it.
+    let mut file: Option<AskedFile> = None;
     let from = super::terminal::From { conn: who.conn, device: who.device, token: who.token, ip: who.peer, tx: &tx };
     loop {
         tokio::select! {
@@ -1230,6 +1242,10 @@ async fn pump(
                 if terminal.is_some() && !shared.web.controller.holds(who.conn) {
                     terminal = None;
                 }
+                if file.is_some() && !shared.web.controller.holds(who.conn) {
+                    file = None;
+                }
+                shared.web.files.look(&shared.web);
                 if (quiet_means_gone && heard.elapsed() > SILENCE) || out.ping().await.is_err() {
                     return;
                 }
@@ -1258,6 +1274,11 @@ async fn pump(
                 let (cols, rows) = asked.size;
                 // (Input passes again only after it was dealt with.)
                 shared.web.terminal.answered(&shared.web, &from, decision, cols, rows);
+            }
+            decision = async { file.as_mut().expect("checked").decision.as_mut().await }, if file.is_some() => {
+                let Some(mut asked) = file.take() else { continue };
+                asked.over = true;
+                shared.web.files.answered(&shared.web, &from, decision, &asked.offer);
             }
             message = rx.recv() => {
                 let Some(message) = message else { return };
@@ -1355,7 +1376,26 @@ async fn pump(
                     }
                     continue;
                 }
+                if let SignalingMessage::File { action, name, data, n, .. } = &sig {
+                    if action == "cancel" {
+                        file = None;
+                    }
+                    match shared.web.files.from_browser(&shared.web, &from, action, name, data, *n) {
+                        // (What was let in, and no faster than it is written.)
+                        super::files::Next::Done(true) => tokens = (tokens + 1.0).min(MESSAGE_BURST),
+                        super::files::Next::Done(false) => {}
+                        super::files::Next::Ask(offer, asking) => {
+                            let name = shared.web.access.devices().into_iter().find(|d| d.id == who.device).map(|d| d.name).unwrap_or_default();
+                            let requester = format!("{} ({})\n{}", name, who.peer.to_canonical(), offer.text());
+                            let decision = Box::pin(async move { crate::approval::ask(&requester, crate::approval::Kind::Files).await });
+                            file = Some(AskedFile { decision, offer, over: false, shared: shared.clone(), device: who.device.into(), _asking: asking });
+                        }
+                    }
+                    continue;
+                }
                 if matches!(sig, SignalingMessage::EndSession { .. }) {
+                    file = None;
+                    shared.web.files.left(who.conn);
                     terminal = None;
                 }
                 // It does not want in any more.
@@ -1431,6 +1471,24 @@ impl Drop for AskedTerminal {
     fn drop(&mut self) {
         if !self.over {
             self.shared.web.terminal.withdrawn(&self.device);
+        }
+    }
+}
+
+/// Field order: as `AskedTerminal`.
+struct AskedFile {
+    decision: std::pin::Pin<Box<dyn std::future::Future<Output = crate::approval::Decision> + Send>>,
+    offer: super::files::Offer,
+    over: bool,
+    shared: Shared,
+    device: String,
+    _asking: super::files::Asking,
+}
+
+impl Drop for AskedFile {
+    fn drop(&mut self) {
+        if !self.over {
+            self.shared.web.files.withdrawn(&self.device);
         }
     }
 }
@@ -1528,11 +1586,16 @@ mod tests {
     }
 
     async fn site_in(open: Arc<Open>) -> Site {
+        site_at(open, None).await
+    }
+
+    /// With its file, and so its log, at `file`.
+    async fn site_at(open: Arc<Open>, file: Option<std::path::PathBuf>) -> Site {
         let tls = crate::tls::make_tls_server().unwrap();
         let cert = tls.cert_hash.iter().map(|b| format!("{b:02x}")).collect();
-        let access = Arc::new(Access::open(None, cert).unwrap());
+        let access = Arc::new(Access::open(file, cert).unwrap());
         access.set_password(PW).unwrap();
-        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into(), addresses: Default::default(), clipboard: Default::default(), certs: None, direct_port: Default::default(), config: Default::default(), chat: Default::default(), notices: Default::default(), terminal: Default::default(), wol: Default::default() });
+        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into(), addresses: Default::default(), clipboard: Default::default(), certs: None, direct_port: Default::default(), config: Default::default(), chat: Default::default(), notices: Default::default(), terminal: Default::default(), wol: Default::default(), files: Default::default() });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, inbound) = mpsc::unbounded_channel();
@@ -2507,6 +2570,478 @@ mod tests {
         }
         assert_eq!(woken, Some(false));
         assert!(!s.web.terminal.is_open());
+    }
+
+    #[cfg(target_os = "linux")]
+    mod files {
+        use super::*;
+        use base64::Engine;
+
+        type Ws = tokio_tungstenite::WebSocketStream<Tls>;
+        const PART: usize = 32 * 1024;
+
+        struct Run {
+            s: Site,
+            b: Browser,
+            ws: Ws,
+            cookie: String,
+            home: std::path::PathBuf,
+            asked: Arc<Mutex<Vec<crate::approval::Event>>>,
+        }
+
+        impl Drop for Run {
+            fn drop(&mut self) {
+                crate::approval::detach();
+                let _ = std::fs::remove_dir_all(&self.home);
+            }
+        }
+
+        fn file(action: &str, name: &str, n: u64) -> SignalingMessage {
+            SignalingMessage::File { target_id: "x".into(), action: action.into(), status: String::new(), name: name.into(), data: String::new(), n }
+        }
+
+        fn data(action: &str, data: String) -> SignalingMessage {
+            SignalingMessage::File { target_id: "x".into(), action: action.into(), status: String::new(), name: String::new(), data, n: 0 }
+        }
+
+        fn part(bytes: &[u8]) -> SignalingMessage {
+            data("data", base64::engine::general_purpose::STANDARD.encode(bytes))
+        }
+
+        fn end(bytes: &[u8]) -> SignalingMessage {
+            data("end", crate::pairing::to_hex(ring::digest::digest(&ring::digest::SHA256, bytes).as_ref()))
+        }
+
+        async fn answer(ws: &mut Ws) -> String {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while let Some(Ok(m)) = ws.next().await {
+                    if let Ok(SignalingMessage::File { action, status, name, n, .. }) = serde_json::from_str(m.to_text().unwrap_or_default()) {
+                        return format!("{action} {status}{name}{}", if n > 0 { format!(" {n}") } else { String::new() });
+                    }
+                }
+                "gone".into()
+            })
+            .await
+            .unwrap_or_else(|_| "nothing".into())
+        }
+
+        /// A device in control that may send files, and somebody to ask.
+        async fn with(allowed: bool) -> Run {
+            crate::approval::detach();
+            let home = std::env::temp_dir().join(format!("pholink-home-{}", uuid::Uuid::new_v4().simple()));
+            std::fs::create_dir(&home).unwrap();
+            let config = home.join(".config");
+            std::fs::create_dir(&config).unwrap();
+            let s = site_at(Arc::default(), Some(config.join("web_access.json"))).await;
+            s.web.files.home.set(home.clone()).unwrap();
+            let b = paired(&s.web.access).await;
+            s.web.access.allow_files(&b.id, allowed).unwrap();
+            let cookie = s.cookie(&b).await;
+            let mut ws = s.socket(&cookie).await;
+            say(&mut ws, request_session()).await;
+            let asked = Arc::new(Mutex::new(Vec::new()));
+            let a = asked.clone();
+            crate::approval::attach(move |e| a.lock().unwrap().push(e));
+            while s.web.controller.device().is_none() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Run { s, b, ws, cookie, home, asked }
+        }
+
+        impl Run {
+            fn list(&self) -> Vec<String> {
+                let mut all: Vec<String> = std::fs::read_dir(self.home.join("Downloads/PhoLink")).map(|d| d.map(|e| e.unwrap().file_name().into_string().unwrap()).collect()).unwrap_or_default();
+                all.sort();
+                all
+            }
+            fn read(&self, name: &str) -> Vec<u8> {
+                std::fs::read(self.home.join("Downloads/PhoLink").join(name)).unwrap()
+            }
+            async fn question(&self) -> crate::approval::Question {
+                for _ in 0..200 {
+                    let q = self.asked.lock().unwrap().drain(..).find_map(|e| match e {
+                        crate::approval::Event::Ask(q) => Some(q),
+                        _ => None,
+                    });
+                    if let Some(q) = q {
+                        return q;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                panic!("nobody was asked");
+            }
+            /// Offered, and let in.
+            async fn accepted(&mut self, name: &str, size: usize) {
+                say(&mut self.ws, file("offer", name, size as u64)).await;
+                assert_eq!(answer(&mut self.ws).await, "waiting ");
+                crate::approval::answer(self.question().await.id, true);
+                let go = answer(&mut self.ws).await;
+                assert!(go.starts_with("go "), "{go}");
+            }
+            async fn none_left(&self) {
+                for _ in 0..200 {
+                    if self.list().is_empty() && !self.s.web.files.is_running() {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                panic!("{:?}", self.list());
+            }
+        }
+
+        #[tokio::test]
+        async fn none_unless_it_was_allowed_here() {
+            let _serial = crate::approval::TEST_SERIAL.lock().await;
+            let mut r = with(false).await;
+            assert_eq!(r.s.web.about(&r.b.id)["files"], false);
+            say(&mut r.ws, file("offer", "a.txt", 3)).await;
+            assert_eq!(answer(&mut r.ws).await, "refused off");
+            for m in [part(b"abc"), end(b"abc"), file("cancel", "", 0)] {
+                say(&mut r.ws, m).await;
+            }
+            // Nor does one in control get it allowed.
+            assert!(crate::web::control::answer(&r.s.web, crate::web::control::Request::FilesAllow { id: r.b.id.clone(), on: true })["error"].is_string());
+            assert!(!r.s.web.access.files_allowed(&r.b.id) && r.asked.lock().unwrap().is_empty() && !r.home.join("Downloads").exists());
+        }
+
+        #[tokio::test]
+        async fn each_is_asked_about_and_arrives_whole() {
+            let _serial = crate::approval::TEST_SERIAL.lock().await;
+            let mut r = with(true).await;
+            assert_eq!(r.s.web.about(&r.b.id)["files"], true);
+            // Several parts, more than may be under way at once.
+            let bytes: Vec<u8> = (0..PART * 20 + 7).map(|i| (i * 7 % 251) as u8).collect();
+            for (name, kept) in [("../a\u{202e}b.bin", "ab.bin"), ("ab.bin", "ab (1).bin")] {
+                say(&mut r.ws, file("offer", name, bytes.len() as u64)).await;
+                assert_eq!(answer(&mut r.ws).await, "waiting ");
+                let q = r.question().await;
+                assert_eq!(q.kind, "files");
+                let lines: Vec<&str> = q.requester.split('\n').collect();
+                assert!(lines.len() == 3 && lines[0].starts_with("Chrome (") && lines[1] == "ab.bin" && lines[2] == "640.0 KB", "{lines:?}");
+                assert!(crate::bridge::input_held(), "the viewer's mouse does nothing now");
+                assert!(!r.s.web.files.is_running());
+                crate::approval::answer(q.id, true);
+                assert!(answer(&mut r.ws).await.starts_with("go "));
+                for (n, chunk) in bytes.chunks(PART).enumerate() {
+                    say(&mut r.ws, part(chunk)).await;
+                    let written = ((n + 1) * PART).min(bytes.len());
+                    assert_eq!(answer(&mut r.ws).await, format!("ack  {written}"));
+                    assert!(r.list().iter().all(|f| f != kept), "not before it is whole");
+                }
+                say(&mut r.ws, end(&bytes)).await;
+                assert_eq!(answer(&mut r.ws).await, format!("done {kept} {}", bytes.len()));
+                assert!(r.read(kept) == bytes);
+            }
+            assert_eq!(r.list(), ["ab (1).bin", "ab.bin"]);
+            // An empty one, too.
+            r.accepted("empty", 0).await;
+            say(&mut r.ws, end(b"")).await;
+            assert_eq!(answer(&mut r.ws).await, "done empty");
+        }
+
+        #[tokio::test]
+        async fn what_is_not_as_it_was_said_is_not_kept() {
+            let _serial = crate::approval::TEST_SERIAL.lock().await;
+            let mut r = with(true).await;
+            let big = vec![1u8; PART + 1];
+            for (what, size, sent, said) in [
+                ("another content", 3, vec![part(b"abc"), end(b"abd")], "broken"),
+                ("too little", 4, vec![part(b"abc"), end(b"abc")], "broken"),
+                ("too much", 2, vec![part(b"abc")], "broken"),
+                ("more after the end", 6, vec![part(b"abc"), end(b"abc"), part(b"abc")], "broken"),
+                ("nothing in it", 3, vec![part(b"")], "broken"),
+                ("a part too big", big.len(), vec![part(&big)], "broken"),
+                ("not base64", 3, vec![data("data", "***".into())], "broken"),
+                ("cancelled", 3, vec![part(b"abc"), file("cancel", "", 0)], "cancelled"),
+            ] {
+                r.s.web.files.forget();
+                r.accepted("a.txt", size).await;
+                for m in sent {
+                    say(&mut r.ws, m).await;
+                }
+                let mut last = answer(&mut r.ws).await;
+                while last.starts_with("ack") {
+                    last = answer(&mut r.ws).await;
+                }
+                assert_eq!(last, format!("failed {said}"), "{what}");
+                r.none_left().await;
+            }
+            // Nothing more is taken of it.
+            say(&mut r.ws, part(b"abc")).await;
+            say(&mut r.ws, end(b"abc")).await;
+            r.accepted("b.txt", 1).await;
+        }
+
+        #[tokio::test]
+        async fn what_may_not_be_sent_is_not_asked_about() {
+            let _serial = crate::approval::TEST_SERIAL.lock().await;
+            let mut r = with(true).await;
+            for (name, size, why) in [("..", 3, "name"), ("", 3, "name"), ("a", 50 * 1024 * 1024 + 1, "big"), ("a", u64::MAX, "big")] {
+                say(&mut r.ws, file("offer", name, size)).await;
+                assert_eq!(answer(&mut r.ws).await, format!("refused {why}"));
+            }
+            assert!(r.asked.lock().unwrap().is_empty());
+            // One question at a time, one file at a time.
+            say(&mut r.ws, file("offer", "a", 3)).await;
+            assert_eq!(answer(&mut r.ws).await, "waiting ");
+            say(&mut r.ws, file("offer", "b", 3)).await;
+            assert_eq!(answer(&mut r.ws).await, "refused busy");
+            let q = r.question().await;
+            assert!(r.asked.lock().unwrap().is_empty());
+            crate::approval::answer(q.id, true);
+            assert!(answer(&mut r.ws).await.starts_with("go "));
+            say(&mut r.ws, file("offer", "b", 3)).await;
+            assert_eq!(answer(&mut r.ws).await, "refused busy");
+            say(&mut r.ws, file("cancel", "", 0)).await;
+            assert_eq!(answer(&mut r.ws).await, "failed cancelled");
+            // Declined is declined for a while; so is going away before the answer.
+            for cancel in [false, true] {
+                r.s.web.files.forget();
+                say(&mut r.ws, file("offer", "a", 3)).await;
+                assert_eq!(answer(&mut r.ws).await, "waiting ");
+                let q = r.question().await;
+                if cancel {
+                    say(&mut r.ws, file("cancel", "", 0)).await;
+                } else {
+                    crate::approval::answer(q.id, false);
+                    assert_eq!(answer(&mut r.ws).await, "refused denied");
+                }
+                say(&mut r.ws, file("offer", "a", 3)).await;
+                assert_eq!(answer(&mut r.ws).await, "refused denied");
+            }
+            // 20 in an hour.
+            r.s.web.files.forget();
+            for _ in 0..20 {
+                r.accepted("e", 0).await;
+                say(&mut r.ws, end(b"")).await;
+                assert!(answer(&mut r.ws).await.starts_with("done "));
+            }
+            say(&mut r.ws, file("offer", "e", 0)).await;
+            assert_eq!(answer(&mut r.ws).await, "refused many");
+            // Nobody to ask.
+            r.s.web.files.forget();
+            crate::approval::detach();
+            say(&mut r.ws, file("offer", "a", 3)).await;
+            assert_eq!(answer(&mut r.ws).await, "refused unattended");
+        }
+
+        #[tokio::test]
+        async fn only_the_connection_in_control_sends() {
+            let _serial = crate::approval::TEST_SERIAL.lock().await;
+            let mut r = with(true).await;
+            r.accepted("a.txt", 6).await;
+            say(&mut r.ws, part(b"abc")).await;
+            assert_eq!(answer(&mut r.ws).await, "ack  3");
+            // The same device's other window, and another device that may.
+            let two = paired(&r.s.web.access).await;
+            r.s.web.access.allow_files(&two.id, true).unwrap();
+            let c2 = r.s.cookie(&two).await;
+            for cookie in [r.cookie.clone(), c2] {
+                let mut other = r.s.socket(&cookie).await;
+                for m in [part(b"xyz"), end(b"abcxyz"), file("cancel", "", 0)] {
+                    say(&mut other, m).await;
+                }
+                say(&mut other, file("offer", "b", 3)).await;
+                assert_eq!(answer(&mut other).await, "refused busy");
+            }
+            say(&mut r.ws, part(b"def")).await;
+            say(&mut r.ws, end(b"abcdef")).await;
+            assert_eq!(answer(&mut r.ws).await, "ack  6");
+            assert_eq!(answer(&mut r.ws).await, "done a.txt 6");
+            assert_eq!(r.read("a.txt"), b"abcdef");
+            // And the person here can see it came, from which device.
+            r.s.web.access.log.written();
+            let all = r.s.web.access.log.read(50);
+            assert!(all.iter().any(|e| e.what == "file" && e.device == r.b.id && e.detail.starts_with("a.txt")), "{all:?}");
+        }
+
+        /// Many small parts are not "too much": what was let in is not counted.
+        #[tokio::test]
+        async fn a_file_is_not_too_many_messages() {
+            let _serial = crate::approval::TEST_SERIAL.lock().await;
+            let mut r = with(true).await;
+            let n = MESSAGE_BURST as usize * 3;
+            r.accepted("many", n).await;
+            for _ in 0..n {
+                say(&mut r.ws, part(b"x")).await;
+            }
+            say(&mut r.ws, end(&vec![b'x'; n])).await;
+            let mut last = String::new();
+            while !last.starts_with("done") && last != "gone" && last != "nothing" {
+                last = answer(&mut r.ws).await;
+            }
+            assert_eq!(last, format!("done many {n}"));
+        }
+
+        /// One that says nothing more is let go by the connection's own clock.
+        #[tokio::test]
+        async fn quiet_is_found_by_itself() {
+            let _serial = crate::approval::TEST_SERIAL.lock().await;
+            let mut r = with(true).await;
+            r.accepted("a", 6).await;
+            r.s.web.files.quiet_for(Duration::from_secs(31));
+            // (Within one ping of the connection.)
+            for _ in 0..(PING.as_millis() / 100 + 20) {
+                if !r.s.web.files.is_running() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert_eq!(answer(&mut r.ws).await, "failed quiet");
+            r.none_left().await;
+        }
+
+        #[tokio::test]
+        async fn it_ends_with_what_let_it_in() {
+            let _serial = crate::approval::TEST_SERIAL.lock().await;
+            use crate::web::control::{answer as ctl, Request as Ask};
+            for how in ["disconnect", "revoke", "off", "look only", "gone", "end", "password", "logout", "quiet"] {
+                let mut r = with(true).await;
+                r.accepted("a.txt", 6).await;
+                say(&mut r.ws, part(b"abc")).await;
+                assert_eq!(answer(&mut r.ws).await, "ack  3");
+                let web = r.s.web.clone();
+                match how {
+                    "disconnect" => drop(ctl(&web, Ask::Disconnect)),
+                    "revoke" => web.access.revoke(&r.b.id).unwrap(),
+                    "off" => drop(ctl(&web, Ask::FilesAllow { id: r.b.id.clone(), on: false })),
+                    "look only" => web.access.look_only(&r.b.id).unwrap(),
+                    "gone" => r.ws.close(None).await.unwrap(),
+                    "end" => say(&mut r.ws, SignalingMessage::EndSession { target_id: "x".into() }).await,
+                    "password" => web.access.set_password("another-long-password").unwrap(),
+                    "logout" => web.access.logout(r.cookie.split_once('=').unwrap().1),
+                    _ => {
+                        web.files.quiet_for(Duration::from_secs(29));
+                        web.files.look(&web);
+                        assert!(web.files.is_running());
+                        web.files.quiet_for(Duration::from_secs(30));
+                        web.files.look(&web);
+                    }
+                }
+                if how == "off" {
+                    assert!(!web.files.is_running(), "at once");
+                }
+                r.none_left().await;
+                let _ = r.ws.send(tokio_tungstenite::tungstenite::Message::Text(serde_json::to_string(&part(b"def")).unwrap().into())).await;
+                let _ = r.ws.send(tokio_tungstenite::tungstenite::Message::Text(serde_json::to_string(&end(b"abcdef")).unwrap().into())).await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                assert!(r.list().is_empty(), "{how}");
+            }
+        }
+
+        /// Allowed until the very end: what was taken back while the last of it
+        /// was on its way to the disk is not kept.
+        #[tokio::test]
+        async fn a_permission_taken_back_at_the_end_counts() {
+            let _serial = crate::approval::TEST_SERIAL.lock().await;
+            for who in ["offered", "sending"] {
+                let mut r = with(true).await;
+                if who == "offered" {
+                    say(&mut r.ws, file("offer", "a", 3)).await;
+                    assert_eq!(answer(&mut r.ws).await, "waiting ");
+                    let q = r.question().await;
+                    r.s.web.access.allow_files(&r.b.id, false).unwrap();
+                    crate::approval::answer(q.id, true);
+                    assert_eq!(answer(&mut r.ws).await, "refused busy");
+                } else {
+                    r.accepted("a", 3).await;
+                    say(&mut r.ws, part(b"abc")).await;
+                    assert_eq!(answer(&mut r.ws).await, "ack  3");
+                    // (Without telling `files`: only what is sent next finds out.)
+                    r.s.web.access.allow_files(&r.b.id, false).unwrap();
+                    say(&mut r.ws, end(b"abc")).await;
+                    assert_eq!(answer(&mut r.ws).await, "failed busy");
+                }
+                r.none_left().await;
+            }
+        }
+
+        /// Each of what is asked for, on its own.
+        #[tokio::test]
+        async fn each_condition_counts() {
+            let _serial = crate::approval::TEST_SERIAL.lock().await;
+            let mut r = with(true).await;
+            // Not in control: the same device's other window.
+            let mut other = r.s.socket(&r.cookie).await;
+            say(&mut other, file("offer", "a", 3)).await;
+            assert_eq!(answer(&mut other).await, "refused busy");
+            // A session that is over.
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let conn = r.s.web.controller.holder_conn();
+            let device = r.b.id.clone();
+            let token = r.cookie.split_once('=').unwrap().1.to_string();
+            let mut from = crate::web::terminal::From { conn: &conn, device: &device, token: "x", ip: "127.0.0.1".parse().unwrap(), tx: &tx };
+            r.s.web.files.from_browser(&r.s.web, &from, "offer", "a", "", 3);
+            assert!(matches!(rx.try_recv(), Ok(SignalingMessage::File { action, status, .. }) if action == "refused" && status == "busy"));
+            assert!(r.asked.lock().unwrap().is_empty());
+            // No room.
+            r.s.web.files.taken.store(u64::MAX / 2, std::sync::atomic::Ordering::SeqCst);
+            say(&mut r.ws, file("offer", "a", 3)).await;
+            assert_eq!(answer(&mut r.ws).await, "waiting ");
+            crate::approval::answer(r.question().await.id, true);
+            assert_eq!(answer(&mut r.ws).await, "refused full");
+            r.s.web.files.taken.store(0, std::sync::atomic::Ordering::SeqCst);
+            r.none_left().await;
+            // Taken back while it is sent: the next part is not taken.
+            r.accepted("a", 3).await;
+            r.s.web.access.allow_files(&r.b.id, false).unwrap();
+            say(&mut r.ws, part(b"abc")).await;
+            assert_eq!(answer(&mut r.ws).await, "failed busy");
+            r.none_left().await;
+            r.s.web.access.allow_files(&r.b.id, true).unwrap();
+            // Taken back when all of it is here, and before it has its name.
+            r.accepted("a", 3).await;
+            say(&mut r.ws, part(b"abc")).await;
+            assert_eq!(answer(&mut r.ws).await, "ack  3");
+            let gate = r.s.web.files.gate.clone();
+            let held = gate.lock().unwrap_or_else(|p| p.into_inner());
+            from.token = &token;
+            let hash = crate::pairing::to_hex(ring::digest::digest(&ring::digest::SHA256, b"abc").as_ref());
+            r.s.web.files.from_browser(&r.s.web, &from, "end", "", &hash, 0);
+            std::thread::sleep(Duration::from_millis(100));
+            r.s.web.access.allow_files(&r.b.id, false).unwrap();
+            drop(held);
+            assert_eq!(answer(&mut r.ws).await, "failed busy");
+            r.none_left().await;
+            r.s.web.access.allow_files(&r.b.id, true).unwrap();
+            // A connection that only looks, whatever its device may.
+            r.s.web.controller.looks(&conn);
+            say(&mut r.ws, file("offer", "a", 3)).await;
+            assert_eq!(answer(&mut r.ws).await, "refused busy");
+        }
+
+        /// Faster than it is written is not taken.
+        #[tokio::test]
+        async fn only_so_much_is_under_way() {
+            let _serial = crate::approval::TEST_SERIAL.lock().await;
+            let mut r = with(true).await;
+            r.accepted("a", PART * 400).await;
+            let from = crate::web::terminal::From { conn: &r.s.web.controller.holder_conn(), device: &r.b.id, token: r.cookie.split_once('=').unwrap().1, ip: "127.0.0.1".parse().unwrap(), tx: &mpsc::unbounded_channel().0 };
+            let chunk = base64::engine::general_purpose::STANDARD.encode(vec![0u8; PART]);
+            r.s.web.files.stall();
+            let mut taken = 0;
+            while matches!(r.s.web.files.from_browser(&r.s.web, &from, "data", "", &chunk, 0), crate::web::files::Next::Done(true)) {
+                taken += 1;
+                assert!(taken <= 16);
+            }
+            assert_eq!(taken, 16);
+            r.none_left().await;
+        }
+
+        /// A folder that is not this user's alone.
+        #[tokio::test]
+        async fn nowhere_else() {
+            let _serial = crate::approval::TEST_SERIAL.lock().await;
+            let mut r = with(true).await;
+            let elsewhere = r.home.join("elsewhere");
+            std::fs::create_dir_all(&elsewhere).unwrap();
+            std::os::unix::fs::symlink(&elsewhere, r.home.join("Downloads")).unwrap();
+            say(&mut r.ws, file("offer", "a", 3)).await;
+            assert_eq!(answer(&mut r.ws).await, "waiting ");
+            crate::approval::answer(r.question().await.id, true);
+            assert_eq!(answer(&mut r.ws).await, "refused folder");
+            assert!(std::fs::read_dir(&elsewhere).unwrap().next().is_none() && !r.s.web.files.is_running());
+        }
     }
 
     /// Another computer is woken by a device that may control, where it is

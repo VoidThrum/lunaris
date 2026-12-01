@@ -40,7 +40,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(30);
 pub enum Kind {
     /// See and control the screen.
     Control,
-    /// Transfer files.
+    /// Send one file here.
     Files,
     /// A shell of this computer.
     Terminal,
@@ -371,6 +371,7 @@ mod tests {
             ClosePairing,
             TerminalAllow { id: String::new(), mode: crate::web::access::Allowed::Ask },
             PasskeyAllow { id: String::new(), on: true },
+            FilesAllow { id: String::new(), on: true },
             TerminalScreen,
             TerminalClose,
             Pending,

@@ -1,7 +1,7 @@
 // PhoLink's page on GitHub, as it will be there (its files put in the place of
 // what the site serves), through a real browser; see run.sh.
 import { spawn } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { createConnection } from 'node:net';
 const [,, H, cdp, page] = process.argv;
 const SITE = 'https://voidthrum.github.io';
@@ -478,6 +478,41 @@ const wokeTold = (await ctl({ cmd: 'status' })).notices; check('the person there
 await sleep(500); check('it is in the log', new RegExp(`"what":"woke_other".*${MAC}`).test(readFileSync(`${H}/cfg/access_use.jsonl`, 'utf8')));
 await stored1(`(s) => { s.delete('off'); }`); await ctl({ cmd: 'wake_others', on: false });
 await open(`${SITE}/pholink/`); await until(`document.querySelectorAll('#computers li').length===1`); await ev(`${row(helper)}.click()`); await until(on('login')); await login(pw); check('in again', await until(`!document.getElementById('session').hidden && ${PICTURE}`)); await sleep(500);
+
+// A file is sent: asked about, and it is there afterwards. (The window is made up: its questions come over the same channel.)
+await c('DOM.enable');
+// (As the menu's button does first: the same file again is a change then.)
+const pick = async (path) => { await ev(`document.getElementById('file').value = ''`); const { root } = (await c('DOM.getDocument')).result; const { nodeId } = (await c('DOM.querySelector', { nodeId: root.nodeId, selector: '#file' })).result; await c('DOM.setFileInputFiles', { nodeId, files: [path] }); };
+const sending = (re, secs = 20) => until(`${re}.test(document.getElementById('sendingText').textContent)`, secs);
+const size = 11 * 1024 * 1024 + 7; const content = Buffer.alloc(size); for (let i = 0; i < size; i++) content[i] = (i * 31 + (i >> 9)) & 255;
+writeFileSync(`${H}/báo cáo.bin`, content);
+check('no file button unless it was allowed', await ev(`document.getElementById('sendFile').hidden`));
+await pick(`${H}/báo cáo.bin`); check('and what is sent anyway is refused', await sending('/does not let this device/'), await text('sendingText')); await ev(`document.getElementById('sendingStop').click()`);
+await ev(`document.getElementById('leave').click()`); await until(on('in')); await sleep(500);
+const sender = (await ctl({ cmd: 'devices' })).devices[0].id;
+check('allowed here', (await ctl({ cmd: 'files_allow', id: sender, on: true })).ok === true);
+await ev(`document.getElementById('go').click()`); await until(`!document.getElementById('session').hidden && ${PICTURE}`); await sleep(500);
+check('there is a button now', !(await ev(`document.getElementById('sendFile').hidden`)));
+await pick(`${H}/báo cáo.bin`); check('nobody there to ask: not sent', await sending('/Nobody at the other computer answered/'), await text('sendingText')); await ev(`document.getElementById('sendingStop').click()`);
+const window1 = createConnection(`${H}/run/pholink/approval.sock`); const questions = []; let heard1 = ''; window1.on('error', () => {});
+window1.on('data', (d) => { heard1 += d; const parts = heard1.split('\n'); heard1 = parts.pop(); for (const l of parts) if (l.startsWith('@lunaris-approval {')) questions.push(JSON.parse(l.slice(18))); });
+await sleep(1500);
+const t9 = Date.now(); await pick(`${H}/báo cáo.bin`); for (let i = 0; i < 50 && !questions.length; i++) await sleep(100);
+check('the person there is asked, with the name and the size', /^Chrome \(Linux\) \([0-9.a-f:]+\)\nbáo cáo\.bin\n11\.0 MB$/.test(questions[0]?.requester ?? '') && questions[0].kind === 'files', JSON.stringify(questions)); await shot('file-asked');
+const inbox = `${H}/Downloads/PhoLink`; const there = () => { try { return readdirSync(inbox); } catch { return []; } };
+check('nothing is there before the answer', there().length === 0);
+const before2 = lines().length; await c('Input.dispatchKeyEvent', { type: 'rawKeyDown', code: 'KeyZ', key: 'z', windowsVirtualKeyCode: 90 }); await c('Input.dispatchKeyEvent', { type: 'keyUp', code: 'KeyZ', key: 'z', windowsVirtualKeyCode: 90 }); await sleep(300);
+check('and the viewer presses nothing there meanwhile', !lines().slice(before2).some((l) => / KeyPress /.test(l)));
+const t8 = Date.now(); window1.write(`${JSON.stringify({ id: questions[0].id, accept: true })}\n`);
+check('it arrived', await sending('/^Sent/', 60), `${await text('sendingText')} ${Date.now() - t8} ms for ${size} bytes`); await shot('file-sent');
+check('as it was, under its name, for this user alone', there().join() === 'báo cáo.bin' && readFileSync(`${inbox}/báo cáo.bin`).equals(content) && (statSync(`${inbox}/báo cáo.bin`).mode & 0o7777) === 0o600 && (statSync(inbox).mode & 0o7777) === 0o700, there().join());
+check('and it is in the log', /"what":"file".*báo cáo\.bin/.test(readFileSync(`${H}/cfg/access_use.jsonl`, 'utf8')) && (await ctl({ cmd: 'status' })).files_dir === inbox);
+await ev(`document.getElementById('sendingStop').click()`); check('the note goes away', await ev(`document.getElementById('sending').hidden`));
+await pick(`${H}/báo cáo.bin`); for (let i = 0; i < 50 && questions.length < 2; i++) await sleep(100); window1.write(`${JSON.stringify({ id: questions[1]?.id, accept: false })}\n`);
+check('declined: said, and nothing is there', await sending('/did not accept/') && there().length === 1, await text('sendingText')); await ev(`document.getElementById('sendingStop').click()`);
+window1.destroy(); await ctl({ cmd: 'files_allow', id: sender, on: false });
+// (Input passes again a moment after a question is over: a click meant for it does not land.)
+await sleep(1000);
 
 // A device that may only look: what it sends is thrown away at the computer,
 // whatever its page does. The same is sent before, to see that it would get there.

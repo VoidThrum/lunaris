@@ -85,15 +85,16 @@ ApplicationWindow {
     function logWhat(e) {
         var says = { paired: t("added", "được thêm"), refused: t("refused when it wanted to be added", "bị từ chối khi xin thêm"), removed: t("removed", "bị xóa"),
             signed_in: t("signed in", "đăng nhập"), wrong: t("wrong password or fingerprint", "sai mật khẩu hoặc vân tay"), stranger: t("a device that is not paired tried", "thiết bị chưa ghép thử vào"),
-            woke_other: t("woke another computer", "bật máy khác"), watch: t("looks at the screen", "xem màn hình"), watch_end: t("stopped looking", "hết xem"), control: t("took control", "bắt đầu điều khiển"), control_end: t("control ended", "hết điều khiển"), terminal: t("opened a terminal", "mở terminal"), terminal_end: t("the terminal ended", "terminal đóng"),
+            file: t("sent a file: ", "gửi file: "), woke_other: t("woke another computer", "bật máy khác"), watch: t("looks at the screen", "xem màn hình"), watch_end: t("stopped looking", "hết xem"), control: t("took control", "bắt đầu điều khiển"), control_end: t("control ended", "hết điều khiển"), terminal: t("opened a terminal", "mở terminal"), terminal_end: t("the terminal ended", "terminal đóng"),
             woke: t("lit up the screen", "làm sáng màn hình"), password: t("the password was changed", "đổi mật khẩu"), allowed: t("allowed: ", "quyền: "), lost: t("events that could not be written: ", "sự kiện không ghi được: ") };
         var text = says[e.what] || String(e.what || "");
-        if (e.what === "allowed") text += String(e.detail || "");
+        if (e.what === "allowed" || e.what === "file") text += String(e.detail || "");
         if (e.what === "lost") return text + (e.times || 0);
         if (e.secs > 0) text += t(", after ", ", sau ") + (e.secs < 90 ? e.secs + " s" : Math.round(e.secs / 60) + t(" min", " phút"));
         if (e.times > 0) text += t(", " + e.times + " more times", ", thêm " + e.times + " lần");
         return text;
     }
+    property var openFolder: url => Qt.openUrlExternally(url)
     function logWho(e) { return [e.name, e.address ? "IP " + e.address : "", e.device ? String(e.device).slice(0, 8) : ""].filter(x => !!x).join(", ") }
     function terminalWho() { return terminal ? terminal.name + " (" + terminal.address + ")" : "" }
     function minutesOpen() { var n = terminal ? terminal.minutes || 0 : 0; return t("Open for " + n + " min.", "Đã mở " + n + " phút.") }
@@ -778,6 +779,14 @@ ApplicationWindow {
                                 Share { objectName: "lookNot"; text: window.t("Cancel", "Thôi"); onClicked: window.lowering = "" }
                             }
                         }
+                        Rule { visible: fileRow.visible }
+                        Setting {
+                            id: fileRow
+                            objectName: "fileChoice"
+                            visible: window.state.files_supported === true && !window.onlyLooks && !device.modelData.view
+                            Said { name: window.t("May send files", "Được gửi file vào máy này"); more: window.t("Each is asked about here. Into Downloads/PhoLink, up to 50 MB.", "Mỗi file đều hỏi ở đây. Vào Downloads/PhoLink, tối đa 50 MB.") }
+                            Toggle { objectName: "filesOn"; Accessible.name: window.t("May send files", "Được gửi file vào máy này"); checked: device.modelData.files === true; onToggled: { window.ask({ cmd: "files_allow", id: device.modelData.id, on: checked }); checked = Qt.binding(() => device.modelData.files === true) } }
+                        }
                         Rule { visible: finger.visible }
                         ColumnLayout {
                             id: finger
@@ -861,6 +870,14 @@ ApplicationWindow {
                     Setting {
                         Said { name: window.t("Copy and paste between the two computers", "Copy và dán giữa hai máy"); more: window.t("On: from the next connection. Off: at once.", "Bật: dùng từ lần kết nối sau. Tắt: có hiệu lực ngay.") }
                         Toggle { Accessible.name: window.t("Copy and paste between the two computers", "Copy và dán giữa hai máy"); checked: !!window.state.clipboard; onToggled: { window.ask({ cmd: "clipboard", on: checked }); checked = Qt.binding(() => !!window.state.clipboard) } }
+                    }
+                    Rule { visible: received.visible }
+                    Setting {
+                        id: received
+                        objectName: "received"
+                        visible: typeof window.state.files_dir === "string" && window.state.files_dir.indexOf("/") === 0
+                        Said { name: window.t("Received files", "File đã nhận"); more: visible ? window.state.files_dir : "" }
+                        Act { objectName: "openReceived"; text: window.t("Open the folder", "Mở thư mục"); onClicked: window.openFolder("file://" + window.state.files_dir.split("/").map(encodeURIComponent).join("/")) }
                     }
                     Rule { visible: wakeOthers.visible }
                     Setting {

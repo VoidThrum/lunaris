@@ -251,3 +251,9 @@ main button.quiet, button.quiet { background: #8883; color: inherit; }
 .phone #sendCard { max-height: 88%; border-radius: 6px 6px 0 0; border-width: 1px 0 0; }
 .phone #send .keys button { min-height: 44px; }
 @media (prefers-reduced-motion: reduce) { #bar { transition: none; } .spin::before, #offer.busy p::before { animation: none; } }
+/* A file on its way. */
+#sending { position: absolute; left: 50%; bottom: 72px; transform: translateX(-50%); z-index: 6; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; box-sizing: border-box; width: max-content; max-width: min(34rem, calc(100% - 24px)); padding: 10px 12px; border: 1px solid #ffffff26; border-radius: 5px; background: #122721; color: #e6f0ec; font-size: .9rem; }
+#sending[hidden] { display: none; }
+#sending p { margin: 0; flex: 1 1 14rem; overflow-wrap: anywhere; }
+#sending progress { flex: 1 1 100%; order: 3; height: 6px; accent-color: #ffd166; }
+#sending button { min-height: 40px; padding: 0 12px; border-radius: 4px; background: #ffffff26; color: #fff; font-size: .9rem; touch-action: manipulation; }

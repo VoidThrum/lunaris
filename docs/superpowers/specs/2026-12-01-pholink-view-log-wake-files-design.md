@@ -49,6 +49,7 @@ Lúc đăng nhập máy B, trang nhận MAC và mạng của B (card thật, IPv
 - A chỉ nhận MAC. Địa chỉ gửi do A quyết: broadcast của các mạng riêng của A. Không có IP công cộng (lỗi đã thấy ở Lunaris).
 - Tắt sẵn trên A, bật trong cửa sổ. Chỉ thiết bị có quyền điều khiển A.
 - Mỗi thiết bị 1 lần mỗi 5 giây, tối đa 4 MAC, có báo ở A và ghi nhật ký.
+- Bản đầu: cả A và B chạy Linux.
 - Không cần A và B biết nhau.
 - B phải bật Wake-on-LAN trong BIOS và card mạng; Wi-Fi thường không được. Trang nói vậy.
 
@@ -62,7 +63,7 @@ Một chiều: thiết bị gửi vào máy. Không liệt kê, không đọc, k
 - Tối đa 50 MB một file, một file một lúc, còn ít nhất 500 MB đĩa trống, 20 file một giờ.
 - Ghi vào tên tạm, đủ cỡ và đúng SHA-256 mới đổi tên. Mất quyền, ngắt, hết phiên thì xóa phần dở.
 - Không mở, không chạy, không xem trước. Cửa sổ có nút mở thư mục.
-- Không có trên dịch vụ hệ thống và dịch vụ Windows (chạy SYSTEM), tới khi tách được quyền.
+- Bản đầu chỉ có trên Linux. Không có trên dịch vụ hệ thống và dịch vụ Windows (chạy SYSTEM), tới khi tách được quyền.
 
 ## Thứ tự
 
