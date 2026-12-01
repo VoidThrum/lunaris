@@ -3047,6 +3047,7 @@ mod tests {
     /// Another computer is woken by a device that may control, where it is
     /// turned on, and by nobody else. No control is taken for it.
     #[tokio::test]
+    #[cfg(target_os = "linux")]
     async fn another_computer_is_woken() {
         let s = site().await;
         *s.web.wol.cards.lock().unwrap() = vec![super::super::wol::tests::card("192.168.1.20", "255.255.255.0")];

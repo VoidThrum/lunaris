@@ -132,6 +132,8 @@ pub struct Log {
     /// Waiting to be written.
     waiting: Arc<AtomicU64>,
     often: Mutex<Often>,
+    /// The last moment given, in millionths: each one is later than it.
+    last: AtomicU64,
 }
 
 impl Log {
@@ -150,14 +152,18 @@ impl Log {
                 }
             }
         });
-        Arc::new(Self { dir: dir.map(Path::to_path_buf), tx, lost, waiting, often: Default::default() })
+        Arc::new(Self { dir: dir.map(Path::to_path_buf), tx, lost, waiting, often: Default::default(), last: AtomicU64::new(0) })
     }
 
     /// Never waits.
     pub fn put(&self, entry: Entry) {
         let Some(tx) = &self.tx else { return };
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-        let entry = Entry { at: now.as_secs(), us: now.subsec_micros(), ..entry };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_micros() as u64;
+        // Later than the last, so that what was put in files of their own is
+        // read back in this order (the clock may not have moved).
+        let last = self.last.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| Some(now.max(last + 1))).unwrap_or(0);
+        let at = now.max(last + 1);
+        let entry = Entry { at: at / 1_000_000, us: (at % 1_000_000) as u32, ..entry };
         // Half of the queue is for what the person here does.
         let full = file_of(&entry.what) != 0 && self.waiting.load(Ordering::Relaxed) >= QUEUE as u64 / 2;
         self.waiting.fetch_add(1, Ordering::Relaxed);
@@ -452,7 +458,7 @@ mod tests {
     #[test]
     fn what_was_not_written_is_counted_and_nobody_waits() {
         let (tx, rx) = sync_channel(QUEUE);
-        let log = Log { dir: None, tx: Some(tx), lost: Default::default(), waiting: Default::default(), often: Default::default() };
+        let log = Log { dir: None, tx: Some(tx), lost: Default::default(), waiting: Default::default(), often: Default::default(), last: AtomicU64::new(0) };
         let began = Instant::now();
         for _ in 0..QUEUE + 7 {
             log.put(entry("paired", "d"));
@@ -559,6 +565,22 @@ mod tests {
         assert!(log.read(100_000).windows(2).all(|w| w[0].at >= w[1].at));
     }
 
+    /// What was put one after the other is told in that order, also when the
+    /// clock did not move in between (Windows' moves in steps), and in files
+    /// of their own.
+    #[test]
+    fn in_the_order_it_was_put() {
+        let dir = Dir::new();
+        let log = Log::open(Some(&dir.0));
+        let whats = ["paired", "signed_in"];
+        for i in 0..200 {
+            log.put(Entry { name: i.to_string(), ..entry(whats[i % 2], "d") });
+        }
+        log.written();
+        let names: Vec<String> = log.read(1000).into_iter().rev().map(|e| e.name).collect();
+        assert_eq!(names, (0..200).map(|i| i.to_string()).collect::<Vec<_>>());
+    }
+
     /// Nor when it is looked at.
     #[test]
     fn what_there_is_much_of_hides_nothing_else() {
@@ -596,7 +618,7 @@ mod tests {
     #[test]
     fn half_of_the_queue_is_for_the_person_here() {
         let (tx, _rx) = sync_channel(QUEUE);
-        let log = Log { dir: None, tx: Some(tx), lost: Default::default(), waiting: Default::default(), often: Default::default() };
+        let log = Log { dir: None, tx: Some(tx), lost: Default::default(), waiting: Default::default(), often: Default::default(), last: AtomicU64::new(0) };
         for _ in 0..QUEUE {
             log.put(entry("signed_in", "d"));
         }

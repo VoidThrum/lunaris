@@ -268,7 +268,9 @@ pub mod tests {
         assert!(!w.send(&[mac]) && w.macs().is_empty(), "a card on a public network is nobody's business");
     }
 
+    /// (Only where it is: elsewhere it is always off.)
     #[test]
+    #[cfg(target_os = "linux")]
     fn off_until_turned_on_and_not_in_a_row() {
         let w = Wol::default();
         let (t, s) = (Instant::now(), Duration::from_secs(1));
