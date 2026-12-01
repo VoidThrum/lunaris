@@ -97,9 +97,12 @@ if [ "$1" = configure ]; then
     fi
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload >/dev/null 2>&1 || true
-        if [ -z "$2" ]; then
-            systemctl enable --now pholink-capture.service >/dev/null 2>&1 || true
-        else
+        # The capture service (root) is for who turns it on. Before 0.9.7 the
+        # package did: that is taken back once.
+        if [ -n "$2" ] && dpkg --compare-versions "$2" lt 0.9.7; then
+            systemctl disable --now pholink-capture.service >/dev/null 2>&1 || true
+        fi
+        if [ -n "$2" ]; then
             # Upgrade: keep the admin's choices, run the new binary. (Agents
             # run by users restart themselves once their file is replaced.)
             # The capture service runs while enabled, also when something

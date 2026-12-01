@@ -6,6 +6,17 @@ PipeWire. The portal makes a person at the computer click "Share" once
 unattended access, so PhoLink ships a small root service that reads the
 screen through DRM/KMS and hands it to the agent in the user's session.
 
+It is off unless you turn it on (since 0.9.7; earlier packages turned it on,
+and an upgrade from one of those turns it off once):
+
+```
+sudo systemctl enable --now pholink-capture
+```
+
+Only do this on Wayland, for a computer nobody sits at. While it runs, other
+programs of the same user can get the screen without the portal's question:
+see "What the check does not stop". On X11 it is not used.
+
 The approach (a privileged KMS reader that passes DMA-BUFs to an
 unprivileged process) is the same idea as RustDesk's and Sunshine's
 `kmsgrab`. The code is our own (lunaris-media `capture/drm_service/`,
@@ -139,10 +150,13 @@ by inode. A package upgrade replaces the inode; agents still running the old
 
 **What the check does not stop.** A process that runs as the active user can
 already do almost anything that user can: start the real agent binary with a
-changed configuration, inject code through means other than the checked
-environment variables, or read the agent's memory where ptrace is allowed
+changed configuration, inject code, or read the agent's memory where ptrace is allowed
 (Yama `ptrace_scope` 1, the Ubuntu default, only allows tracing children).
-The executable check is therefore not a boundary against malware running as
+The checked environment variables do not help much: a library that is
+preloaded can remove itself from the environment the service reads, and a
+process can connect, leave the socket with another one and then become the
+real agent before it is looked at.
+The executable check is therefore not a boundary against other programs of
 the desktop user; that boundary is the uid. This is the same trust level as
 an X11 session (where any client of the user can read the screen) and as the
 portal once its "remember" token exists. Other users and system services

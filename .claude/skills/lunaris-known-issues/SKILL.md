@@ -12,7 +12,7 @@ Remove an entry when it is fixed or disproved. "Suspected": found by reading, wr
 | Windows | Not built or run since the fork (only `approval-channel` was type-checked). The web listener runs as SYSTEM |
 | `run_session_logic` | Suspected: awaits session set-up and the 1.2 s encoder wait, other messages wait (ends do not) |
 | lunaris-media Linux audio | Falls back to the default ALSA input, the microphone: closed by `ALSA_CONFIG_PATH=/dev/null` in `agent::run`. Keep it |
-| `media` drm_service/auth.rs | The capture service (root) cannot tell the agent from another program of the same user: `LD_PRELOAD` can be wiped from environ, a socket kept over exec, code injected before. Lets such a program see the screen on Wayland without the portal. Needs the user's decision (off by default, or another design) |
+| `media` drm_service/auth.rs | The capture service (root) cannot tell the agent from another program of the same user: `LD_PRELOAD` can be wiped from environ, a socket kept over exec, code injected before. Lets such a program see the screen on Wayland without the portal. Off by default since 0.9.7 |
 | `media` drm_service/producer.rs | Suspected: refused clients take the four places, any local user can fill them |
 | lunaris-media `windows_nvenc.rs` | Suspected: the asked bitrate never reaches the encoder |
 | lunaris-media `windows_qsv.rs` | Suspected: bitrate halved, i16 overflow, may never initialise |

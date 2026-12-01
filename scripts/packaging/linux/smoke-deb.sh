@@ -38,6 +38,20 @@ grep -q '^Password: ' <<<"$(as pholink password --random)" || fail "no password"
 [[ "$(stat -c %a /home/smoke/.config/pholink/web_access.json)" == 600 ]] || fail "the devices' file can be read by others"
 echo "smoke: OK: the agent, without recommendations"
 
+# The capture service (root): never turned on by the package; turned off once
+# where an earlier package did; kept where somebody turned it on since.
+SAID="$STAGE/systemctl.log"
+mkdir -p /run/systemd/system
+printf '#!/bin/sh\necho "$*" >> "%s"\ncase "$*" in *is-enabled*) exit 0;; esac\n' "$SAID" > /usr/local/bin/systemctl
+chmod 755 /usr/local/bin/systemctl; hash -r
+configured() { : > "$SAID"; sh /var/lib/dpkg/info/pholink.postinst configure "$@" || fail "postinst"; grep -E '^(enable|disable|restart) .*pholink-capture' "$SAID" | tr '\n' ';'; }
+OFF='disable --now pholink-capture.service;'; KEPT='restart pholink-capture.service;'
+[[ "$(configured "")" == "" ]] || fail "the capture service is turned on when it is installed"
+[[ "$(configured 0.9.6)" == "$OFF"* ]] || fail "the capture service of an earlier package stays on"
+[[ "$(configured 0.9.7)" == "$KEPT" ]] || fail "the capture service somebody turned on is not kept"
+rm /usr/local/bin/systemctl; rmdir /run/systemd/system; hash -r
+echo "smoke: OK: the capture service"
+
 # With the window.
 apt-get install -y --no-install-recommends $(dpkg-deb -f "${DEBS[0]}" Recommends | tr ',' '\n' | grep -i qt | sed 's/(.*)//; s/|.*//; s/ //g' | while read -r p; do if apt-cache policy "$p" | grep -q "Candidate: [0-9]"; then echo "$p"; else echo "${p/t64/}"; fi; done) >"$STAGE/apt.log" 2>&1 || { tail -40 "$STAGE/apt.log"; fail "the window's Qt does not install"; }
 ldd -r /usr/bin/pholink-helper 2>&1 | grep -E 'not found|undefined symbol' && fail "the window misses libraries"

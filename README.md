@@ -231,6 +231,8 @@ A passkey does not protect against a changed page: that page can wait until you 
 
 The session of the page on GitHub belongs to the browser's key. Its token alone, taken out of the page, opens nothing.
 
+On Wayland the desktop asks the person at the computer before the screen is shown. A root service that avoids the question comes with the package and is off; [its page](docs/linux-capture-service.md) says how to turn it on, and what it lets other programs of the same user do. X11 does not need it.
+
 The page that computer A serves has a self-signed certificate, so the browser warns you the first time. You compare the fingerprint before a link is made. If the browser warns you again later, stop, and do not type the password.
 
 Some other things to know:

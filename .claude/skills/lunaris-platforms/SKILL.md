@@ -16,7 +16,7 @@ description: Use when working on the Windows service, systemd units, login start
 - Files: `agent_config.json`, `web_access.json` (devices, password hash), `direct_tls_*.der`, `control.sock`. Mode 0600 through `write_private`.
 - Units use `ProtectSystem=strict` and more: a new file, device or socket family needs its unit changed.
 - Windows: `win_service.rs` is a port of Sunshine's service, keep its order; `secure_data_dir`; `harden_dll_search` first. The helper is trusted only from the agent's folder.
-- Capture service: clients are checked by SO_PEERCRED, logind session and executable; read docs/linux-capture-service.md first.
+- Capture service: off unless the admin turns it on (0.9.7; `make-deb.sh` postinst, tried by `smoke-deb.sh`). Clients are checked by SO_PEERCRED, logind session and executable; read docs/linux-capture-service.md first.
 - Replacing the program file restarts the agent (`watch_executable`).
 
 ## Packages
