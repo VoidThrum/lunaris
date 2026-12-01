@@ -133,6 +133,12 @@ enum Command {
     Address,
     /// The devices that may connect
     Devices,
+    /// What happened here: who signed in, was in control, and how long
+    Log {
+        /// Only of this device (its ID, or the beginning of it)
+        #[arg(long)]
+        device: Option<String>,
+    },
     /// Remove a device; what it has open ends at once
     Revoke {
         /// Its id, as `devices` shows it
@@ -282,6 +288,7 @@ async fn main_async(args: Args) -> Result<(), Box<dyn std::error::Error + Send +
         Some(Command::Pair { trust_network, code, link }) => return cli::pair(&config_path, *trust_network, *code, *link),
         Some(Command::Address) => return cli::address(&config_path),
         Some(Command::Devices) => return cli::devices(&config_path),
+        Some(Command::Log { device }) => return cli::log(&config_path, device.as_deref()),
         Some(Command::Revoke { id }) => return cli::revoke(&config_path, id),
         Some(Command::Password { random }) => return cli::password(&config_path, *random),
         Some(Command::Set { key, value }) => return cli::set(&config_path, *key, value),

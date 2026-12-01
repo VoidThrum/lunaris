@@ -51,6 +51,8 @@ struct Held {
     /// The connection it is shown to: its id, the shell's number for it.
     shown: Option<(String, u64, UnboundedSender<SignalingMessage>)>,
     left: Instant,
+    /// In the log until it ends, however it does.
+    _spell: super::log::Spell,
 }
 
 #[derive(Default)]
@@ -340,7 +342,9 @@ impl Terminal {
         };
         tracing::info!("Web: a terminal was opened by device {}", from.device);
         let now = Instant::now();
-        let held = state.held.insert(Held { shell, device: from.device.into(), token: from.token.into(), ip: from.ip, since: now, shown: None, left: now });
+        let (name, address) = web.who((from.device.into(), Some(from.ip.to_canonical())));
+        let spell = web.access.log.begin("terminal", from.device, &name, &address);
+        let held = state.held.insert(Held { _spell: spell, shell, device: from.device.into(), token: from.token.into(), ip: from.ip, since: now, shown: None, left: now });
         show(held, from, "new");
         drop(state);
         self.say(web, from);

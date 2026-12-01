@@ -106,6 +106,8 @@ struct Holder {
     tx: mpsc::UnboundedSender<SignalingMessage>,
     /// Closes the stream, once there is one.
     close: Option<Box<dyn FnOnce() + Send>>,
+    /// In the log until control ends, however it does.
+    spell: Option<super::log::Spell>,
 }
 
 impl Drop for Holder {
@@ -294,8 +296,18 @@ impl Controller {
                 control.began_more += 1;
             }
         }
-        control.holder = Some(Holder { device: device.into(), conn: conn.into(), tx: tx.clone(), close: None });
+        control.holder = Some(Holder { device: device.into(), conn: conn.into(), tx: tx.clone(), close: None, spell: None });
         Ok(replaced)
+    }
+
+    /// In the log from now on. (Where `conn` lost control meanwhile: till now.)
+    fn logged(&self, conn: &str, begin: impl FnOnce() -> super::log::Spell) {
+        let mut control = self.lock();
+        match control.holder.as_mut() {
+            Some(h) if h.conn == conn && h.spell.is_some() => {}
+            Some(h) if h.conn == conn => h.spell = Some(begin()),
+            _ => drop(begin()),
+        }
     }
 
     pub(super) fn holds(&self, conn: &str) -> bool {
@@ -1320,6 +1332,7 @@ fn wake(shared: &Shared, who: &Who<'_>, tx: &mpsc::UnboundedSender<SignalingMess
     if alone {
         let (name, address) = web.who((device.clone(), Some(ip)));
         info!("Web: {name:?} at {address} lights up the screen; nobody is in control");
+        web.access.log.often(super::log::Entry { what: "woke".into(), device: device.clone(), name: name.clone(), address: address.clone(), ..Default::default() });
         web.notices.woke(&device, name, address, now);
     }
     // Looked at again when it happens: somebody may have taken control since.
@@ -1409,6 +1422,10 @@ fn take(shared: &Shared, who: &Who<'_>, tx: &mpsc::UnboundedSender<SignalingMess
         _ => {}
     }
     if matches!(sig, SignalingMessage::RequestSession { .. }) {
+        controller.logged(conn, || {
+            let (name, _) = shared.web.who((device.into(), None));
+            shared.web.access.log.begin("control", device, &name, &who.peer.to_canonical().to_string())
+        });
         controller.hears_of(conn);
     }
     let _ = shared.inbound.send(sig);
@@ -2310,6 +2327,44 @@ mod tests {
     }
 
     /// A page that only lights up the screen now and then is in use.
+    /// Who was in control, and for how long: however it ended.
+    #[tokio::test]
+    async fn control_is_in_the_log_until_it_ends() {
+        let dir = std::env::temp_dir().join(format!("pholink-control-{}", crate::pairing::to_hex(&crate::pairing::random_bytes(6))));
+        std::fs::create_dir(&dir).unwrap();
+        let log = super::super::log::Log::open(Some(&dir));
+        let whats = || {
+            log.written();
+            log.read(50).into_iter().rev().map(|e| format!("{} {}", e.what, e.device)).collect::<Vec<_>>()
+        };
+        let begin = |device: &'static str| { let log = log.clone(); move || { log.forget_often(); log.begin("control", device, "Chrome", "192.168.1.20") } };
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let c = Controller::default();
+        let from: IpAddr = "192.168.1.20".parse().unwrap();
+        for (conn, device) in [("web-1", "a"), ("web-2", "a"), ("web-3", "b")] {
+            assert!(c.enter(conn, device, from));
+        }
+        c.claim("a", "web-1", &tx, None).unwrap();
+        c.logged("web-1", begin("a"));
+        // New settings over the same connection are the same control.
+        c.claim("a", "web-1", &tx, None).unwrap();
+        c.logged("web-1", begin("a"));
+        assert_eq!(whats(), ["control a"]);
+        // Taken over, left, and lost before it was written down.
+        c.claim("b", "web-3", &tx, Some("web-1")).unwrap();
+        c.logged("web-3", begin("b"));
+        assert_eq!(whats()[1..], ["control_end a", "control b"]);
+        c.leave("web-3");
+        assert_eq!(whats()[3..], ["control_end b"]);
+        c.logged("web-2", begin("a"));
+        assert_eq!(whats()[4..], ["control a", "control_end a"]);
+        c.claim("a", "web-2", &tx, None).unwrap();
+        c.logged("web-2", begin("a"));
+        c.release("web-2");
+        assert_eq!(whats()[6..], ["control a", "control_end a"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn waking_is_use_of_the_session_and_being_refused_is_not() {
         let _serial = crate::approval::TEST_SERIAL.lock().await;

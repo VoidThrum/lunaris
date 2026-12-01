@@ -216,6 +216,8 @@ pub struct Access {
     state: Mutex<State>,
     /// Argon2 runs at once (each takes memory).
     hashing: tokio::sync::Semaphore,
+    /// What happened, for the person here.
+    pub log: std::sync::Arc<super::log::Log>,
     /// Raised when sessions were ended: open connections look again.
     ended: tokio::sync::watch::Sender<u64>,
 }
@@ -354,6 +356,7 @@ impl Access {
             Some(Err(e)) => return Err(format!("the list of paired devices cannot be read: {e}")),
         };
         Ok(Self {
+            log: super::log::Log::open(file.as_deref().and_then(std::path::Path::parent)),
             file,
             cert,
             nonce_key: ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &random::<32>()),
@@ -371,6 +374,10 @@ impl Access {
             hashing: tokio::sync::Semaphore::new(2),
             ended: tokio::sync::watch::channel(0).0,
         })
+    }
+
+    fn entry(what: &str, device: &Device) -> super::log::Entry {
+        super::log::Entry { what: what.into(), device: device.id.clone(), name: device.name.clone(), address: device.address.clone(), ..Default::default() }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -422,6 +429,7 @@ impl Access {
         state.device_failures.clear();
         self.end_sessions(&mut state, |_| true);
         info!("Web: the password was changed; every session ended");
+        self.log.put(super::log::Entry { what: "password".into(), ..Default::default() });
         Ok(())
     }
 
@@ -560,6 +568,7 @@ impl Access {
         };
         if !accept {
             info!("Web: device {:?} from {} refused here", waiting.pending.name, waiting.pending.address);
+            self.log.put(super::log::Entry { what: "refused".into(), name: waiting.pending.name, address: waiting.pending.address, ..Default::default() });
             state.answered = Some((waiting.request, PairStatus::Refused));
             return Ok(());
         }
@@ -573,6 +582,7 @@ impl Access {
             return Err(e);
         }
         info!("Web: device {:?} ({}) paired", device.name, device.id);
+        self.log.put(super::log::Entry { address: waiting.pending.address.clone(), ..Self::entry("paired", &device) });
         state.answered = Some((waiting.request, PairStatus::Accepted { device: device.id, cert: self.cert.clone(), ticket: waiting.ticket }));
         Ok(())
     }
@@ -611,6 +621,12 @@ impl Access {
                 device.terminal = old;
             }
         }
+        if saved.is_ok() || allowed < old {
+            if let Some(device) = state.stored.devices.iter().find(|d| d.id == id) {
+                let mode = match allowed { Allowed::Off => "off", Allowed::Ask => "ask", Allowed::Always => "always" };
+                self.log.put(super::log::Entry { detail: format!("terminal {mode}"), ..Self::entry("allowed", device) });
+            }
+        }
         // An open terminal looks again.
         self.ended.send_modify(|n| *n += 1);
         saved
@@ -626,6 +642,7 @@ impl Access {
         // Ended also when the file cannot be written.
         self.end_sessions(&mut state, |s| s.device == id);
         info!("Web: device {:?} ({}) revoked", device.name, device.id);
+        self.log.put(Self::entry("removed", &device));
         let saved = self.save(&state.stored);
         state.unsaved = saved.is_err();
         saved
@@ -882,6 +899,7 @@ impl Access {
             if !self.signed(&state, &login, origin, unix) {
                 if !Self::address_locked(&state, ip, now) {
                     warn!("Web: sign-in without a paired device's key from {ip}");
+                    self.log.often(super::log::Entry { what: "stranger".into(), address: ip.to_canonical().to_string(), ..Default::default() });
                 }
                 Self::address_failed(&mut state, ip, now);
                 return Err(Denied);
@@ -918,6 +936,7 @@ impl Access {
                 let good = device.remembered.fresh(unix) && device.remembered.key.as_ref().is_some_and(|k| super::passkey::verify(k, passkey, &challenge, origin));
                 if !good {
                     warn!("Web: wrong passkey from device {} at {ip}", login.device);
+                    self.log.often(super::log::Entry { address: ip.to_canonical().to_string(), ..Self::entry("wrong", device) });
                     return Err(Denied);
                 }
                 state.device_failures.remove(&counted);
@@ -928,6 +947,9 @@ impl Access {
         };
         if !self.password_ok(hash.clone(), login.password).await {
             warn!("Web: wrong password from device {} at {ip}", login.device);
+            if let Some(device) = self.lock().stored.devices.iter().find(|d| d.id == login.device) {
+                self.log.often(super::log::Entry { address: ip.to_canonical().to_string(), ..Self::entry("wrong", device) });
+            }
             return Err(Denied);
         }
         let mut state = self.lock();
@@ -975,6 +997,11 @@ impl Access {
         };
         device.remembered = super::passkey::Remembered { allowed: on, ..Default::default() };
         let saved = self.save(&state.stored);
+        if saved.is_ok() || !on {
+            if let Some(device) = state.stored.devices.iter().find(|d| d.id == id) {
+                self.log.put(super::log::Entry { detail: format!("passkey {}", if on { "on" } else { "off" }), ..Self::entry("allowed", device) });
+            }
+        }
         if let (Err(_), Some(device)) = (&saved, state.stored.devices.iter_mut().find(|d| d.id == id)) {
             device.remembered.allowed = false;
         }
@@ -1019,6 +1046,7 @@ impl Access {
         // (Seldom written: signing in is not slowed by the disk.)
         let write = device.seen(ip, unix);
         info!("Web: device {:?} ({}) signed in from {}", device.name, device.id, ip.to_canonical());
+        self.log.often(super::log::Entry { address: ip.to_canonical().to_string(), ..Self::entry("signed_in", device) });
         if write {
             if let Err(e) = self.save(&state.stored) {
                 warn!("Web: the list of devices could not be saved: {e}");
@@ -1181,6 +1209,35 @@ pub(crate) mod tests {
         let PairStatus::Accepted { device, .. } = a.pair_status(&request, now) else { panic!() };
         b.id = device;
         b
+    }
+
+    /// What was done is in the log, and no secret is.
+    #[tokio::test]
+    async fn what_happens_is_in_the_log() {
+        let dir = std::env::temp_dir().join(format!("pholink-access-{}", crate::pairing::to_hex(&random::<6>())));
+        std::fs::create_dir(&dir).unwrap();
+        let a = Access::open(Some(dir.join("web_access.json")), "ab".repeat(32)).unwrap();
+        a.set_password(PW).unwrap();
+        let b = paired(&a).await;
+        b.login(&a, PW, Instant::now()).await.unwrap();
+        for _ in 0..3 {
+            assert!(b.login(&a, "not-the-password-9", Instant::now()).await.is_err());
+        }
+        assert!(Browser::new().login(&a, PW, Instant::now()).await.is_err());
+        a.allow_terminal(&b.id, Allowed::Ask).unwrap();
+        a.allow_passkey(&b.id, true).unwrap();
+        a.revoke(&b.id).unwrap();
+        a.log.written();
+        let all: Vec<_> = a.log.read(50).into_iter().rev().collect();
+        let whats: Vec<_> = all.iter().map(|e| format!("{} {}", e.what, e.detail)).collect();
+        let mut sorted = whats.clone();
+        sorted.sort();
+        assert_eq!(sorted, ["allowed passkey on", "allowed terminal ask", "paired ", "password ", "removed ", "signed_in ", "stranger ", "wrong "]);
+        assert!(all.iter().filter(|e| ["paired", "signed_in", "wrong"].contains(&e.what.as_str())).all(|e| e.device == b.id && e.name == "Chrome" && e.address == ip().to_string()));
+        let text: String = std::fs::read_dir(&dir).unwrap().filter_map(|f| f.ok()).filter(|f| f.file_name().to_string_lossy().ends_with(".jsonl")).map(|f| std::fs::read_to_string(f.path()).unwrap()).collect();
+        assert!(text.lines().count() == 8);
+        assert!(!text.contains(PW) && !text.contains("not-the-password") && !text.contains(&b.public()));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

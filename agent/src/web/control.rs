@@ -42,6 +42,12 @@ pub enum Request {
     Pending,
     Answer { check: String, accept: bool },
     Devices,
+    /// What happened (log.rs), the newest first; of a device, by its id or
+    /// the beginning of it.
+    Log {
+        #[serde(default)]
+        device: String,
+    },
     Revoke { id: String },
     Password { password: String },
     /// A strong one, made here and told once.
@@ -152,6 +158,7 @@ pub fn answer(web: &Web, request: Request) -> Value {
             let devices: Vec<Value> = web.access.devices().iter().map(|d| of_device(web, d, holder.as_deref())).collect();
             json!({ "devices": devices })
         }
+        Request::Log { device } => json!({ "log": web.access.log.told(&device) }),
         Request::Revoke { id } => done(web.access.revoke(&id)),
         Request::Password { password } => done(web.access.set_password(&password)),
         Request::NewPassword => {
@@ -209,7 +216,7 @@ pub fn answer(web: &Web, request: Request) -> Value {
             let controlled_by = holder.clone().map(|id| known.iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or(id));
             let devices: Vec<Value> = known.iter().map(|d| of_device(web, d, holder.as_deref())).collect();
             let addresses = web.addresses.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            json!({ "password": web.access.has_password(), "chat": web.chat.last(), "chat_with": web.controller.turn(), "clipboard": web.clipboard.load(std::sync::atomic::Ordering::Relaxed), "controlled_by": controlled_by, "notices": web.notices.waiting(now), "notices_of": web.notices.run, "controlled_from": web.controller.from().map(|ip| ip.to_string()), "addresses": addresses, "terminal_supported": super::shell::supported(), "terminal": web.terminal.status(web), "devices": devices, "pending": web.access.pending(now), "open": web.access.pairing_open(now) || web.access.link_open(now) })
+            json!({ "log": true, "password": web.access.has_password(), "chat": web.chat.last(), "chat_with": web.controller.turn(), "clipboard": web.clipboard.load(std::sync::atomic::Ordering::Relaxed), "controlled_by": controlled_by, "notices": web.notices.waiting(now), "notices_of": web.notices.run, "controlled_from": web.controller.from().map(|ip| ip.to_string()), "addresses": addresses, "terminal_supported": super::shell::supported(), "terminal": web.terminal.status(web), "devices": devices, "pending": web.access.pending(now), "open": web.access.pairing_open(now) || web.access.link_open(now) })
         },
     }
 }

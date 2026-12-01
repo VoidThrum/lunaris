@@ -77,6 +77,22 @@ ApplicationWindow {
         if (on) allowingPasskey = d.id;
         else allowPasskey(d.id, false);
     }
+    readonly property var logView: logPopup
+    property var logLines: []
+    /// What a line of the log says (agent web/log.rs).
+    function logWhat(e) {
+        var says = { paired: t("added", "được thêm"), refused: t("refused when it wanted to be added", "bị từ chối khi xin thêm"), removed: t("removed", "bị xóa"),
+            signed_in: t("signed in", "đăng nhập"), wrong: t("wrong password or fingerprint", "sai mật khẩu hoặc vân tay"), stranger: t("a device that is not paired tried", "thiết bị chưa ghép thử vào"),
+            control: t("took control", "bắt đầu điều khiển"), control_end: t("control ended", "hết điều khiển"), terminal: t("opened a terminal", "mở terminal"), terminal_end: t("the terminal ended", "terminal đóng"),
+            woke: t("lit up the screen", "làm sáng màn hình"), password: t("the password was changed", "đổi mật khẩu"), allowed: t("allowed: ", "quyền: "), lost: t("events that could not be written: ", "sự kiện không ghi được: ") };
+        var text = says[e.what] || String(e.what || "");
+        if (e.what === "allowed") text += String(e.detail || "");
+        if (e.what === "lost") return text + (e.times || 0);
+        if (e.secs > 0) text += t(", after ", ", sau ") + (e.secs < 90 ? e.secs + " s" : Math.round(e.secs / 60) + t(" min", " phút"));
+        if (e.times > 0) text += t(", " + e.times + " more times", ", thêm " + e.times + " lần");
+        return text;
+    }
+    function logWho(e) { return [e.name, e.address ? "IP " + e.address : "", e.device ? String(e.device).slice(0, 8) : ""].filter(x => !!x).join(", ") }
     function terminalWho() { return terminal ? terminal.name + " (" + terminal.address + ")" : "" }
     function minutesOpen() { var n = terminal ? terminal.minutes || 0 : 0; return t("Open for " + n + " min.", "Đã mở " + n + " phút.") }
     /// The terminal's screen is asked for past waitingFor, one answer at a time.
@@ -174,7 +190,7 @@ ApplicationWindow {
     }
     /// Nothing is under way here that starting again would lose.
     function idle() {
-        return step === "" && secret === "" && waitingFor === "" && !state.pending && !banner.visible && !dialog.opened && !screenView.opened && raising === "" && allowingPasskey === "" && chatText.text === "" && own.text === "";
+        return step === "" && secret === "" && waitingFor === "" && !state.pending && !banner.visible && !dialog.opened && !screenView.opened && !logPopup.opened && raising === "" && allowingPasskey === "" && chatText.text === "" && own.text === "";
     }
     function bringUp() { show(); raise(); requestActivate() }
     function copy(text, what) { clipText.text = text; clipText.selectAll(); clipText.copy(); clipText.text = ""; copied = what }
@@ -250,6 +266,7 @@ ApplicationWindow {
                 else if (asked === "invite") { window.step = "invite"; window.link = r.link; window.copy(r.link, "link") }
                 else if (asked === "chat") chatText.text = ""
                 else if (asked === "address") window.copy(r.link, "address")
+                else if (asked === "log") { window.logLines = Array.isArray(r.log) ? r.log : []; logPopup.open() }
                 else if (asked === "pair") { window.step = "code"; window.shown = r.code; typed.text = "" }
                 else if (asked === "link") { lanProof.text = ""; window.step = "other"; window.links = r.links; window.copied = "" }
                 else if (asked === "new_password") {
@@ -266,7 +283,7 @@ ApplicationWindow {
         close.accepted = false;
         if (step === "invite" || step === "code" || step === "other") ask({ cmd: "close_pairing" });
         leave(); secret = ""; problem = ""; own.text = ""; raising = ""; allowingPasskey = "";
-        screenView.close();
+        screenView.close(); logPopup.close();
         window.hide();
     }
 
@@ -826,6 +843,12 @@ ApplicationWindow {
                         Said { name: window.t("Copy link to new address", "Copy link địa chỉ mới"); more: window.t("For a device that no longer finds this computer. It still asks for the password.", "Cho thiết bị không còn tìm thấy máy này. Vẫn phải nhập mật khẩu.") }
                         Act { objectName: "address"; text: window.copied === "address" ? window.t("Copied", "Đã copy") : window.t("Copy", "Copy"); Accessible.name: window.t("Copy link to new address", "Copy link địa chỉ mới"); onClicked: window.ask({ cmd: "address" }) }
                     }
+                    Rule { visible: window.state.log === true }
+                    Setting {
+                        visible: window.state.log === true
+                        Said { name: window.t("Log", "Nhật ký"); more: window.t("Who was here, when and for how long. Kept on this computer for 90 days.", "Ai đã vào, lúc nào, bao lâu. Chỉ giữ ở máy này, 90 ngày.") }
+                        Act { objectName: "log"; enabled: window.waitingFor === ""; text: window.t("See it", "Xem"); onClicked: window.ask({ cmd: "log" }) }
+                    }
                 }
             }
         }
@@ -952,6 +975,46 @@ ApplicationWindow {
                 Press { objectName: "screenCut"; bad: true; text: window.t("Close it", "Đóng terminal"); onClicked: window.ask({ cmd: "terminal_close" }) }
                 Press { objectName: "screenBack"; text: window.t("Back", "Quay lại"); onClicked: screenView.close() }
             }
+        }
+    }
+
+    Popup {
+        id: logPopup
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: parent ? Math.min(parent.width - 24, 620) : 0
+        height: parent ? parent.height - 24 : 0
+        modal: true
+        focus: true
+        padding: 16
+        closePolicy: Popup.CloseOnEscape
+        onClosed: window.logLines = []
+        background: Rectangle { color: Theme.surface; radius: Theme.radiusLg; border.width: 1; border.color: Theme.borderStrong }
+        Connections { target: window; function onStateChanged() { if (window.state.pending || window.state.log !== true) logPopup.close() } }
+        contentItem: ColumnLayout {
+            spacing: 10
+            Title { Layout.topMargin: 0; text: window.t("Log", "Nhật ký") }
+            Label { color: Theme.textMuted; font.pixelSize: 12; text: window.t("The newest first. It proves nothing: whoever controls this computer can change it.", "Mới nhất ở trên. Không phải bằng chứng: ai điều khiển được máy này thì sửa được nó.") }
+            ListView {
+                id: logList
+                objectName: "logList"
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: 10
+                boundsBehavior: Flickable.StopAtBounds
+                ScrollBar.vertical: ScrollBar {}
+                model: window.logLines
+                delegate: ColumnLayout {
+                    required property var modelData
+                    width: logList.width - 12
+                    spacing: 1
+                    Label { objectName: "logLine"; color: modelData.what === "wrong" || modelData.what === "stranger" ? (Theme.dark ? "#ff8a7d" : "#b5372b") : Theme.textStrong; text: window.date(modelData.at) + "  " + window.logWhat(modelData) }
+                    Label { visible: text !== ""; color: Theme.textMuted; font.pixelSize: 12; text: window.logWho(modelData) }
+                }
+                Label { visible: logList.count === 0; anchors.centerIn: parent; width: parent.width; horizontalAlignment: Text.AlignHCenter; color: Theme.textMuted; text: window.t("Nothing yet.", "Chưa có gì.") }
+            }
+            Share { Layout.preferredWidth: -1; objectName: "logBack"; text: window.t("Back", "Quay lại"); onClicked: logPopup.close() }
         }
     }
 

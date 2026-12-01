@@ -11,6 +11,7 @@ pub mod chat;
 pub mod control;
 pub mod direct;
 pub mod listener;
+pub mod log;
 pub mod net;
 pub mod passkey;
 pub mod remind;

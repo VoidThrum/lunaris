@@ -258,6 +258,7 @@ async fn watch(web: &super::listener::Web) {
         if saved.elapsed() >= Duration::from_secs(10) {
             saved = Instant::now();
             web.access.save_again();
+            web.access.log.tick();
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
         let now = Instant::now();

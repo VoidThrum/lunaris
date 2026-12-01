@@ -361,6 +361,7 @@ mod tests {
             Invite,
             Address,
             Revoke { id: String::new() },
+            Log { device: String::new() },
             Password { password: String::new() },
             NewPassword,
             Clipboard { on: true },

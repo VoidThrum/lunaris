@@ -30,13 +30,13 @@ Chuyển từ điều khiển sang chỉ xem: cắt phiên ngay. Ngược lại:
 
 ## 2. Nhật ký
 
-Tệp `access_log.jsonl` cạnh cấu hình, quyền 0600, xoay vòng ở 1 MB, giữ một bản cũ, tối đa 90 ngày.
+Ba tệp cạnh cấu hình, quyền 0600, tối đa 90 ngày, mỗi tệp giữ một bản cũ: việc người ở máy làm (`access_log.jsonl`, 512 KB), việc thiết bị làm (`access_use.jsonl`, 1 MB), người lạ (`access_strangers.jsonl`, 64 KB). Tách ra để không loại nào đẩy loại khác đi; nửa hàng đợi dành cho loại đầu. Điều khiển ngắn liên tiếp của một thiết bị chỉ đếm, từ một phút trở lên luôn ghi. Người lạ gộp thành một dòng mỗi phút.
 
-Ghi: ghép, xóa thiết bị, đăng nhập được, sai mật khẩu (gộp theo phút, không ghi mật khẩu hay tên tự khai), bắt đầu và kết thúc điều khiển hoặc xem (kèm thời gian và lý do), terminal mở và đóng, file nhận, đánh thức máy, đổi quyền, đổi mật khẩu. Kèm mã thiết bị, tên, IP.
+Ghi: ghép, xóa thiết bị, đăng nhập được, sai mật khẩu (gộp theo phút, không ghi mật khẩu hay tên tự khai), bắt đầu và kết thúc điều khiển hoặc xem (kèm thời gian), terminal mở và đóng, file nhận, đánh thức máy, đổi quyền, đổi mật khẩu. Kèm mã thiết bị, tên, IP.
 
 Không ghi: phím, lệnh trong terminal, chữ trò chuyện, clipboard, nội dung file.
 
-Xem trong cửa sổ (mục "Nhật ký", lọc theo thiết bị) và `pholink log`. Không có đường nào từ trình duyệt đọc được.
+Xem trong cửa sổ (mục "Nhật ký") và `pholink log` (lọc theo thiết bị bằng `--device`). Không có đường nào từ trình duyệt đọc được.
 
 Giới hạn phải nói rõ: ai điều khiển được máy với tài khoản đó thì sửa được tệp. Nhật ký giúp người dùng thấy, không phải bằng chứng.
 

@@ -371,6 +371,41 @@ TestCase {
         tryVerify(() => passkeyRow(0) && !passkeyRow(0).visible);
     }
 
+    function test_theLog() {
+        ready({ devices: [phone] });
+        tryVerify(() => button("log"));
+        verify(!button("log").visible, "an agent that keeps none");
+        ready({ devices: [phone], log: true });
+        tryVerify(() => button("log").visible);
+        button("log").clicked();
+        compare(JSON.stringify(last()), JSON.stringify({ cmd: "log" }));
+        bridge.answer("log", { log: [
+            { at: 1796000200, what: "control_end", name: "<b>x</b>", device: "16e0a72ae54f91ae", address: "100.64.0.9", secs: 600 },
+            { at: 1796000100, what: "wrong", name: "Chrome", times: 4 }, { at: 1, what: "never heard of" }, {} ] });
+        tryVerify(() => window.logView.opened);
+        verify(!window.idle(), "no restart while it is read");
+        compare(window.logLines.length, 4);
+        const line = find(find(window.logView.contentItem, "logList").contentItem, "logLine");
+        compare(line.textFormat, Text.PlainText);
+        verify(line.text.indexOf("10") > 0 && line.text.indexOf("2026") >= 0);
+        verify(window.logWhat({ what: "wrong", times: 4 }).indexOf("4") > 0);
+        compare(window.logWhat({ what: "never heard of" }), "never heard of");
+        compare(window.logWhat({}), "");
+        compare(window.logWho({ name: "<b>x</b>", address: "100.64.0.9", device: "16e0a72ae54f91ae" }), "<b>x</b>, IP 100.64.0.9, 16e0a72a");
+        // What has to be answered is not hidden behind it.
+        ready({ devices: [phone], log: true, pending: { name: "x", address: "y", check: "123456" } });
+        tryVerify(() => !window.logView.opened);
+        compare(window.logLines.length, 0);
+        // What is no list.
+        ready({ devices: [phone], log: true });
+        tryVerify(() => !window.state.pending);
+        button("log").clicked();
+        bridge.answer("log", { log: "x" });
+        tryVerify(() => window.logView.opened && window.logLines.length === 0);
+        find(window.logView.contentItem, "logBack").clicked();
+        tryVerify(() => !window.logView.opened);
+    }
+
     function test_anAgentWithoutTerminals() {
         // An older one, and the service of Windows (no devices).
         var run = 0;

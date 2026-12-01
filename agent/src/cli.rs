@@ -134,6 +134,42 @@ pub fn devices(config_path: &str) -> Res<()> {
     Ok(())
 }
 
+/// `pholink log`.
+pub fn log(config_path: &str, device: Option<&str>) -> Res<()> {
+    let answer = ask(config_path, Request::Log { device: device.unwrap_or_default().into() })?;
+    for e in answer["log"].as_array().into_iter().flatten().rev() {
+        let at = e["at"].as_u64().map(iso).unwrap_or_default();
+        let mut line = format!("{at}  {}", plain(&e["what"]));
+        for part in ["name", "device", "address", "detail"] {
+            if e[part].is_string() {
+                line += &format!("  {}", plain(&e[part]));
+            }
+        }
+        for (part, unit) in [("secs", "s"), ("times", " more times")] {
+            if let Some(n) = e[part].as_u64() {
+                line += &format!("  {n}{unit}");
+            }
+        }
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// 2026-12-01T08:30:00Z
+fn iso(unix: u64) -> String {
+    let (days, secs) = ((unix / 86400) as i64, unix % 86400);
+    // Days to a date (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z", secs / 3600, secs / 60 % 60, secs % 60)
+}
+
 /// `pholink revoke ID`.
 pub fn revoke(config_path: &str, id: &str) -> Res<()> {
     ask(config_path, Request::Revoke { id: id.into() })?;
@@ -244,6 +280,14 @@ mod tests {
             assert!(!crate::web::control::fingerprint_matches(no, &cert), "{no}");
         }
         assert!(!crate::web::control::fingerprint_matches("ab01cd23ef456789", ""));
+    }
+
+    #[test]
+    fn a_time_is_a_date() {
+        assert_eq!(iso(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso(951_782_399), "2000-02-28T23:59:59Z");
+        assert_eq!(iso(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(iso(1_796_083_200), "2026-12-01T00:00:00Z");
     }
 
     #[test]
