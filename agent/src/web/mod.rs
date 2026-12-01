@@ -17,6 +17,7 @@ pub mod passkey;
 pub mod remind;
 pub mod shell;
 pub mod terminal;
+pub mod wol;
 
 #[cfg(unix)]
 use std::net::{Ipv6Addr, SocketAddr};
@@ -57,7 +58,7 @@ pub fn open(dir: Option<&Path>) -> Result<Site, String> {
     };
     // The host name, not the display name: it is what a browser is given.
     let computer = hostname::get().map(|h| h.to_string_lossy().into_owned()).unwrap_or_default();
-    Ok(Site { web: Arc::new(Web { access: Arc::new(access), controller: Controller::default(), computer, addresses: Default::default(), clipboard: Default::default(), certs, direct_port: Default::default(), config: Default::default(), chat: Default::default(), notices: Default::default(), terminal: Default::default() }), tls: tls.acceptor })
+    Ok(Site { web: Arc::new(Web { access: Arc::new(access), controller: Controller::default(), computer, addresses: Default::default(), clipboard: Default::default(), certs, direct_port: Default::default(), config: Default::default(), chat: Default::default(), notices: Default::default(), terminal: Default::default(), wol: Default::default() }), tls: tls.acceptor })
 }
 
 /// IPv6 and IPv4; IPv4 alone where IPv6 is off.

@@ -4,6 +4,7 @@ import { t, language } from './text.js';
 import { DIRECT, Direct, Served, Unreachable, localNetwork, readLink, readPlace } from './way.js';
 import { Viewer, forgetOwed } from './viewer.js';
 import * as passkey from './passkey.js';
+import * as others from './others.js';
 import { agreed, hex, message, oldNumber, owners } from './bind.js';
 
 const $ = (id) => document.getElementById(id);
@@ -14,6 +15,7 @@ const show = (id) => {
   // (What they say is of the page on GitHub. At home in full.)
   for (const s of ['pitch', 'guide', 'links']) $(s).hidden = !DIRECT || id !== 'home';
   $('about').hidden = !DIRECT || id === 'home';
+  $('wakeBy').hidden = true;
 };
 const busy = (text) => { $('waiting').textContent = text; $('ask').hidden = true; say(''); show('wait'); };
 
@@ -34,6 +36,8 @@ let me = null;
  *  computer it was meant for, never to whichever is at hand by then: `way` and
  *  `me` are read once, before the first wait. */
 let turn = 0;
+/** The computer that is to be woken, once the one at hand let this browser in. */
+let waking = null;
 class Stopped extends Error {}
 /** Ends the browser's question for a finger, when the person goes elsewhere. */
 let touch = new AbortController();
@@ -182,11 +186,14 @@ const run = async (work) => {
   try { await work(mine); } catch (e) {
     if (mine !== turn) return;
     if (!(e instanceof Unreachable)) console.error(e);
-    await begin(await unreachable());
+    const gone = e instanceof Unreachable && !waking ? me : null;
+    const why = await unreachable();
+    await begin(why, gone);
   }
 };
 
 const reach = async (computer, mine) => {
+  waking = null;
   way?.close();
   const w = new Direct(computer);
   me = computer;
@@ -274,8 +281,9 @@ const newAddress = async (link, mine) => {
 };
 
 /** Where one starts: the computers here, or this computer's sign-in. */
-const begin = async (text = '') => {
+const begin = async (text = '', gone = null) => {
   const mine = turn;
+  waking = null;
   if (DIRECT) {
     way?.close();
     way = null;
@@ -299,7 +307,18 @@ const begin = async (text = '') => {
     }));
     $('empty').hidden = list.length > 0;
     say(text);
+    const can = others.helpers(list, gone);
+    $('wakeText').textContent = can.length ? t('Hoặc bật {0} qua một máy đang chạy:', gone.name) : '';
+    $('wakers').replaceChildren(...can.map((m) => {
+      const ask = document.createElement('button');
+      ask.type = 'button';
+      ask.className = 'quiet';
+      ask.textContent = t('Bật qua {0}', m.name);
+      ask.addEventListener('click', () => run((now) => wakeBy(m, gone, now)));
+      return ask;
+    }));
     show('home');
+    $('wakeBy').hidden = !can.length;
     return;
   }
   const who = await load();
@@ -310,12 +329,16 @@ const begin = async (text = '') => {
   await waitForPairing(mine);
 };
 
-const choose = async (computer, mine) => {
+/** Signs in to `helper`, only to have it wake `computer`. */
+const wakeBy = (helper, computer, mine) => choose(helper, mine, computer);
+
+const choose = async (computer, mine, wake = null) => {
   const w = await reach(computer, mine);
+  waking = wake;
   const known = await w.known(computer.id);
   still(mine);
   if (!known) { await removed(computer, mine); return; }
-  askPassword();
+  askPassword(waking ? t('Vào {0} để bật {1}.', computer.name, waking.name) : '');
   // (One touch is all: it is asked for at once.)
   if (!$('byPasskey').hidden) await byPasskey(w, computer, mine);
 };
@@ -416,16 +439,32 @@ const control = (w, who, about) => {
   window.lunaris = { stats: () => viewer?.stats() };
 };
 
+/** Has the computer at hand wake the one that was chosen, and leaves it. It is
+ *  not controlled for that. */
+const wakeNow = async (w, who, mine) => {
+  const target = waking;
+  busy(t('Đang bật {0}…', target.name));
+  let hear = () => {};
+  const line = await w.connect((text) => hear(text), () => {});
+  const status = await others.ask(line, target.macs, (heard) => { hear = heard; });
+  line.close();
+  // (Not signed out: that would forget the passkey there. The session is this
+  // page's alone and ends by itself.)
+  still(mine);
+  await begin(others.told(status, target.name, who.name));
+};
+
 const entered = async (w, who, about, mine) => {
   if (DIRECT) {
     // Where it is now, and the certificates to come.
     const now = readPlace({ n: who.name, p: about.port, a: about.addresses, h: about.hashes });
-    const found = now ? { ...who, ...now } : who;
+    const found = { ...who, ...(now ?? {}), ...others.readOthers(about) };
     await keep(found);
     still(mine);
     me = found;
     w.computer = found;
     who = found;
+    if (waking) { await wakeNow(w, who, mine); return; }
   }
   if (!DIRECT) out('');
   leaving.get(who.place)?.();

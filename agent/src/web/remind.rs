@@ -83,6 +83,8 @@ pub struct Notice {
     pub terminal: bool,
     /// It lit up the screen, and controls nothing.
     pub woke: bool,
+    /// It had this computer wake another, and controls nothing.
+    pub woke_other: bool,
     /// It may only look.
     pub watches: bool,
     /// Seconds since it was made.
@@ -145,6 +147,7 @@ impl Listed {
         newest.terminal |= old.terminal;
         // (Control counts for more than the screen.)
         newest.woke &= old.woke;
+        newest.woke_other &= old.woke_other;
         newest.watches &= old.watches;
         if newest.seq == self.last {
             // Just made: nobody was told of it yet.
@@ -189,14 +192,26 @@ impl Notices {
         }
     }
 
+    /// Another computer was woken from here. As seldom said.
+    pub fn woke_other(&self, device: &str, name: String, address: String, now: Instant) {
+        let again = |n: &Notice| n.woke_other && n.device == device && now.duration_since(n.made) < GAP;
+        if !self.lock().list.iter().any(again) {
+            self.add_notice(device, name, address, 0, Notice { woke_other: true, ..Notice::of(now) }, now);
+        }
+    }
+
     fn put(&self, device: &str, name: String, address: String, minutes: u64, terminal: bool, now: Instant) {
         self.put_as(device, name, address, minutes, (terminal, false, false), now);
     }
 
     fn put_as(&self, device: &str, name: String, address: String, minutes: u64, (terminal, woke, watches): (bool, bool, bool), now: Instant) {
+        self.add_notice(device, name, address, minutes, Notice { terminal, woke, watches, ..Notice::of(now) }, now);
+    }
+
+    fn add_notice(&self, device: &str, name: String, address: String, minutes: u64, kind: Notice, now: Instant) {
         let mut listed = self.lock();
         listed.last += 1;
-        let notice = Notice { seq: listed.last, name, address, minutes, more: 0, terminal, woke, watches, age: 0, device: device.into(), made: now, shown: false };
+        let notice = Notice { seq: listed.last, name, address, minutes, device: device.into(), made: now, ..kind };
         listed.list.push_back(notice);
         while listed.list.len() > KEPT {
             listed.make_room();
@@ -239,6 +254,10 @@ impl Notices {
 }
 
 impl Notice {
+    fn of(now: Instant) -> Notice {
+        Notice { seq: 0, name: String::new(), address: String::new(), minutes: 0, more: 0, terminal: false, woke: false, woke_other: false, watches: false, age: 0, device: String::new(), made: now, shown: false }
+    }
+
     fn at(&self, now: Instant) -> Notice {
         Notice { age: now.duration_since(self.made).as_secs(), ..self.clone() }
     }
@@ -311,7 +330,7 @@ async fn show(web: &super::listener::Web) {
 
 #[cfg(target_os = "linux")]
 async fn send(notice: &Notice) -> bool {
-    let Notice { name, address, minutes, more, age, terminal, woke, watches, .. } = notice;
+    let Notice { name, address, minutes, more, age, terminal, woke, woke_other, watches, .. } = notice;
     let mut text = if *minutes == 0 { format!("{name}, IP {address}") } else { format!("{name}, IP {address}, for {minutes} minutes") };
     if *more > 0 {
         text += &format!(", and {more} more times");
@@ -320,7 +339,7 @@ async fn send(notice: &Notice) -> bool {
     if *age >= 120 {
         text += &format!(" ({} minutes ago)", age / 60);
     }
-    let title = if *watches { "PhoLink: this computer's screen is being watched" } else if *woke { "PhoLink: this computer's screen was lit up" } else if *terminal { "PhoLink: a terminal of this computer is open" } else { "PhoLink: this computer is being controlled" };
+    let title = if *woke_other { "PhoLink: another computer was woken from this one" } else if *watches { "PhoLink: this computer's screen is being watched" } else if *woke { "PhoLink: this computer's screen was lit up" } else if *terminal { "PhoLink: a terminal of this computer is open" } else { "PhoLink: this computer is being controlled" };
     // As arguments, no shell. A name has no markup in it (clean_name).
     let sent = tokio::process::Command::new("/usr/bin/notify-send")
         .args(["--app-name=PhoLink", "--icon=pholink", "--urgency=critical", "--", title, &text])
@@ -494,6 +513,17 @@ mod tests {
     }
 
     /// What is counted in a notice while it is being shown was not shown.
+    #[test]
+    fn who_wakes_another_computer_is_told_of_once_a_minute() {
+        let n = Notices::default();
+        let t = Instant::now();
+        for s in 0..120 {
+            n.woke_other("a", "Phone".into(), "10.0.0.1".into(), t + Duration::from_secs(s));
+        }
+        let told = n.waiting(t);
+        assert!(told.len() == 2 && told.iter().all(|n| n.woke_other && !n.woke));
+    }
+
     /// Counted together with control, it was control.
     #[test]
     fn looking_hides_no_control() {

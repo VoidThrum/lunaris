@@ -396,7 +396,7 @@ TestCase {
         ready({ devices: [], look_only: true, pending: { name: "x", address: "y", check: "123456" } });
         tryVerify(() => button("letLook").visible && window.waitingFor === "");
         button("letLook").clicked();
-        compare(JSON.stringify(last()), JSON.stringify({ cmd: "answer", check: "123456", accept: true, view: true }));
+        compare(JSON.stringify(last()), JSON.stringify({ cmd: "let_look", check: "123456" }));
         ready({ devices: [], pending: { name: "x", address: "y", check: "123456" } });
         tryVerify(() => !button("letLook").visible);
         // The banner says which it was. More than looking is never said to be looking.
@@ -414,6 +414,23 @@ TestCase {
         tryVerify(() => title().indexOf("was controlled") > 0);
         window.warning.hide();
         window.warning.counting = true;
+        window.warning.hide();
+        window.warning.counting = false;
+        const woke = Object.assign({}, seen, { seq: 9, watches: false, woke_other: true });
+        ready({ devices: [act], notices: [woke], notices_of: "r1" });
+        tryVerify(() => window.warning.visible && title().indexOf("another computer was woken") > 0);
+        verify(window.noticeText(woke).indexOf("turned on") > 0);
+        window.warning.hide();
+        window.warning.counting = true;
+        // Whether it wakes others: only where the agent can.
+        for (const none of [undefined, null]) { ready({ devices: [act], wake_others: none }); verify(!button("wakeOthers").visible) }
+        ready({ devices: [act], wake_others: false });
+        tryVerify(() => button("wakeOthers").visible && !button("wakeOthersOn").checked);
+        button("wakeOthersOn").checked = true;
+        button("wakeOthersOn").toggled();
+        compare(JSON.stringify(last()), JSON.stringify({ cmd: "wake_others", on: true }));
+        verify(!button("wakeOthersOn").checked, "what the agent says");
+        bridge.answer("wake_others", { ok: true });
         // Not left behind.
         ready({ devices: [act], look_only: true });
         tryVerify(() => lookRow(0) && lookRow(0).visible);

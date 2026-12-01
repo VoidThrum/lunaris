@@ -399,7 +399,8 @@ impl Terminal {
             None => return,
             Some(h) => (h.device.clone(), h.token.clone(), h.shown.as_ref().map(|(conn, ..)| conn.clone()), h.left, h.shell.ended()),
         };
-        let other = web.controller.device().is_some_and(|d| d != device);
+        // (Who only looks ends nobody's.)
+        let other = web.controller.acting().is_some_and(|d| d != device);
         if ended {
             return self.ended();
         }

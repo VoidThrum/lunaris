@@ -138,7 +138,7 @@ impl Controller {
     }
 
     /// Takes a new connection of `device` in, unless it has too many.
-    fn enter(&self, conn: &str, device: &str, from: IpAddr) -> bool {
+    pub(super) fn enter(&self, conn: &str, device: &str, from: IpAddr) -> bool {
         let mut control = self.lock();
         if control.open.values().filter(|(d, _)| d == device).count() >= MAX_PER_DEVICE {
             return false;
@@ -211,7 +211,7 @@ impl Controller {
         self.lock().heard.remove(conn)
     }
 
-    fn leave(&self, conn: &str) {
+    pub(super) fn leave(&self, conn: &str) {
         // Withdrawn counts as refused: leaving and coming back is no way to
         // ask without end.
         self.asked(conn, false);
@@ -289,7 +289,7 @@ impl Controller {
     /// Takes control for `conn`. The same device takes over from itself
     /// (the connection replaced is returned); another device does not, unless
     /// the person here `allowed` it: over that connection, no later one.
-    fn claim(&self, device: &str, conn: &str, tx: &mpsc::UnboundedSender<SignalingMessage>, allowed: Option<&str>) -> Result<Option<String>, ()> {
+    pub(super) fn claim(&self, device: &str, conn: &str, tx: &mpsc::UnboundedSender<SignalingMessage>, allowed: Option<&str>) -> Result<Option<String>, ()> {
         let mut control = self.lock();
         let replaced = match control.holder.as_ref() {
             Some(h) if h.conn == conn => return Ok(None),
@@ -377,6 +377,12 @@ impl Controller {
         self.holder()?.1
     }
 
+    /// The device in control; not one that only looks.
+    pub fn acting(&self) -> Option<String> {
+        let control = self.lock();
+        control.holder.as_ref().filter(|h| !control.lookers.contains(&h.conn)).map(|h| h.device.clone())
+    }
+
     /// Whether whoever has the screen now only looks. Not sure: no, so that
     /// control is never said to be less.
     pub fn watched(&self) -> bool {
@@ -450,6 +456,7 @@ pub struct Web {
     pub chat: super::chat::Chat,
     pub notices: super::remind::Notices,
     pub terminal: super::terminal::Terminal,
+    pub wol: super::wol::Wol,
     /// Where settings are kept (nowhere in tests).
     pub config: std::sync::OnceLock<String>,
 }
@@ -467,6 +474,11 @@ impl Web {
             about["wake"] = json!(false);
         } else if super::shell::supported() {
             about["terminal"] = json!(self.access.terminal_allowed(device));
+        }
+        // (Who may only look wakes nothing, and needs not know the cards.)
+        if about.get("view").is_none() && super::wol::supported() {
+            about["macs"] = json!(self.wol.macs());
+            about["wakes_others"] = json!(self.wol.is_on());
         }
         about
     }
@@ -746,6 +758,7 @@ fn router(shared: Shared) -> Router {
         .route("/", file(include_str!("page/index.html"), "text/html; charset=utf-8"))
         .route("/app.js", file(include_str!("page/app.js"), "text/javascript; charset=utf-8"))
         .route("/input.js", file(include_str!("page/input.js"), "text/javascript; charset=utf-8"))
+        .route("/others.js", file(include_str!("page/others.js"), "text/javascript; charset=utf-8"))
         .route("/viewer.js", file(include_str!("page/viewer.js"), "text/javascript; charset=utf-8"))
         .route("/text.js", file(include_str!("page/text.js"), "text/javascript; charset=utf-8"))
         .route("/chat.js", file(include_str!("page/chat.js"), "text/javascript; charset=utf-8"))
@@ -1316,6 +1329,10 @@ async fn pump(
                     wake(shared, who, &tx, heard);
                     continue;
                 }
+                if let SignalingMessage::WakeOther { macs, .. } = &sig {
+                    wake_other(shared, who, &tx, macs, heard);
+                    continue;
+                }
                 if let SignalingMessage::Chat { id, text, .. } = &sig {
                     // Only of the one in control: the person here sees who that is.
                     if super::chat::clean_id(id) {
@@ -1374,6 +1391,30 @@ fn wake(shared: &Shared, who: &Who<'_>, tx: &mpsc::UnboundedSender<SignalingMess
     // Looked at again when it happens: somebody may have taken control since.
     let allowed = move || web.controller.may_wake(&conn).is_some() && !crate::bridge::input_held() && web.access.peek(&token, Instant::now()).is_some();
     crate::wake::start(allowed, done);
+}
+
+/// Wakes another computer. It needs no control here and takes none, so also
+/// while somebody else is in control.
+fn wake_other(shared: &Shared, who: &Who<'_>, tx: &mpsc::UnboundedSender<SignalingMessage>, macs: &[String], now: Instant) {
+    let web = shared.web.clone();
+    let answer = |tx: &mpsc::UnboundedSender<SignalingMessage>, status: &str| {
+        let _ = tx.send(SignalingMessage::WokeOther { target_id: "this".into(), status: status.into() });
+    };
+    if !web.controller.may_act(who.conn) || web.access.only_looks(who.device) || web.access.peek(who.token, now).is_none() {
+        return answer(tx, "refused");
+    }
+    let macs = match web.wol.may(who.device, macs, now) {
+        Ok(macs) => macs,
+        Err(status) => return answer(tx, status),
+    };
+    let (name, address) = web.who((who.device.into(), Some(who.peer.to_canonical())));
+    info!("Web: {name:?} at {address} wakes another computer");
+    let detail = macs.iter().map(super::wol::text_of).collect::<Vec<_>>().join(" ");
+    web.access.log.often(super::log::Entry { what: "woke_other".into(), device: who.device.into(), name: name.clone(), address: address.clone(), detail, ..Default::default() });
+    web.notices.woke_other(who.device, name, address, now);
+    // (Sending may wait, for a card that is busy.)
+    let (tx, web) = (tx.clone(), web);
+    tokio::task::spawn_blocking(move || answer(&tx, if web.wol.send(&macs) { "sent" } else { "failed" }));
 }
 
 /// Field order: the question is taken down before input passes again.
@@ -1491,7 +1532,7 @@ mod tests {
         let cert = tls.cert_hash.iter().map(|b| format!("{b:02x}")).collect();
         let access = Arc::new(Access::open(None, cert).unwrap());
         access.set_password(PW).unwrap();
-        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into(), addresses: Default::default(), clipboard: Default::default(), certs: None, direct_port: Default::default(), config: Default::default(), chat: Default::default(), notices: Default::default(), terminal: Default::default() });
+        let web = Arc::new(Web { access, controller: Controller::default(), computer: "den-pc".into(), addresses: Default::default(), clipboard: Default::default(), certs: None, direct_port: Default::default(), config: Default::default(), chat: Default::default(), notices: Default::default(), terminal: Default::default(), wol: Default::default() });
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, inbound) = mpsc::unbounded_channel();
@@ -1591,7 +1632,7 @@ mod tests {
     #[tokio::test]
     async fn without_a_session_there_is_only_the_page_pairing_and_sign_in() {
         let s = site().await;
-        for path in ["/", "/app.js", "/input.js", "/viewer.js", "/terminal.js", "/shell.js", "/passkey.js", "/bind.js", "/guard.js", "/sendkeys.js", "/wake.js", "/keysmenu.js", "/xterm.js", "/xterm-unicode11.js", "/xterm.css", "/xterm-license.txt", "/style.css", "/api/state", "/api/nonce"] {
+        for path in ["/", "/app.js", "/input.js", "/viewer.js", "/others.js", "/terminal.js", "/shell.js", "/passkey.js", "/bind.js", "/guard.js", "/sendkeys.js", "/wake.js", "/keysmenu.js", "/xterm.js", "/xterm-unicode11.js", "/xterm.css", "/xterm-license.txt", "/style.css", "/api/state", "/api/nonce"] {
             let (status, text) = s.get(path, "").await;
             assert_eq!(status, 200, "{path}");
             // Nothing about this computer.
@@ -2468,6 +2509,72 @@ mod tests {
         assert!(!s.web.terminal.is_open());
     }
 
+    /// Another computer is woken by a device that may control, where it is
+    /// turned on, and by nobody else. No control is taken for it.
+    #[tokio::test]
+    async fn another_computer_is_woken() {
+        let s = site().await;
+        *s.web.wol.cards.lock().unwrap() = vec![super::super::wol::tests::card("192.168.1.20", "255.255.255.0")];
+        let b = paired(&s.web.access).await;
+        let cookie = s.cookie(&b).await;
+        let mut ws = s.socket(&cookie).await;
+        let mac = || vec!["02:aa:00:00:00:01".to_string()];
+        async fn ask(ws: &mut tokio_tungstenite::WebSocketStream<Tls>, macs: Vec<String>) -> String {
+            say(ws, SignalingMessage::WakeOther { target_id: "x".into(), macs }).await;
+            let Some(SignalingMessage::WokeOther { status, .. }) = told(ws).await else { panic!() };
+            status
+        }
+        assert_eq!(s.web.about(&b.id)["wakes_others"], false);
+        assert_eq!(ask(&mut ws, mac()).await, "off");
+        s.web.wol.on.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!((&s.web.about(&b.id)["wakes_others"], &s.web.about(&b.id)["macs"][0]), (&json!(true), &json!("02:00:00:00:00:01")));
+        assert_eq!(ask(&mut ws, vec!["192.168.1.1".into()]).await, "bad");
+        assert!(s.web.wol.sent.lock().unwrap().is_empty() && s.web.notices.waiting(Instant::now()).is_empty());
+        assert_eq!(ask(&mut ws, mac()).await, "sent");
+        assert_eq!(s.web.wol.sent.lock().unwrap()[0].1.to_string(), "192.168.1.255");
+        s.web.wol.forget_others();
+        assert_eq!(ask(&mut ws, mac()).await, "slow", "the same device");
+        assert_eq!(s.web.wol.sent.lock().unwrap().len(), 1);
+        // The person here is told.
+        let told_here = s.web.notices.waiting(Instant::now());
+        assert!(told_here.len() == 1 && told_here[0].woke_other && !told_here[0].watches);
+        assert!(s.web.controller.holder().is_none());
+        // Each on its own: a session that is over, a device that may only look.
+        let (token, conn) = (cookie.split_once('=').unwrap().1.to_string(), s.web.controller.lock().open.keys().next().unwrap().clone());
+        let hub = Hub::new();
+        let (running, inbound) = (tokio::sync::watch::channel(()).1, mpsc::unbounded_channel().0);
+        let shared = Shared { web: s.web.clone(), hub, inbound, running };
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let peer: IpAddr = "192.168.1.20".parse().unwrap();
+        let mut straight = |token: &str, device: &str, later: u64| {
+            wake_other(&shared, &Who { conn: &conn, device, token, peer }, &tx, &mac(), Instant::now() + Duration::from_secs(later));
+            rx.try_recv().ok()
+        };
+        let refused = |m: Option<SignalingMessage>| matches!(m, Some(SignalingMessage::WokeOther { status, .. }) if status == "refused");
+        assert!(refused(straight("x", &b.id, 10)) && refused(straight(&token, "nobody", 10)));
+        assert!(straight(&token, &b.id, 20).is_none(), "taken: it answers when it was sent");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        s.web.wol.sent.lock().unwrap().truncate(1);
+        // Who may only look: not, and is not told the cards.
+        s.web.access.look_only(&b.id).unwrap();
+        let cookie = s.cookie(&b).await;
+        let mut ws = s.socket(&cookie).await;
+        assert_eq!(ask(&mut ws, mac()).await, "refused");
+        let about = s.web.about(&b.id);
+        assert!(about.get("macs").is_none() && about.get("wakes_others").is_none());
+        assert_eq!(s.web.wol.sent.lock().unwrap().len(), 1);
+        // Nor a connection that only looks, whatever its device is.
+        let c = paired(&s.web.access).await;
+        let cookie = s.cookie(&c).await;
+        let mut ws = s.socket(&cookie).await;
+        say(&mut ws, SignalingMessage::GetCapabilities { target_id: "x".into() }).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let conns: Vec<String> = s.web.controller.lock().open.keys().cloned().collect();
+        conns.iter().for_each(|conn| s.web.controller.looks(conn));
+        assert_eq!(ask(&mut ws, mac()).await, "refused");
+        assert_eq!(s.web.wol.sent.lock().unwrap().len(), 1);
+    }
+
     /// Who was in control, and for how long: however it ended.
     #[tokio::test]
     async fn control_is_in_the_log_until_it_ends() {
@@ -3028,6 +3135,35 @@ mod tests {
             let status = answer(&r.s.web, Ask::Status);
             assert!(status["terminal"]["attached"] == true && status["terminal"]["name"] == "Chrome", "{status}");
             assert!(status["notices"].as_array().unwrap().iter().any(|n| n["terminal"] == true));
+        }
+
+        /// A terminal that waits for its device is not ended by one that only looks.
+        #[tokio::test]
+        async fn who_only_looks_does_not_end_it() {
+            let mut r = with(Allowed::Always).await;
+            let pid = opened(&mut r).await;
+            let two = paired(&r.s.web.access).await;
+            r.s.web.access.look_only(&two.id).unwrap();
+            r.ws.close(None).await.unwrap();
+            while r.s.web.controller.device().is_some() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let c2 = r.s.cookie(&two).await;
+            let mut other = r.s.socket(&c2).await;
+            say(&mut other, request_session()).await;
+            while r.s.web.controller.device().as_deref() != Some(two.id.as_str()) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert!(r.s.web.controller.acting().is_none());
+            say(&mut other, term("close", "")).await;
+            // (Longer than the watch looks.)
+            tokio::time::sleep(Duration::from_millis(2500)).await;
+            assert!(alive(&pid) && r.s.web.terminal.is_open());
+            // It is there again for its device, which takes over without a question.
+            let mut back = r.s.socket(&r.cookie).await;
+            say(&mut back, request_session()).await;
+            say(&mut back, term("open", "")).await;
+            assert_eq!(status(&mut back).await, "opened resumed");
         }
 
         #[tokio::test]

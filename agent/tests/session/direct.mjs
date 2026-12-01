@@ -457,6 +457,28 @@ await open(`${SITE}/pholink/`);
 check('once in the list', await until(`document.querySelectorAll('#computers li').length===1`));
 await ev(`document.querySelector('#computers button').click()`); await until(on('login')); await login(pw);
 check('and in', await until(PICTURE));
+// Another computer, which is off, is turned on through this one.
+const stored1 = (change) => ev(`(async()=>{const b=await new Promise(r=>{const o=indexedDB.open('pholink',1);o.onsuccess=()=>r(o.result)});const s=b.transaction('device','readwrite').objectStore('device');const all=await new Promise(r=>{const q=s.getAll();q.onsuccess=()=>r(q.result)});const out=await (${change})(s,all);await new Promise(r=>{s.transaction.oncomplete=r});b.close();return out})()`);
+check('a computer says which cards it has, and that it wakes nobody', /^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(await stored1('(s, all) => all[0].macs?.[0] ?? "none"')) && await stored1('(s, all) => all[0].wakes') === false, await stored1('(s, all) => JSON.stringify(all[0].macs)'));
+const MAC = '02:00:00:00:00:01';
+await stored1(`(s, all) => { s.put({ ...all[0], place: 'off', name: 'Asleep', addresses: ['127.0.0.9'], port: 9, macs: ['${MAC}'], wakes: true }, 'off'); }`);
+const row = (name) => `[...document.querySelectorAll('#computers li button')].find((b) => b.textContent === '${name}')`;
+const home = async () => { await open(`${SITE}/pholink/`); await until(`document.querySelectorAll('#computers li').length === 2`); };
+await home(); await ev(`${row('Asleep')}.click()`); check('a computer that is off is said to be', await until(`document.getElementById('message').textContent !== ''`, 30));
+check('nobody is offered who does not wake others', !(await ev(`document.getElementById('wakeBy').checkVisibility()`)));
+check('turned on here', (await ctl({ cmd: 'wake_others', on: true })).ok === true && (await ctl({ cmd: 'status' })).wake_others === true);
+const helper = await ev(`[...document.querySelectorAll('#computers li button')].map((b) => b.textContent).find((t) => t !== 'Asleep' && t !== '✕')`);
+await ev(`${row(helper)}.click()`); await until(on('login')); await login(pw); await until(`!document.getElementById('session').hidden && ${PICTURE}`);
+check('known at the next time', await stored1('(s, all) => all.find((m) => m.place !== "off").wakes') === true);
+await home(); await ev(`${row('Asleep')}.click()`); check('and then it is offered', await until(`document.getElementById('wakeBy').checkVisibility() && document.querySelectorAll('#wakers button').length === 1`, 30)); await shot('wake-by');
+await ev(`document.querySelector('#wakers button').click()`); check('the password of that one is asked', await until(`document.getElementById('login').checkVisibility()`), await text('message')); await shot('wake-login');
+await login(pw); check('it was sent', await until(`document.getElementById('home').checkVisibility() && /sent the signal/.test(document.getElementById('message').textContent)`), await text('message')); await shot('wake-sent');
+check('and no control was taken', !(await ctl({ cmd: 'status' })).controlled_by && await ev(`document.getElementById('session').hidden`));
+const wokeTold = (await ctl({ cmd: 'status' })).notices; check('the person there is told', wokeTold.some((n) => n.woke_other === true), JSON.stringify(wokeTold.at(-1)));
+await sleep(500); check('it is in the log', new RegExp(`"what":"woke_other".*${MAC}`).test(readFileSync(`${H}/cfg/access_use.jsonl`, 'utf8')));
+await stored1(`(s) => { s.delete('off'); }`); await ctl({ cmd: 'wake_others', on: false });
+await open(`${SITE}/pholink/`); await until(`document.querySelectorAll('#computers li').length===1`); await ev(`${row(helper)}.click()`); await until(on('login')); await login(pw); check('in again', await until(`!document.getElementById('session').hidden && ${PICTURE}`)); await sleep(500);
+
 // A device that may only look: what it sends is thrown away at the computer,
 // whatever its page does. The same is sent before, to see that it would get there.
 const raw = async () => {

@@ -112,6 +112,14 @@ pub enum SignalingMessage {
     Wake { #[serde(default)] target_id: String },
     /// Whether that was done.
     Woken { target_id: String, ok: bool },
+    /// Browser: wake another computer. What it may name are hardware addresses.
+    WakeOther {
+        #[serde(default)]
+        target_id: String,
+        macs: Vec<String>,
+    },
+    /// "sent", "off", "slow", "bad", "failed" or "refused".
+    WokeOther { target_id: String, status: String },
     /// "busy": another device controls this computer; "too fast".
     Error { message: String },
 }
@@ -134,6 +142,8 @@ impl SignalingMessage {
             | Terminal { target_id, .. }
             | Wake { target_id }
             | Woken { target_id, .. }
+            | WakeOther { target_id, .. }
+            | WokeOther { target_id, .. }
             | Failed { target_id, .. } => Some(target_id),
             Error { .. } => None,
         }
@@ -156,6 +166,8 @@ impl SignalingMessage {
             | Terminal { target_id, .. }
             | Wake { target_id }
             | Woken { target_id, .. }
+            | WakeOther { target_id, .. }
+            | WokeOther { target_id, .. }
             | Failed { target_id, .. } => *target_id = target.to_string(),
             Error { .. } => {}
         }

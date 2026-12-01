@@ -26,7 +26,8 @@ Written for PhoLink are the page in the browser, pairing and signing in, the dir
 | Access log | yes, on the server | yes, on the controlled computer |
 | Text chat, touch controls for phones | yes | yes |
 | Waking a black screen | by itself when a session starts (Linux) | a button |
-| Wake-on-LAN, restarting the computer | yes | no |
+| Wake-on-LAN | yes | through another PhoLink computer on that network (Linux) |
+| Restarting the computer | yes | no |
 | Terminal in the browser | no | yes, on Linux, off by default |
 | File transfer, game controllers | yes | no |
 | RDP, VNC, Sunshine, RustDesk | yes | no |
@@ -123,6 +124,14 @@ When a device asks to be paired, choose "Allow, only to look" in the window, or 
 Such a device sees the screen and can chat. The controlled computer ignores its mouse and keyboard and gives it no clipboard, sound, terminal or wake button, and it always signs in with the password. It cannot take over from a device that controls, and a device that controls takes over from it without a question. While it watches, others cannot: one device at a time, as before.
 
 To let it control again, remove it and pair it anew. A PhoLink older than 0.9.8 does not know such devices and refuses them, so going back to an older version does not let them control.
+
+### Turning on a computer that is off
+
+Say B is off and A, another PhoLink computer on the same network, is running. On A, open PhoLink and turn on "Wake other computers" under Settings (or `pholink set wake-others on`). Sign in once to B while it runs, so that the browser learns its network cards, and once to A, so that it learns that A wakes others.
+
+After that, when you choose B on the [PhoLink page](https://voidthrum.github.io/pholink/) and it does not answer, the page offers "Turn on through A". You sign in to A, and A sends the Wake-on-LAN signal. It is not controlled for that, but its window shows a notice and the log has a line.
+
+B needs Wake-on-LAN turned on in its BIOS and its network card, and usually a cable. A takes nothing but hardware addresses from the browser, and sends only to the private networks of its own network cards. Both computers have to run Linux for now. The signal was checked to leave A; waking a real computer was not tried yet.
 
 ### The log
 

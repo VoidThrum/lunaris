@@ -40,13 +40,10 @@ pub enum Request {
     },
     ClosePairing,
     Pending,
-    /// `view`: it may only look.
-    Answer {
-        check: String,
-        accept: bool,
-        #[serde(default)]
-        view: bool,
-    },
+    Answer { check: String, accept: bool },
+    /// Lets it in, only to look. (Not a field of `Answer`: a program that does
+    /// not know it would let the device control.)
+    LetLook { check: String },
     /// It may only look from now on.
     LookOnly { id: String },
     Devices,
@@ -62,6 +59,8 @@ pub enum Request {
     NewPassword,
     /// Clipboard sharing.
     Clipboard { on: bool },
+    /// Whether devices may have this computer wake others.
+    WakeOthers { on: bool },
     /// A line of the chat, to the browser in control, if it is the one that
     /// `Status` named in `chat_with`.
     Chat { text: String, to: u64 },
@@ -160,7 +159,8 @@ pub fn answer(web: &Web, request: Request) -> Value {
             json!({ "ok": true })
         }
         Request::Pending => json!({ "pending": web.access.pending(now), "open": web.access.pairing_open(now) || web.access.link_open(now) }),
-        Request::Answer { check, accept, view } => done(web.access.answer_as(&check, accept, view, now)),
+        Request::Answer { check, accept } => done(web.access.answer_as(&check, accept, false, now)),
+        Request::LetLook { check } => done(web.access.answer_as(&check, true, true, now)),
         Request::LookOnly { id } => done(web.access.look_only(&id)),
         Request::Devices => {
             let holder = web.controller.device();
@@ -178,6 +178,11 @@ pub fn answer(web: &Web, request: Request) -> Value {
             }
         }
         Request::Clipboard { on } => done(clipboard(web, on)),
+        Request::WakeOthers { on: true } if !super::wol::supported() => json!({ "error": "not on this system" }),
+        Request::WakeOthers { on: true } if web.controller.device().is_some() || web.terminal.is_open() => {
+            json!({ "error": "somebody is in control now: press Disconnect first" })
+        }
+        Request::WakeOthers { on } => done(wake_others(web, on)),
         Request::Chat { text, to } => match super::chat::clean(&text) {
             None => json!({ "error": "nothing to send, or too long" }),
             Some(text) => {
@@ -225,22 +230,39 @@ pub fn answer(web: &Web, request: Request) -> Value {
             let controlled_by = holder.clone().map(|id| known.iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or(id));
             let devices: Vec<Value> = known.iter().map(|d| of_device(web, d, holder.as_deref())).collect();
             let addresses = web.addresses.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            json!({ "log": true, "look_only": true, "watched": web.controller.watched(), "password": web.access.has_password(), "chat": web.chat.last(), "chat_with": web.controller.turn(), "clipboard": web.clipboard.load(std::sync::atomic::Ordering::Relaxed), "controlled_by": controlled_by, "notices": web.notices.waiting(now), "notices_of": web.notices.run, "controlled_from": web.controller.from().map(|ip| ip.to_string()), "addresses": addresses, "terminal_supported": super::shell::supported(), "terminal": web.terminal.status(web), "devices": devices, "pending": web.access.pending(now), "open": web.access.pairing_open(now) || web.access.link_open(now) })
+            json!({ "log": true, "look_only": true, "wake_others": super::wol::supported().then(|| web.wol.is_on()), "watched": web.controller.watched(), "password": web.access.has_password(), "chat": web.chat.last(), "chat_with": web.controller.turn(), "clipboard": web.clipboard.load(std::sync::atomic::Ordering::Relaxed), "controlled_by": controlled_by, "notices": web.notices.waiting(now), "notices_of": web.notices.run, "controlled_from": web.controller.from().map(|ip| ip.to_string()), "addresses": addresses, "terminal_supported": super::shell::supported(), "terminal": web.terminal.status(web), "devices": devices, "pending": web.access.pending(now), "open": web.access.pairing_open(now) || web.access.link_open(now) })
         },
     }
 }
 
-/// Holds at once for what is open, and for the starts to come.
-fn clipboard(web: &Web, on: bool) -> Result<(), String> {
+/// Off holds at once, also when it cannot be written.
+fn wake_others(web: &Web, on: bool) -> Result<(), String> {
+    if !on {
+        web.wol.on.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+    in_config(web, |c| c.wake_others = on)?;
+    web.wol.on.store(on, std::sync::atomic::Ordering::Relaxed);
+    web.access.log.put(super::log::Entry { what: "allowed".into(), detail: format!("wake others {}", if on { "on" } else { "off" }), ..Default::default() });
+    Ok(())
+}
+
+/// Changes one thing in the config, where there is one.
+fn in_config(web: &Web, change: impl FnOnce(&mut crate::pairing::AgentConfig)) -> Result<(), String> {
     if let Some(path) = web.config.get() {
         let mut config = if std::path::Path::new(path).exists() {
             crate::pairing::load_config(path).map_err(|e| format!("{path}: {e}"))?
         } else {
             crate::pairing::AgentConfig::default()
         };
-        config.allow_clipboard = on;
+        change(&mut config);
         crate::pairing::save_config(&config, path).map_err(|e| format!("{path}: {e}"))?;
     }
+    Ok(())
+}
+
+/// Holds at once for what is open, and for the starts to come.
+fn clipboard(web: &Web, on: bool) -> Result<(), String> {
+    in_config(web, |c| c.allow_clipboard = on)?;
     web.clipboard.store(on, std::sync::atomic::Ordering::Relaxed);
     crate::share::set_on(on);
     Ok(())
@@ -355,7 +377,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("lm-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(SOCKET);
-        let web = Arc::new(Web { access: Arc::new(Access::open(None, "ab01cd23ef456789".repeat(4)).unwrap()), controller: Controller::default(), computer: "x".into(), addresses: Default::default(), clipboard: Default::default(), certs: None, direct_port: Default::default(), config: Default::default(), chat: Default::default(), notices: Default::default(), terminal: Default::default() });
+        let web = Arc::new(Web { access: Arc::new(Access::open(None, "ab01cd23ef456789".repeat(4)).unwrap()), controller: Controller::default(), computer: "x".into(), addresses: Default::default(), clipboard: Default::default(), certs: None, direct_port: Default::default(), config: Default::default(), chat: Default::default(), notices: Default::default(), terminal: Default::default(), wol: Default::default() });
         let task = tokio::spawn(serve(path.clone(), web.clone()));
         while !path.exists() {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -380,8 +402,15 @@ mod tests {
         assert_eq!(ask(Request::Pending).await.unwrap()["open"], true);
         ask(Request::ClosePairing).await.unwrap();
         assert_eq!(ask(Request::Pending).await.unwrap()["open"], false);
-        assert!(ask(Request::Answer { check: "1".into(), accept: true, view: false }).await.is_err());
+        assert!(ask(Request::Answer { check: "1".into(), accept: true }).await.is_err());
         assert!(ask(Request::Revoke { id: "x".into() }).await.is_err());
+        // Let in, only to look.
+        let code = ask(pair("AB:01:CD:23:EF:45:67:89")).await.unwrap()["code"].as_str().unwrap().to_string();
+        let browser = super::super::access::tests::Browser::new();
+        let (_, check) = web.access.pair(&code, "a-long-password", "Chrome", &browser.public(), "192.168.1.9".parse().unwrap(), Instant::now()).await.unwrap();
+        ask(Request::LetLook { check }).await.unwrap();
+        let devices = ask(Request::Devices).await.unwrap()["devices"].clone();
+        assert!(devices[0]["view"] == true && web.access.only_looks(devices[0]["id"].as_str().unwrap()), "{devices}");
         assert!(ask(Request::Link { fingerprint: String::new() }).await.is_err(), "no address");
         *web.addresses.lock().unwrap() = vec!["https://192.168.1.5:6868".into(), "https://100.96.0.5:6868".into()];
         let links = ask(Request::Link { fingerprint: " ".into() }).await.unwrap()["links"].clone();
@@ -408,7 +437,22 @@ mod tests {
             assert_eq!((kept.allow_clipboard, kept.port), (on, 7000));
             assert_eq!(ask(Request::Status).await.unwrap()["clipboard"], on);
         }
+        assert_eq!(ask(Request::Status).await.unwrap()["wake_others"], super::super::wol::supported().then_some(false).map_or(Value::Null, Value::from));
+        if super::super::wol::supported() {
+            // More only while nobody is in control; less at once.
+            let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+            assert!(web.controller.enter("c", "d", "10.0.0.1".parse().unwrap()) && web.controller.claim("d", "c", &tx, None).is_ok());
+            assert!(ask(Request::WakeOthers { on: true }).await.is_err() && !web.wol.is_on());
+            web.controller.leave("c");
+            ask(Request::WakeOthers { on: true }).await.unwrap();
+            assert!(web.wol.is_on() && crate::pairing::load_config(&file).unwrap().wake_others);
+            assert!(web.controller.enter("c", "d", "10.0.0.1".parse().unwrap()) && web.controller.claim("d", "c", &tx, None).is_ok());
+            ask(Request::WakeOthers { on: false }).await.unwrap();
+            assert!(!web.wol.is_on() && !crate::pairing::load_config(&file).unwrap().wake_others);
+            web.wol.on.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         std::fs::write(&file, "{").unwrap();
+        assert!(ask(Request::WakeOthers { on: false }).await.is_err() && !web.wol.is_on(), "off, though it cannot be written");
         assert!(ask(Request::Clipboard { on: true }).await.is_err(), "a file that cannot be read is not written over");
         assert_eq!(ask(Request::Status).await.unwrap()["clipboard"], false);
         task.abort();

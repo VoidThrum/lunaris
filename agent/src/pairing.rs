@@ -10,6 +10,10 @@ pub struct AgentConfig {
     /// asked for.
     #[serde(default)]
     pub allow_clipboard: bool,
+    /// Paired devices may have this computer wake others on its networks. Off
+    /// until asked for.
+    #[serde(default)]
+    pub wake_others: bool,
     /// Screen capture on a Linux Wayland session: "auto" (the default: the
     /// capture service without a prompt when installed, else KMS, else the
     /// portal) or "portal" (always the XDG portal: the person here approves

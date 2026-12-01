@@ -31,7 +31,7 @@ const LARGEST: u64 = 1024 * 1024;
 fn file_of(what: &str) -> usize {
     match what {
         "stranger" => 2,
-        "signed_in" | "wrong" | "watch" | "watch_end" | "control" | "control_end" | "terminal" | "terminal_end" | "woke" => 1,
+        "signed_in" | "wrong" | "watch" | "watch_end" | "control" | "control_end" | "terminal" | "terminal_end" | "woke" | "woke_other" => 1,
         _ => 0,
     }
 }
@@ -199,6 +199,7 @@ impl Log {
     pub fn told(&self, device: &str) -> Vec<Entry> {
         let Some(dir) = &self.dir else { return Vec::new() };
         let mut all = Vec::new();
+        // (Of the same moment, too: in the order they were written.)
         for (file, old, _) in FILES {
             let mut bytes = 0;
             let kind = entries(&dir.join(old)).into_iter().chain(entries(&dir.join(file))).filter(|e| e.device.starts_with(device));
@@ -209,6 +210,7 @@ impl Log {
                 bytes <= TOLD_BYTES / FILES.len()
             }));
         }
+        // (Each kind is the newest first already, which a stable sort keeps.)
         all.sort_by_key(|e| std::cmp::Reverse((e.at, e.us)));
         all
     }
@@ -218,7 +220,8 @@ impl Log {
     pub fn read(&self, most: usize) -> Vec<Entry> {
         let Some(dir) = &self.dir else { return Vec::new() };
         let mut all: Vec<Entry> = FILES.iter().flat_map(|(file, old, _)| [old, file]).flat_map(|name| entries(&dir.join(name))).collect();
-        all.sort_by_key(|e| std::cmp::Reverse((e.at, e.us)));
+        all.sort_by_key(|e| (e.at, e.us));
+        all.reverse();
         all.truncate(most);
         all
     }

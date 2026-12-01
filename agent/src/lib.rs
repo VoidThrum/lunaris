@@ -396,6 +396,7 @@ pub async fn run_agent(config: AgentConfig) -> Result<(), Box<dyn std::error::Er
     if let Some(site) = &site {
         site.web.clipboard.store(config.allow_clipboard, std::sync::atomic::Ordering::Relaxed);
         share::set_on(config.allow_clipboard);
+        site.web.wol.on.store(config.wake_others, std::sync::atomic::Ordering::Relaxed);
         if dir.is_some() {
             let _ = site.web.config.set(crate::pairing::config_path().to_string());
         }

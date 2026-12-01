@@ -648,13 +648,18 @@ impl Access {
             return Err("no such device".into());
         };
         if device.view {
-            return Ok(());
+            // (Not "ok" while the file still says more.)
+            return if state.unsaved { self.save_now(&mut state) } else { Ok(()) };
         }
         (device.view, device.terminal, device.remembered) = (true, Allowed::Off, Default::default());
         device.outs += 1;
         let entry = Self::entry("allowed", device);
         self.log.put(super::log::Entry { detail: "view".into(), ..entry });
         self.end_sessions(&mut state, |s| s.device == id);
+        self.save_now(&mut state)
+    }
+
+    fn save_now(&self, state: &mut State) -> Result<(), String> {
         let saved = self.save(&state.stored);
         state.unsaved = saved.is_err();
         saved
@@ -1343,6 +1348,7 @@ pub(crate) mod tests {
         std::fs::rename(&dir, dir.with_extension("away")).unwrap();
         assert!(a.look_only(&b.id).is_err());
         assert!(a.only_looks(&b.id));
+        assert!(a.look_only(&b.id).is_err(), "not said to be done while it is not");
         std::fs::rename(dir.with_extension("away"), &dir).unwrap();
         a.save_again();
         assert!(Access::open(Some(file), "ab".repeat(32)).unwrap().only_looks(&b.id));

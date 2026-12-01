@@ -16,8 +16,20 @@ pub enum SettingKey {
     Port,
     /// Clipboard sharing: on|off
     Clipboard,
+    /// Devices may have this computer wake others (Linux): on|off
+    WakeOthers,
     /// Screen capture on Wayland: auto|portal
     WaylandCapture,
+}
+
+/// Only to look is a request of its own: an agent that does not know it (not
+/// started again since an update) refuses.
+fn answer_of(check: String, accept: bool, view: bool) -> Request {
+    if accept && view {
+        Request::LetLook { check }
+    } else {
+        Request::Answer { check, accept }
+    }
 }
 
 /// One line from stdin (a secret: never on the command line).
@@ -41,6 +53,13 @@ fn apply(config: &mut AgentConfig, key: SettingKey, value: &str) -> Res<()> {
         SettingKey::Port => config.port = value.parse().ok().filter(|p| *p >= 1024).ok_or("a port from 1024 to 65535")?,
         SettingKey::Clipboard => {
             config.allow_clipboard = match value.as_str() {
+                "on" => true,
+                "off" => false,
+                _ => return Err("on or off".into()),
+            }
+        }
+        SettingKey::WakeOthers => {
+            config.wake_others = match value.as_str() {
                 "on" => true,
                 "off" => false,
                 _ => return Err("on or off".into()),
@@ -231,7 +250,7 @@ pub fn pair(config_path: &str, trust_network: bool, code: bool, link: bool, view
     let mut line = String::new();
     std::io::stdin().lock().read_line(&mut line)?;
     let accept = line.trim().eq_ignore_ascii_case("yes");
-    ask(config_path, Request::Answer { check: plain(&waiting["check"]), accept, view })?;
+    ask(config_path, answer_of(plain(&waiting["check"]), accept, view))?;
     println!("{}", if accept { "Added." } else { "Refused." });
     Ok(())
 }
@@ -269,6 +288,16 @@ pub async fn status(config_path: &str) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_agent_never_takes_only_looking_for_control() {
+        let said = |accept, view| serde_json::to_value(answer_of("1".into(), accept, view)).unwrap();
+        assert_eq!(said(true, true), serde_json::json!({ "cmd": "let_look", "check": "1" }));
+        assert_eq!(said(true, false), serde_json::json!({ "cmd": "answer", "check": "1", "accept": true }));
+        for view in [true, false] {
+            assert_eq!(said(false, view)["accept"], false);
+        }
+    }
 
     #[test]
     fn a_fingerprint_is_compared_as_browsers_show_it() {
