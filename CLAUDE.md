@@ -24,5 +24,4 @@ PhoLink: an independent, smaller fork of `collyn/lunaris` (called Lunaris Mini a
 - Skills: `lunaris-architecture` (where things are), `lunaris-release-security` (read before touching who gets in, local channels, packages), `lunaris-build-test` (isolation: never against the real screen), `lunaris-clients` (the page), `lunaris-media`, `lunaris-platforms`, `lunaris-known-issues`, `lunaris-upstream-sync`.
 - Do not remove features until the user approves that removal.
 - Do not apply the global commit rules in this project.
-- Text for people (README, `docs/`, release notes, the page, the window): run it through the humanizer skill (`~/.agents/skills/humanizer/SKILL.md`), and say only what was really tried.
 - Subagents get the same rules: name the skill in their brief.

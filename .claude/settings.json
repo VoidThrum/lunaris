@@ -14,6 +14,16 @@
             "timeout": 15
           }
         ]
+      },
+      {
+        "matcher": "Edit|Write|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/text_gate.py\" pre",
+            "timeout": 15
+          }
+        ]
       }
     ],
     "PostToolUse": [
@@ -23,6 +33,16 @@
           {
             "type": "command",
             "command": "python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/codegraph_gate.py\" post",
+            "timeout": 15
+          }
+        ]
+      },
+      {
+        "matcher": "Skill|Read|Edit|Write|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 -I \"$CLAUDE_PROJECT_DIR/.claude/hooks/text_gate.py\" post",
             "timeout": 15
           }
         ]
