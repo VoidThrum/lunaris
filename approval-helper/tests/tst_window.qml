@@ -277,6 +277,7 @@ TestCase {
 
     function test_theTerminalChoiceFollowsTheAgent() {
         ready({ terminal_supported: true, devices: [phone, laptop], terminal: null });
+        window.expandedDevices = ({ [phone.id]: true, [laptop.id]: true });
         tryVerify(() => row(1) && row(1).visible && inRow(1, "terminalAlways").on);
         verify(inRow(0, "terminalOff").on && !inRow(0, "terminalAlways").on);
         // More than before: said first what it means, and nothing is asked yet.
@@ -337,6 +338,7 @@ TestCase {
         const off = Object.assign({}, phone, { passkey: { state: "off", until: 0 } });
         const on = Object.assign({}, laptop, { passkey: { state: "ready", until: 1798000000 } });
         ready({ devices: [off, on] });
+        window.expandedDevices = ({ [off.id]: true, [on.id]: true });
         tryVerify(() => passkeyRow(1) && passkeyRow(1).visible && find(passkeyRow(1), "passkeySwitch").checked);
         verify(!find(passkeyRow(0), "passkeySwitch").checked && !find(passkeyRow(0), "passkeyState").visible);
         verify(find(passkeyRow(1), "passkeyState").text.indexOf("2026") >= 0);
@@ -376,6 +378,7 @@ TestCase {
         const look = Object.assign({}, laptop, { view: true, terminal: "off", passkey: { state: "off", until: 0 } });
         const act = Object.assign({}, phone, { view: false, passkey: { state: "off", until: 0 } });
         ready({ devices: [act, look], terminal_supported: true });
+        window.expandedDevices = ({ [act.id]: true, [look.id]: true });
         tryVerify(() => lookRow(1));
         verify(!lookRow(0).visible, "an agent that does not know it");
         ready({ devices: [act, look], terminal_supported: true, look_only: true });
@@ -443,6 +446,7 @@ TestCase {
     function test_files() {
         const on = Object.assign({}, laptop, { files: true }), off = Object.assign({}, phone, { files: false }), look = Object.assign({}, phone, { id: "x", view: true });
         ready({ devices: [on, off, look] });
+        window.expandedDevices = ({ [on.id]: true, [off.id]: true, [look.id]: true });
         tryVerify(() => fileRow(2));
         for (const n of [0, 1, 2]) verify(!fileRow(n).visible, "an agent that does not know it");
         verify(!button("received").visible);
@@ -514,6 +518,7 @@ TestCase {
         }
         // Nothing open.
         ready({ devices: [phone], terminal_supported: true, terminal: null });
+        window.expandedDevices = ({ [phone.id]: true });
         tryVerify(() => row(0) && row(0).visible);
         verify(!button("terminalStrip").visible);
     }
@@ -814,5 +819,77 @@ TestCase {
         tryVerify(() => a.enabled, 4000);
         accept();
         compare(JSON.stringify(bridge.approved), "[[2,true],[3,true]]");
+    }
+
+    function test_versionUpdateAndLanguage() {
+        ready({ devices: [phone], files_supported: true, look_only: true, terminal_supported: true });
+        // Version label and beginner-friendly collapsed permissions.
+        tryVerify(() => find(window.header, "versionLabel").text === "v0.9.8");
+        tryVerify(() => fileRow(0));
+        verify(!fileRow(0).visible, "permissions start collapsed for beginners");
+        button("deviceMoreToggle").clicked();
+        tryVerify(() => fileRow(0).visible);
+        // Language switch toggles between EN and VI.
+        const before = window.vi;
+        find(window.header, "langToggle").clicked();
+        compare(window.vi, !before);
+        find(window.header, "langToggle").clicked();
+        compare(window.vi, before);
+        // Manual check triggers bridge.checkUpdate().
+        const checksBefore = bridge.updateChecks;
+        button("checkUpdate").clicked();
+        compare(bridge.updateChecks, checksBefore + 1);
+        // Update banner appears when a newer release is reported.
+        verify(!button("updateCard").visible);
+        bridge.updateJson = JSON.stringify({
+            current: "0.9.8",
+            checking: false,
+            checked: true,
+            available: true,
+            version: "0.9.9",
+            notes: "Easier UI",
+            url: "https://github.com/VoidThrum/pholink/releases/tag/v0.9.9",
+            error: "",
+            can_download: true,
+            asset_name: "pholink_0.9.9_amd64.deb",
+            downloading: false,
+            progress: 0,
+            downloaded_path: "",
+            downloaded_dir: "",
+            download_error: ""
+        });
+        tryVerify(() => button("updateCard").visible);
+        const downloadsBefore = bridge.updateDownloads;
+        button("updateDownload").clicked();
+        compare(bridge.updateDownloads, downloadsBefore + 1);
+        // Once downloaded, Open Downloads opens the local Downloads folder.
+        bridge.updateJson = JSON.stringify({
+            current: "0.9.8",
+            checking: false,
+            checked: true,
+            available: true,
+            version: "0.9.9",
+            notes: "Easier UI",
+            url: "https://github.com/VoidThrum/pholink/releases/tag/v0.9.9",
+            error: "",
+            can_download: true,
+            asset_name: "pholink_0.9.9_amd64.deb",
+            downloading: false,
+            progress: 100,
+            downloaded_path: "/home/u/Downloads/pholink_0.9.9_amd64.deb",
+            downloaded_dir: "/home/u/Downloads",
+            download_error: ""
+        });
+        tryVerify(() => button("updateOpenFolder").visible);
+        const opened = [];
+        window.openFolder = url => opened.push(url);
+        button("updateOpenFolder").clicked();
+        compare(JSON.stringify(opened), JSON.stringify(["file:///home/u/Downloads"]));
+        // Untrusted URLs are ignored.
+        window.openRelease("https://evil.example/pholink");
+        compare(opened.length, 1);
+        // Dismissing hides the banner for that version.
+        button("updateDismiss").clicked();
+        verify(!button("updateCard").visible);
     }
 }

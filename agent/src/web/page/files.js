@@ -111,8 +111,11 @@ export class Files {
     this.viewer = viewer;
     this.now = null;
     $('sendFile').hidden = offered !== true;
+    $('sheetFile').hidden = offered !== true;
     $('sending').hidden = true;
-    on($('sendFile'), 'click', () => { viewer.menu(false); $('file').value = ''; $('file').click(); });
+    const pick = () => { viewer.menu(false); viewer.phone?.sheet(false); $('file').value = ''; $('file').click(); };
+    on($('sendFile'), 'click', pick);
+    on($('sheetFile'), 'click', pick);
     on($('file'), 'change', () => { const f = $('file').files[0]; if (f) this.start(f); });
     on($('sendingStop'), 'click', () => { if (this.now?.running) this.now.cancel(); else this.close(); });
   }

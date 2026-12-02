@@ -25,6 +25,7 @@ mod manage;
 mod pending;
 mod renew;
 mod tray;
+mod update;
 
 fn main() -> std::process::ExitCode {
     use tracing_subscriber::layer::SubscriberExt;
@@ -49,9 +50,13 @@ fn main() -> std::process::ExitCode {
             Ok(rt) if manage::managing() => rt.block_on(manage::run(move || {
                 let _ = ready_tx.send(());
             })),
-            Ok(rt) => rt.block_on(helper::run(move || {
-                let _ = ready_tx.send(());
-            })),
+            Ok(rt) => rt.block_on(async {
+                update::start_background();
+                helper::run(move || {
+                    let _ = ready_tx.send(());
+                })
+                .await
+            }),
             Err(e) => tracing::error!("No async runtime: {}", e),
         }
     });

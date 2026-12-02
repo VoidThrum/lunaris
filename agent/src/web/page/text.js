@@ -2,7 +2,8 @@
 // browsers in any other language. No DOM here: tested with node.
 export const ENGLISH = {
   'Máy của tôi': 'My computers',
-  'Chưa có máy nào. Ở máy muốn điều khiển, mở PhoLink, bấm “Cho máy khác điều khiển”, rồi gửi link sang đây.': 'No computer yet. On the computer you want to control, open PhoLink, click “Let another device control this computer” and send the link here.',
+  'Đổi ngôn ngữ': 'Switch language',
+  'Chưa có máy nào. Ở máy muốn điều khiển, mở PhoLink, bấm “Cho máy khác điều khiển”, rồi mở link bằng Chrome hoặc Edge.': 'No computer yet. On the computer you want to control, open PhoLink, click “Let another device control this computer”, then open the link in Chrome or Edge.',
   'Tải PhoLink cho máy muốn điều khiển': 'Get PhoLink for the computer you want to control',
   'Đang kết nối…': 'Connecting…',
   'Đang kết nối tới {0}…': 'Connecting to {0}…',
@@ -241,7 +242,7 @@ export const ENGLISH = {
   'Mất kết nối. Khi nối lại được, Terminal tự mở lại.': 'Connection lost. The terminal opens again when the connection is back.',
   'Đang kết thúc Terminal…': 'Ending the terminal…',
   'Chương trình trong Terminal đã thoát.': 'The program in the terminal has exited.',
-  'Chưa nhận được vân tay. Passkey đang có vẫn được giữ. Bấm Kết nối để thử lại, hoặc bỏ chọn “Nhớ thiết bị này” để vào bằng mật khẩu. Tạo passkey mới thì passkey cũ bị thay khi máy này nhận: máy nào đã nhớ passkey cũ sẽ hỏi mật khẩu, và phải tắt rồi bật lại Vân tay ở đó.': 'No fingerprint was received. The passkey you have is kept. Click Connect to try again, or clear “Remember this device” to sign in with the password. A new passkey replaces the old one once this computer has taken it: computers that remember the old one will ask for the password, and Fingerprint has to be turned off and on again there.',
+  'Chưa nhận được vân tay. Bấm Kết nối để thử lại, hoặc bỏ chọn “Nhớ thiết bị này” để vào bằng mật khẩu. Nếu tạo passkey mới, máy đã nhớ passkey cũ sẽ cần nhập mật khẩu lại.': 'No fingerprint received. Click Connect to try again, or clear “Remember this device” to use the password. If you create a new passkey, computers using the old one will ask for the password again.',
   'Tạo passkey mới': 'Make a new passkey',
   'Đang đăng xuất…': 'Signing out…',
   'Máy kia chưa nhận được lệnh đăng xuất. Để chắc chắn, đổi mật khẩu PhoLink ở máy đó.': 'The other computer has not received the sign-out. To be sure, change the PhoLink password there.',

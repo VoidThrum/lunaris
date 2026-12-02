@@ -337,13 +337,36 @@ jobs:
           pattern: pholink-*
           path: artifacts
 
-      - name: Names and checksums
+      - name: Names, checksums, and signature
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
           mkdir release
           mv artifacts/pholink-deb/pholink_*.deb release/
           mv artifacts/pholink-windows-installer/pholink-installer.exe "release/pholink_${GITHUB_REF_NAME#v}_windows_x64_setup.exe"
           mv artifacts/pholink-windows/pholink-windows.zip "release/pholink_${GITHUB_REF_NAME#v}_windows_x64.zip"
-          cd release && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+          (
+            cd release
+            printf '# lunaris %s\n' "${GITHUB_REF_NAME#v}" > SHA256SUMS
+            sha256sum -- pholink_* >> SHA256SUMS
+            cat SHA256SUMS
+          )
+          if [ -z "$RELEASE_SIGNING_KEY" ]; then
+            echo "error: RELEASE_SIGNING_KEY secret is not set" >&2
+            exit 1
+          fi
+          umask 077
+          key="$(mktemp)"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key"
+          expected="$(sed -n 's/^pub const RELEASE_SIGNING_PUBLIC_KEY_B64: &str = "\([^"]*\)";/\1/p' updater/src/verify.rs | head -1)"
+          actual="$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | base64 | tr -d '\n')"
+          if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
+            echo "error: RELEASE_SIGNING_KEY does not match updater/src/verify.rs" >&2
+            exit 1
+          fi
+          openssl pkeyutl -sign -rawin -inkey "$key" -in release/SHA256SUMS -out release/SHA256SUMS.sig
+          test "$(wc -c < release/SHA256SUMS.sig)" -eq 64
 
       # Says, signed by GitHub, which commit and workflow made these files:
       # gh attestation verify <file> --repo VoidThrum/pholink

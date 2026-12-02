@@ -29,4 +29,12 @@ QtObject {
     function replaced() { return isReplaced }
     function startAgain(show) { startedAgain = startedAgain.concat([show]); isReplaced = false }
     function notify(title, text, ms) { if (tray) notified = title + " " + text; return tray }
+    property string versionText: "0.9.8"
+    property string updateJson: '{"current":"0.9.8","checking":false,"checked":false,"available":false,"version":"","notes":"","url":"","error":"","can_download":false,"asset_name":"","downloading":false,"progress":0,"downloaded_path":"","downloaded_dir":"","download_error":""}'
+    property int updateChecks: 0
+    property int updateDownloads: 0
+    function appVersion() { return versionText }
+    function updateStatus() { return updateJson }
+    function checkUpdate() { updateChecks += 1 }
+    function downloadUpdate() { updateDownloads += 1 }
 }

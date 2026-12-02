@@ -19,6 +19,7 @@
       <a href="https://github.com/VoidThrum/pholink" data-t>Mã nguồn</a>
       <a href="https://github.com/VoidThrum/pholink/releases" data-t>Tải về</a>
     </nav>
+    <button id="lang" type="button" data-label="Đổi ngôn ngữ">EN</button>
   </header>
   <div id="desk">
     <div id="pitch" hidden>
@@ -30,7 +31,7 @@
   <section id="home" hidden>
     <h2 data-t>Máy của tôi</h2>
     <ul id="computers"></ul>
-    <p id="empty" data-t>Chưa có máy nào. Ở máy muốn điều khiển, mở PhoLink, bấm “Cho máy khác điều khiển”, rồi gửi link sang đây.</p>
+    <p id="empty" data-t>Chưa có máy nào. Ở máy muốn điều khiển, mở PhoLink, bấm “Cho máy khác điều khiển”, rồi mở link bằng Chrome hoặc Edge.</p>
     <p><a href="https://github.com/VoidThrum/pholink/releases" data-t>Tải PhoLink cho máy muốn điều khiển</a></p>
   </section>
   <section id="wait" hidden><p class="spin" id="waiting"></p><p id="ask" data-t hidden>Trình duyệt sẽ hỏi quyền truy cập mạng nội bộ. Bấm Cho phép.</p></section>
@@ -49,7 +50,7 @@
     <p class="note" data-t>Mật khẩu PhoLink của máy kia, không phải tài khoản Google, GitHub hay Windows. Chỉ gửi tới máy đó.</p>
     <label class="line"><input id="reveal" type="checkbox"><span data-t>Hiện mật khẩu</span></label>
     <label id="rememberLine" class="line" hidden><input id="remember" type="checkbox"><span data-t>Nhớ thiết bị này 30 ngày, vào bằng vân tay</span></label>
-    <div id="renew" hidden><p class="note" role="status" data-t>Chưa nhận được vân tay. Passkey đang có vẫn được giữ. Bấm Kết nối để thử lại, hoặc bỏ chọn “Nhớ thiết bị này” để vào bằng mật khẩu. Tạo passkey mới thì passkey cũ bị thay khi máy này nhận: máy nào đã nhớ passkey cũ sẽ hỏi mật khẩu, và phải tắt rồi bật lại Vân tay ở đó.</p><button id="newPasskey" class="quiet" type="button" data-t>Tạo passkey mới</button></div>
+    <div id="renew" hidden><p class="note" role="status" data-t>Chưa nhận được vân tay. Bấm Kết nối để thử lại, hoặc bỏ chọn “Nhớ thiết bị này” để vào bằng mật khẩu. Nếu tạo passkey mới, máy đã nhớ passkey cũ sẽ cần nhập mật khẩu lại.</p><button id="newPasskey" class="quiet" type="button" data-t>Tạo passkey mới</button></div>
     <p id="passkeyOff" class="note" data-t hidden>Muốn vào bằng vân tay: ở máy kia mở PhoLink, bật Vân tay ở thiết bị này.</p>
     <button data-t>Kết nối</button>
     <details><summary data-t>Quên mật khẩu?</summary><p data-t>Ở máy kia: mở PhoLink, bấm Đổi mật khẩu.</p></details>
@@ -302,6 +303,7 @@
       <div id="actions">
         <button id="sheetKeys" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 12h.01M18 12h.01M7 15h10"/></svg><span data-t>Bàn phím</span></button>
         <button id="sheetSend" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 8v8M16 8l-5 4 5 4"/></svg><span data-t>Gửi phím</span></button>
+        <button id="sheetFile" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg><span data-t>Gửi file</span></button>
         <button id="resetZoom" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3M8 11h6"/></svg><span data-t>Về cỡ gốc</span></button>
         <button id="sheetSound" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5L6 9H2v6h4l5 4V5z"/><path class="on" d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/><path class="off" d="M22 9l-6 6M16 9l6 6"/></svg><span data-t>Tiếng</span></button>
         <button id="sheetFull" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg><span data-t>Toàn màn hình</span></button>

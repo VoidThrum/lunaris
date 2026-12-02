@@ -1,6 +1,6 @@
 // Pairing and sign-in. The device's key is made here and cannot be taken
 // out of this browser (not extractable, kept in IndexedDB).
-import { t, language } from './text.js';
+import { t, language, speak } from './text.js';
 import { DIRECT, Direct, Served, Unreachable, localNetwork, readLink, readPlace } from './way.js';
 import { Viewer, forgetOwed } from './viewer.js';
 import * as passkey from './passkey.js';
@@ -552,8 +552,29 @@ const start = async (mine) => {
   await begin();
 };
 
-document.documentElement.lang = language();
-for (const e of document.querySelectorAll('[data-t]')) e.textContent = t(e.textContent);
-for (const e of document.querySelectorAll('[data-label]')) { e.title = t(e.dataset.label); e.setAttribute('aria-label', e.title); }
+const applyLanguage = () => {
+  document.documentElement.lang = language();
+  for (const e of document.querySelectorAll('[data-t]')) {
+    e.dataset.tOrig ??= e.textContent;
+    e.textContent = t(e.dataset.tOrig);
+  }
+  for (const e of document.querySelectorAll('[data-label]')) {
+    e.dataset.labelOrig ??= e.dataset.label;
+    e.title = t(e.dataset.labelOrig);
+    e.setAttribute('aria-label', e.title);
+  }
+  $('lang').textContent = language() === 'vi' ? 'EN' : 'VI';
+};
+try {
+  const saved = localStorage.getItem('lm_lang');
+  if (saved === 'vi' || saved === 'en') speak(saved);
+} catch { /* private window */ }
+applyLanguage();
+$('lang').addEventListener('click', () => {
+  const next = language() === 'vi' ? 'en' : 'vi';
+  speak(next);
+  try { localStorage.setItem('lm_lang', next); } catch { /* private window */ }
+  applyLanguage();
+});
 window.addEventListener('hashchange', () => { const link = takeLink(); if (link && !viewer) run((mine) => byLink(link, mine)); });
 run(start);

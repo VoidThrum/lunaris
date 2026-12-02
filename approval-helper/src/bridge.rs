@@ -83,6 +83,22 @@ pub mod qobject {
         /// A notification from the tray icon (qt_app.cpp); false: there is none.
         #[qinvokable]
         fn notify(self: &ApprovalBridge, title: &QString, text: &QString, timeout_ms: i32) -> bool;
+
+        /// This build's version (workspace Cargo.toml).
+        #[qinvokable]
+        fn app_version(self: &ApprovalBridge) -> QString;
+
+        /// Latest update check state as JSON (update.rs).
+        #[qinvokable]
+        fn update_status(self: &ApprovalBridge) -> QString;
+
+        /// Starts a background check for a newer GitHub release.
+        #[qinvokable]
+        fn check_update(self: &ApprovalBridge);
+
+        /// Downloads the latest release package into Downloads and checks SHA-256.
+        #[qinvokable]
+        fn download_update(self: &ApprovalBridge);
     }
 }
 
@@ -144,5 +160,21 @@ impl qobject::ApprovalBridge {
 
     pub fn notify(&self, title: &QString, text: &QString, timeout_ms: i32) -> bool {
         qobject::tray_show_message(title, text, timeout_ms)
+    }
+
+    pub fn app_version(&self) -> QString {
+        QString::from(crate::update::current_version())
+    }
+
+    pub fn update_status(&self) -> QString {
+        QString::from(&crate::update::status_json())
+    }
+
+    pub fn check_update(&self) {
+        crate::update::check_now();
+    }
+
+    pub fn download_update(&self) {
+        crate::update::download_now();
     }
 }

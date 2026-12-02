@@ -18,8 +18,40 @@ ApplicationWindow {
     color: Theme.bg
     flags: Qt.Window
 
-    readonly property bool vi: Qt.locale().name.indexOf("vi") === 0
+    property string lang: ""
+    readonly property bool vi: lang === "vi" || (lang === "" && Qt.locale().name.indexOf("vi") === 0)
     function t(en, viet) { return vi ? viet : en }
+
+    readonly property string appVersion: bridge.appVersion()
+    property var updateInfo: ({ current: appVersion, checking: false, checked: false, available: false, version: "", notes: "", url: "", error: "" })
+    property string updateDismissed: ""
+    property var expandedDevices: ({})
+    function isExpanded(id) { return !!expandedDevices[id] }
+    function toggleExpanded(id) { var next = Object.assign({}, expandedDevices); next[id] = !next[id]; expandedDevices = next }
+    function deviceSummary(d) {
+        if (d.view) return t("View only", "Chỉ xem");
+        var parts = [];
+        if (d.files === true) parts.push(t("Files", "Gửi file"));
+        if (passkeyOf(d).state !== "off") parts.push(t("Fingerprint", "Vân tay"));
+        var term = terminalOf(d);
+        if (term === "ask") parts.push(t("Terminal (ask)", "Terminal (hỏi)"));
+        else if (term === "always") parts.push(t("Terminal (always)", "Terminal (luôn)"));
+        return parts.length > 0 ? parts.join(" · ") : t("Standard control", "Điều khiển cơ bản");
+    }
+    function openRelease(url) {
+        if (typeof url === "string" && url.indexOf("https://github.com/VoidThrum/pholink/") === 0) openFolder(url);
+    }
+    function openLocalDir(dir) {
+        if (typeof dir !== "string" || dir === "") return;
+        if (dir.indexOf("/") === 0) openFolder("file://" + dir.split("/").map(encodeURIComponent).join("/"));
+        else openFolder("file:///" + dir.replace(/\\/g, "/"));
+    }
+    function downloadErrorText(code) {
+        if (code === "verify") return t("Checksum mismatch: file was not kept.", "File tải về không khớp SHA-256 nên đã hủy.");
+        if (code === "write") return t("Could not save to the Downloads folder.", "Không lưu được vào thư mục Downloads.");
+        if (code === "unavailable") return t("No package for this system in this release.", "Bản phát hành này chưa có gói cho máy này.");
+        return t("Download failed. Try again or open the release page.", "Tải về thất bại. Thử lại hoặc mở trang tải về.");
+    }
 
     property var state: ({})
     /// "", "invite", "added", "confirm", "other", "fingerprint", "code", "password"
@@ -231,6 +263,8 @@ ApplicationWindow {
             if (bridge.showWanted()) window.bringUp();
             if (window.idle() && bridge.replaced()) bridge.startAgain(window.visible);
             window.firewall = bridge.firewallWanted();
+            var u = window.parse(bridge.updateStatus());
+            if (u) window.updateInfo = u;
             var s = window.parse(bridge.status());
             if (s) {
                 window.state = s;
@@ -466,7 +500,31 @@ ApplicationWindow {
             x: 20; y: 16
             width: parent.width - 178
             spacing: 2
-            Text { text: "PhoLink"; color: Theme.cream; font.pixelSize: 26; font.weight: Font.Bold; font.letterSpacing: -0.5 }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Text { text: "PhoLink"; color: Theme.cream; font.pixelSize: 26; font.weight: Font.Bold; font.letterSpacing: -0.5 }
+                Text {
+                    objectName: "versionLabel"
+                    text: "v" + window.appVersion
+                    color: "#c2ddd3"
+                    font.pixelSize: 12
+                    font.weight: Font.DemiBold
+                    Layout.alignment: Qt.AlignBottom
+                    Layout.bottomMargin: 4
+                }
+                Item { Layout.fillWidth: true }
+                Button {
+                    objectName: "langToggle"
+                    implicitHeight: 24
+                    leftPadding: 8; rightPadding: 8
+                    Layout.alignment: Qt.AlignVCenter
+                    Accessible.name: window.t("Switch language", "Đổi ngôn ngữ")
+                    onClicked: window.lang = window.vi ? "en" : "vi"
+                    background: Rectangle { radius: Theme.radius; color: parent.hovered ? Theme.accent : Qt.rgba(1, 1, 1, 0.12); border.width: parent.visualFocus ? 2 : 1; border.color: parent.visualFocus ? Theme.broth : Qt.rgba(1, 1, 1, 0.25) }
+                    contentItem: Text { text: window.vi ? "EN" : "VI"; color: Theme.cream; font.pixelSize: 11; font.weight: Font.DemiBold; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                }
+            }
             Text {
                 objectName: "ready"
                 Layout.fillWidth: true
@@ -479,7 +537,21 @@ ApplicationWindow {
             }
             Repeater {
                 model: window.here().slice(0, 4)
-                TextEdit { required property string modelData; objectName: "ip"; text: modelData; readOnly: true; selectByMouse: true; color: Theme.broth; selectionColor: Theme.chili; font.pixelSize: 17; font.weight: Font.DemiBold; Layout.fillWidth: true; wrapMode: TextEdit.WrapAnywhere }
+                RowLayout {
+                    required property string modelData
+                    Layout.fillWidth: true
+                    spacing: 6
+                    TextEdit { objectName: "ip"; text: modelData; readOnly: true; selectByMouse: true; color: Theme.broth; selectionColor: Theme.chili; font.pixelSize: 16; font.weight: Font.DemiBold; Layout.fillWidth: true; wrapMode: TextEdit.WrapAnywhere }
+                    Text { text: modelData.indexOf("100.") === 0 ? "Tailscale" : "LAN"; color: "#c2ddd3"; font.pixelSize: 11; Layout.alignment: Qt.AlignVCenter }
+                    Button {
+                        implicitHeight: 22
+                        leftPadding: 6; rightPadding: 6
+                        Layout.alignment: Qt.AlignVCenter
+                        onClicked: window.copy(modelData, "ip:" + modelData)
+                        background: Rectangle { radius: Theme.radiusSm; color: parent.hovered ? Theme.accent : Qt.rgba(1, 1, 1, 0.12); border.width: parent.visualFocus ? 2 : 1; border.color: parent.visualFocus ? Theme.broth : Qt.rgba(1, 1, 1, 0.2) }
+                        contentItem: Text { text: window.copied === "ip:" + modelData ? window.t("Copied", "Đã copy") : window.t("Copy", "Copy"); color: Theme.cream; font.pixelSize: 11; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                    }
+                }
             }
             Text { visible: window.here().length > 4; text: window.t("and " + (window.here().length - 4) + " more", "và " + (window.here().length - 4) + " địa chỉ nữa"); color: "#dcebe5"; font.pixelSize: 13 }
         }
@@ -539,6 +611,69 @@ ApplicationWindow {
                 tint: Theme.surface2
                 Label { text: window.t("The firewall of this computer may keep other devices out.", "Tường lửa của máy này có thể chặn máy khác.") }
                 Share { Layout.preferredWidth: -1; text: window.t("Open it for PhoLink", "Mở tường lửa cho PhoLink"); onClicked: bridge.openFirewall() }
+            }
+
+            Card {
+                objectName: "updateCard"
+                visible: !window.managing && window.updateInfo.available === true && window.updateDismissed !== window.updateInfo.version
+                tint: Theme.surface2
+                Title { Layout.topMargin: 0; text: window.t("New version available: PhoLink v" + window.updateInfo.version, "Có bản mới: PhoLink v" + window.updateInfo.version) }
+                Label { visible: !!window.updateInfo.notes && !window.updateInfo.downloading && !window.updateInfo.downloaded_path; color: Theme.textMuted; maximumLineCount: 4; elide: Text.ElideRight; text: window.updateInfo.notes || "" }
+                ColumnLayout {
+                    visible: window.updateInfo.downloading === true
+                    Layout.fillWidth: true
+                    spacing: 6
+                    Label { objectName: "updateProgressText"; color: Theme.textStrong; text: window.t("Downloading " + (window.updateInfo.asset_name || "") + ": " + (window.updateInfo.progress || 0) + "%", "Đang tải " + (window.updateInfo.asset_name || "") + ": " + (window.updateInfo.progress || 0) + "%") }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        implicitHeight: 6
+                        radius: 3
+                        color: Theme.surface3
+                        Rectangle {
+                            width: parent.width * Math.max(0, Math.min(100, window.updateInfo.progress || 0)) / 100
+                            height: parent.height
+                            radius: 3
+                            color: Theme.accent
+                        }
+                    }
+                }
+                Label {
+                    objectName: "updateDoneText"
+                    visible: !!(window.updateInfo.downloaded_path)
+                    color: Theme.accentFg
+                    text: window.t("Downloaded (SHA-256 verified): ", "Đã tải xong (đã kiểm tra SHA-256): ") + (window.updateInfo.downloaded_path || "")
+                }
+                Label {
+                    objectName: "updateErrorText"
+                    visible: !!(window.updateInfo.download_error)
+                    color: Theme.dark ? "#ff8a7d" : "#b5372b"
+                    text: window.downloadErrorText(window.updateInfo.download_error || "")
+                }
+                RowLayout {
+                    spacing: 8
+                    Share {
+                        objectName: "updateOpenFolder"
+                        visible: !!(window.updateInfo.downloaded_dir)
+                        main: true
+                        text: window.t("Open Downloads", "Mở thư mục tải về")
+                        onClicked: window.openLocalDir(window.updateInfo.downloaded_dir)
+                    }
+                    Share {
+                        objectName: "updateDownload"
+                        visible: !window.updateInfo.downloaded_path
+                        enabled: !window.updateInfo.downloading
+                        main: true
+                        text: window.updateInfo.downloading ? window.t("Downloading…", "Đang tải…") : window.t("Download", "Tải bản mới")
+                        onClicked: { if (window.updateInfo.can_download) bridge.downloadUpdate(); else window.openRelease(window.updateInfo.url) }
+                    }
+                    Share {
+                        objectName: "updateOpenPage"
+                        visible: !!(window.updateInfo.download_error)
+                        text: window.t("Release page", "Trang tải về")
+                        onClicked: window.openRelease(window.updateInfo.url)
+                    }
+                    Share { objectName: "updateDismiss"; enabled: !window.updateInfo.downloading; text: window.t("Later", "Để sau"); onClicked: window.updateDismissed = window.updateInfo.version }
+                }
             }
 
             Label { visible: window.problem !== ""; color: Theme.dark ? "#ff8a7d" : "#b5372b"; text: window.problem }
@@ -680,8 +815,8 @@ ApplicationWindow {
                 Label {
                     visible: window.links.some(l => !l.ready)
                     color: Theme.textMuted
-                    text: window.t("If both computers are on your Tailscale, use the 100.x link now. On a LAN, do this once: open the address on the other computer, show the certificate from the browser's warning (not from anything the page says), copy its SHA-256 and paste it here to get a link. If the browser warns again later, stop.",
-                                   "Hai máy cùng tài khoản Tailscale: dùng link 100.x ngay. Qua LAN: mở địa chỉ ở máy kia, xem chứng chỉ từ cảnh báo của trình duyệt (không lấy từ nội dung trang), copy dòng SHA-256 rồi dán vào đây để có link. Sau đó nếu trình duyệt cảnh báo lần nữa thì dừng lại.")
+                    text: window.t("Tailscale (100.x): copy and open the link right away.\nLAN (do once):\n1. Open the address on the other device and view the certificate from the browser warning (not from the page).\n2. Copy its SHA-256 fingerprint and paste it below to get a link.\n3. If the browser warns again later, stop.",
+                                   "Tailscale (100.x): copy và mở link ngay.\nQua mạng LAN (làm 1 lần):\n1. Mở địa chỉ ở máy kia, xem chứng chỉ từ cảnh báo của trình duyệt (không lấy từ nội dung trang).\n2. Copy dòng SHA-256 rồi dán vào ô dưới để lấy link.\n3. Sau đó nếu trình duyệt cảnh báo lần nữa thì dừng lại.")
                 }
                 RowLayout {
                     visible: window.links.some(l => !l.ready)
@@ -732,6 +867,16 @@ ApplicationWindow {
                         id: device
                         required property var modelData
                         property bool sure: false
+                        readonly property bool hasOptions: (window.state.look_only === true && !window.onlyLooks)
+                            || (window.state.files_supported === true && !window.onlyLooks && !device.modelData.view)
+                            || (!!device.modelData.passkey && !window.onlyLooks && !device.modelData.view)
+                            || (window.terminals && !device.modelData.view)
+                        readonly property bool optionsOpen: window.isExpanded(device.modelData.id)
+                            || window.raising === device.modelData.id
+                            || window.allowingPasskey === device.modelData.id
+                            || window.lowering === device.modelData.id
+                            || window.problemAt === device.modelData.id
+                            || window.problemAt === "passkey " + device.modelData.id
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 14
@@ -756,6 +901,26 @@ ApplicationWindow {
                                 Label { text: window.t("Added ", "Thêm lúc ") + window.date(device.modelData.added) + window.t(", ID ", ", mã ") + String(device.modelData.id).slice(0, 8); color: Theme.textMuted; font.pixelSize: 12 }
                             }
                         }
+                        Rule { visible: device.hasOptions }
+                        RowLayout {
+                            visible: device.hasOptions
+                            Layout.fillWidth: true
+                            spacing: 8
+                            Label { color: Theme.textMuted; font.pixelSize: 12; text: window.deviceSummary(device.modelData) }
+                            Button {
+                                objectName: "deviceMoreToggle"
+                                implicitHeight: 28
+                                leftPadding: 10; rightPadding: 10
+                                onClicked: window.toggleExpanded(device.modelData.id)
+                                background: Rectangle { radius: Theme.radiusSm; color: parent.hovered ? Theme.surface3 : "transparent"; border.width: parent.visualFocus ? 2 : 1; border.color: parent.visualFocus ? Theme.accentFg : Theme.borderStrong }
+                                contentItem: Text { text: device.optionsOpen ? window.t("Hide options ▴", "Thu gọn ▴") : window.t("Permissions ▾", "Quyền & tùy chọn ▾"); color: Theme.textStrong; font.pixelSize: 12; font.weight: Font.DemiBold; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                            }
+                        }
+                        ColumnLayout {
+                            id: devicePermissions
+                            visible: device.hasOptions && device.optionsOpen
+                            Layout.fillWidth: true
+                            spacing: 10
                         Rule { visible: looking.visible }
                         ColumnLayout {
                             id: looking
@@ -857,6 +1022,7 @@ ApplicationWindow {
                             Share { Layout.preferredWidth: -1; objectName: "terminalNot"; visible: allows.raising; text: window.t("Cancel", "Thôi"); onClicked: window.raising = "" }
                             Label { objectName: "terminalProblem"; visible: window.problem !== "" && window.problemAt === device.modelData.id; color: Theme.dark ? "#ff8a7d" : "#b5372b"; text: window.problem }
                         }
+                        }
                     }
                 }
             }
@@ -904,6 +1070,33 @@ ApplicationWindow {
                         visible: window.state.log === true
                         Said { name: window.t("Log", "Nhật ký"); more: window.t("Who was here, when and for how long. Kept on this computer for 90 days.", "Ai đã vào, lúc nào, bao lâu. Chỉ giữ ở máy này, 90 ngày.") }
                         Act { objectName: "log"; enabled: window.waitingFor === ""; text: window.t("See it", "Xem"); onClicked: window.ask({ cmd: "log" }) }
+                    }
+                    Rule {}
+                    Setting {
+                        objectName: "versionRow"
+                        Said {
+                            name: "PhoLink v" + window.appVersion
+                            moreName: "updateStateText"
+                            more: window.updateInfo.checking ? window.t("Checking for updates…", "Đang kiểm tra cập nhật…")
+                                : window.updateInfo.available ? window.t("New version available: v" + window.updateInfo.version, "Có bản mới: v" + window.updateInfo.version)
+                                : window.updateInfo.error !== "" ? window.t("Could not check for updates right now.", "Không kiểm tra được lúc này. Thử lại sau.")
+                                : window.updateInfo.checked ? window.t("You are on the latest version.", "Bạn đang dùng bản mới nhất.")
+                                : window.t("Checks GitHub Releases for new versions.", "Kiểm tra bản mới trên GitHub Releases.")
+                        }
+                        Act {
+                            objectName: "checkUpdate"
+                            enabled: !window.updateInfo.checking && !window.updateInfo.downloading
+                            main: window.updateInfo.available === true
+                            text: window.updateInfo.downloaded_dir ? window.t("Open", "Mở")
+                                : window.updateInfo.available ? window.t("Download", "Tải về")
+                                : window.t("Check", "Kiểm tra")
+                            onClicked: {
+                                if (window.updateInfo.downloaded_dir) window.openLocalDir(window.updateInfo.downloaded_dir);
+                                else if (window.updateInfo.available && window.updateInfo.can_download) { window.updateDismissed = ""; bridge.downloadUpdate() }
+                                else if (window.updateInfo.available) window.openRelease(window.updateInfo.url);
+                                else bridge.checkUpdate();
+                            }
+                        }
                     }
                 }
             }
