@@ -1366,7 +1366,7 @@ pub(crate) mod tests {
         a.answer_as(&check, true, true, now).unwrap();
         let PairStatus::Accepted { device, .. } = a.pair_status(&request, now) else { panic!() };
         assert!(a.only_looks(&device));
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -1399,7 +1399,7 @@ pub(crate) mod tests {
         std::fs::write(&file, v.to_string()).unwrap();
         let a = Access::open(Some(file), "ab".repeat(32)).unwrap();
         assert!(!a.files_allowed(&b.id) && !a.devices().iter().any(|d| d.files));
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Less holds also when it cannot be written, and is written later.
@@ -1418,7 +1418,7 @@ pub(crate) mod tests {
         std::fs::rename(dir.with_extension("away"), &dir).unwrap();
         a.save_again();
         assert!(Access::open(Some(file), "ab".repeat(32)).unwrap().only_looks(&b.id));
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -1446,7 +1446,7 @@ pub(crate) mod tests {
         let text: String = std::fs::read_dir(&dir).unwrap().filter_map(|f| f.ok()).filter(|f| f.file_name().to_string_lossy().ends_with(".jsonl")).map(|f| std::fs::read_to_string(f.path()).unwrap()).collect();
         assert!(text.lines().count() == 8);
         assert!(!text.contains(PW) && !text.contains("not-the-password") && !text.contains(&b.public()));
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -1782,7 +1782,7 @@ pub(crate) mod tests {
         remember();
         a.set_password("another-long-password").unwrap();
         assert_eq!(restarted(), "expired");
-        std::fs::remove_dir_all(dir).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

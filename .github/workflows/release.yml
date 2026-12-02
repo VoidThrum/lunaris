@@ -154,13 +154,21 @@ jobs:
         id: vcpkg-cache
         with:
           path: C:\vcpkg\installed
-          key: vcpkg-win-x64-opus-openssl-v3
+          key: vcpkg-win-x64-opus-openssl-fc552522
 
       - name: Install C/C++ libraries via vcpkg
         if: steps.vcpkg-cache.outputs.cache-hit != 'true'
         run: |
+          $vcpkgCommit = "fc552522c802fb725096eae0db11a108133b08e7"
+          git -C C:\vcpkg fetch --depth 1 origin $vcpkgCommit
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg fetch failed" }
+          git -C C:\vcpkg checkout --force $vcpkgCommit
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg checkout failed" }
+          $head = (git -C C:\vcpkg rev-parse HEAD).Trim()
+          if ($head -ne $vcpkgCommit) { throw "vcpkg HEAD mismatch: $head" }
           Add-Content -Path "C:\vcpkg\triplets\x64-windows.cmake" -Value "`nset(VCPKG_BUILD_TYPE release)"
           vcpkg install opus:x64-windows openssl:x64-windows
+          if ($LASTEXITCODE -ne 0) { throw "vcpkg install failed" }
         shell: pwsh
 
       # Trimmed FFmpeg 8.1 cross-compiled by the build-ffmpeg-windows job
@@ -317,6 +325,9 @@ jobs:
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: [test-page, test-session, build-linux, test-linux, build-windows]
     runs-on: ubuntu-latest
+    # Runs in the "release" environment so RELEASE_SIGNING_KEY can be scoped to
+    # v* tags and optional manual approval in Settings > Environments > release.
+    environment: release
     permissions:
       contents: write
       id-token: write

@@ -24,7 +24,6 @@ Remove an entry when it is fixed or disproved. Entries marked **Suspected** were
 | New stream | Suspected: on slow machines (GitHub Actions, x264) startup often takes an extra second, as if the first DTLS packet arrived too early and was retransmitted after 1 s. Not observed with NVENC locally (30/30). |
 | `media_addresses` | More than ~10 concurrent sessions may allocate ports outside 6869-6888. |
 | `net.rs` `peer_allowed` | Public IPv6 addresses on the host's own subnet are refused. |
-| Release workflow | `vcpkg` (Opus, OpenSSL) and Chocolatey packages are not pinned; FFmpeg and its components are pinned by commit. |
 | `Access::revoke` | A failed disk write is reported, but the revoked device reappears after a restart. |
 | Page on GitHub Pages | Firefox 158 refuses the connection (root cause unknown); Safari has not been tested. |
 | `firewall.rs` | Offered until completed from the window once, even when the ports are already open. |
