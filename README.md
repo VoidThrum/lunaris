@@ -302,6 +302,7 @@ For Linux, run `scripts/packaging/linux/build-packages.sh <output dir>` in an `u
 | Forked from | Lunaris 0.8.10, commit [`6f588f2`](https://github.com/collyn/lunaris/commit/6f588f20d3977396477e33369c940fcff698a624), modified since 2026-11-29 |
 | Fork by | [VoidThrum](https://github.com/VoidThrum), with the help of an AI assistant |
 | License | GPL-3.0-or-later, the license of Lunaris 0.8.10: [LICENSE](LICENSE). Nothing from later, AGPL-licensed versions is in here |
+| Copyright | Lunaris and lunaris-media: © 2026 Nguyen Tien Huy. The changes and additions of PhoLink: © 2026 VoidThrum |
 
 The repository keeps the original author's commit history. Please report problems with PhoLink here, and do not send them to the original author.
 
