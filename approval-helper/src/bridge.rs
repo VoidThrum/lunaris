@@ -99,6 +99,10 @@ pub mod qobject {
         /// Downloads the latest release package into Downloads and checks SHA-256.
         #[qinvokable]
         fn download_update(self: &ApprovalBridge);
+
+        /// Installs a downloaded, Ed25519-verified release package.
+        #[qinvokable]
+        fn install_update(self: &ApprovalBridge);
     }
 }
 
@@ -176,5 +180,9 @@ impl qobject::ApprovalBridge {
 
     pub fn download_update(&self) {
         crate::update::download_now();
+    }
+
+    pub fn install_update(&self) {
+        crate::update::install_now();
     }
 }

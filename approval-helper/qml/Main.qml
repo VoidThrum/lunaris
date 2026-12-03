@@ -52,6 +52,11 @@ ApplicationWindow {
         if (code === "unavailable") return t("No package for this system in this release.", "Bản phát hành này chưa có gói cho máy này.");
         return t("Download failed. Try again or open the release page.", "Tải về thất bại. Thử lại hoặc mở trang tải về.");
     }
+    function installErrorText(code) {
+        if (code === "cancelled") return t("Installation cancelled.", "Đã hủy cài đặt.");
+        if (code === "verify") return t("Signature or checksum check failed; not installed.", "Kiểm tra chữ ký hoặc SHA-256 thất bại; không cài đặt.");
+        return t("Installation failed. Open Downloads to install it manually.", "Cài đặt thất bại. Mở thư mục tải về để cài thủ công.");
+    }
 
     property var state: ({})
     /// "", "invite", "added", "confirm", "other", "fingerprint", "code", "password"
@@ -490,72 +495,88 @@ ApplicationWindow {
 
     header: Rectangle {
         id: top
-        implicitHeight: said.implicitHeight + 44
+        implicitHeight: said.implicitHeight + 28
         color: Theme.glaze
         clip: true
         // The bowl, set down on its red rim.
-        Image { source: "qrc:/icons/icon.png"; width: 168; height: 168; x: parent.width - 160; y: parent.height - 152; fillMode: Image.PreserveAspectFit; smooth: true; mipmap: true }
+        Image { source: "qrc:/icons/icon.png"; width: 140; height: 140; x: parent.width - 138; y: parent.height - 126; fillMode: Image.PreserveAspectFit; smooth: true; mipmap: true }
         ColumnLayout {
             id: said
-            x: 20; y: 16
-            width: parent.width - 178
-            spacing: 2
+            x: 20; y: 12
+            width: parent.width - 156
+            spacing: 1
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
-                Text { text: "PhoLink"; color: Theme.cream; font.pixelSize: 26; font.weight: Font.Bold; font.letterSpacing: -0.5 }
+                Text { text: "PhoLink"; color: Theme.cream; font.pixelSize: 23; font.weight: Font.Bold; font.letterSpacing: -0.5 }
                 Text {
                     objectName: "versionLabel"
                     text: "v" + window.appVersion
                     color: "#c2ddd3"
-                    font.pixelSize: 12
+                    font.pixelSize: 11
                     font.weight: Font.DemiBold
                     Layout.alignment: Qt.AlignBottom
-                    Layout.bottomMargin: 4
+                    Layout.bottomMargin: 3
                 }
                 Item { Layout.fillWidth: true }
                 Button {
                     objectName: "langToggle"
-                    implicitHeight: 24
-                    leftPadding: 8; rightPadding: 8
+                    implicitHeight: 22
+                    leftPadding: 7; rightPadding: 7
                     Layout.alignment: Qt.AlignVCenter
                     Accessible.name: window.t("Switch language", "Đổi ngôn ngữ")
                     onClicked: window.lang = window.vi ? "en" : "vi"
-                    background: Rectangle { radius: Theme.radius; color: parent.hovered ? Theme.accent : Qt.rgba(1, 1, 1, 0.12); border.width: parent.visualFocus ? 2 : 1; border.color: parent.visualFocus ? Theme.broth : Qt.rgba(1, 1, 1, 0.25) }
+                    background: Rectangle { radius: Theme.radiusSm; color: parent.hovered ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.08); border.width: parent.visualFocus ? 2 : 0; border.color: Theme.broth }
                     contentItem: Text { text: window.vi ? "EN" : "VI"; color: Theme.cream; font.pixelSize: 11; font.weight: Font.DemiBold; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                 }
             }
             Text {
                 objectName: "ready"
                 Layout.fillWidth: true
-                Layout.topMargin: 4
+                Layout.topMargin: 2
                 wrapMode: Text.WordWrap
                 text: !window.answered ? window.t("PhoLink is not running", "PhoLink chưa chạy")
                     : window.here().length === 0 ? window.t("No LAN or VPN yet: nobody can reach this computer", "Chưa có mạng LAN hoặc VPN: chưa máy nào kết nối được")
                     : window.t("Ready. Other devices reach this computer at", "Sẵn sàng. Máy khác kết nối tới máy này qua")
-                color: "#dcebe5"; font.pixelSize: 13
+                color: "#dcebe5"; font.pixelSize: 12
             }
             Repeater {
                 model: window.here().slice(0, 4)
-                RowLayout {
+                Rectangle {
+                    id: ipRow
                     required property string modelData
+                    readonly property bool isCopied: window.copied === "ip:" + modelData
                     Layout.fillWidth: true
-                    spacing: 6
-                    TextEdit { objectName: "ip"; text: modelData; readOnly: true; selectByMouse: true; color: Theme.broth; selectionColor: Theme.chili; font.pixelSize: 16; font.weight: Font.DemiBold; Layout.fillWidth: true; wrapMode: TextEdit.WrapAnywhere }
-                    Text { text: modelData.indexOf("100.") === 0 ? "Tailscale" : "LAN"; color: "#c2ddd3"; font.pixelSize: 11; Layout.alignment: Qt.AlignVCenter }
-                    Button {
-                        implicitHeight: 22
-                        leftPadding: 6; rightPadding: 6
-                        Layout.alignment: Qt.AlignVCenter
-                        onClicked: window.copy(modelData, "ip:" + modelData)
-                        background: Rectangle { radius: Theme.radiusSm; color: parent.hovered ? Theme.accent : Qt.rgba(1, 1, 1, 0.12); border.width: parent.visualFocus ? 2 : 1; border.color: parent.visualFocus ? Theme.broth : Qt.rgba(1, 1, 1, 0.2) }
-                        contentItem: Text { text: window.copied === "ip:" + modelData ? window.t("Copied", "Đã copy") : window.t("Copy", "Copy"); color: Theme.cream; font.pixelSize: 11; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                    Layout.leftMargin: -6
+                    implicitHeight: 21
+                    radius: Theme.radiusSm
+                    color: ipHover.containsMouse ? Qt.rgba(1, 1, 1, 0.10) : "transparent"
+                    RowLayout {
+                        anchors { fill: parent; leftMargin: 6; rightMargin: 6 }
+                        spacing: 8
+                        Text { objectName: "ip"; text: ipRow.modelData; color: Theme.broth; font.pixelSize: 15; font.weight: Font.DemiBold; elide: Text.ElideRight }
+                        Text { text: ipRow.modelData.indexOf("100.") === 0 ? "Tailscale" : "LAN"; color: "#a8cfc1"; font.pixelSize: 11 }
+                        Item { Layout.fillWidth: true }
+                        Text {
+                            visible: ipHover.containsMouse || ipRow.isCopied
+                            text: ipRow.isCopied ? window.t("Copied", "Đã copy") : window.t("Copy", "Copy")
+                            color: ipRow.isCopied ? Theme.broth : Theme.cream
+                            font.pixelSize: 11
+                            font.weight: Font.DemiBold
+                        }
+                    }
+                    MouseArea {
+                        id: ipHover
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: window.copy(ipRow.modelData, "ip:" + ipRow.modelData)
                     }
                 }
             }
-            Text { visible: window.here().length > 4; text: window.t("and " + (window.here().length - 4) + " more", "và " + (window.here().length - 4) + " địa chỉ nữa"); color: "#dcebe5"; font.pixelSize: 13 }
+            Text { visible: window.here().length > 4; text: window.t("and " + (window.here().length - 4) + " more", "và " + (window.here().length - 4) + " địa chỉ nữa"); color: "#dcebe5"; font.pixelSize: 12 }
         }
-        Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 6; color: Theme.chili }
+        Rectangle { anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 5; color: Theme.chili }
     }
 
     TextEdit { id: clipText; visible: false }
@@ -641,20 +662,33 @@ ApplicationWindow {
                     objectName: "updateDoneText"
                     visible: !!(window.updateInfo.downloaded_path)
                     color: Theme.accentFg
-                    text: window.t("Downloaded (SHA-256 verified): ", "Đã tải xong (đã kiểm tra SHA-256): ") + (window.updateInfo.downloaded_path || "")
+                    text: window.updateInfo.can_install
+                        ? window.t("Downloaded & verified (Ed25519 + SHA-256): ", "Đã tải và xác thực (Ed25519 + SHA-256): ") + (window.updateInfo.downloaded_path || "")
+                        : window.t("Downloaded (SHA-256 verified): ", "Đã tải xong (đã kiểm tra SHA-256): ") + (window.updateInfo.downloaded_path || "")
                 }
                 Label {
                     objectName: "updateErrorText"
-                    visible: !!(window.updateInfo.download_error)
+                    visible: !!(window.updateInfo.download_error) || !!(window.updateInfo.install_error)
                     color: Theme.dark ? "#ff8a7d" : "#b5372b"
-                    text: window.downloadErrorText(window.updateInfo.download_error || "")
+                    text: window.updateInfo.install_error
+                        ? window.installErrorText(window.updateInfo.install_error)
+                        : window.downloadErrorText(window.updateInfo.download_error || "")
                 }
                 RowLayout {
                     spacing: 8
                     Share {
+                        objectName: "updateInstall"
+                        visible: window.updateInfo.can_install === true
+                        enabled: !window.updateInfo.installing
+                        main: true
+                        text: window.updateInfo.installing ? window.t("Installing…", "Đang cài đặt…") : window.t("Install now", "Cài đặt ngay")
+                        onClicked: bridge.installUpdate()
+                    }
+                    Share {
                         objectName: "updateOpenFolder"
                         visible: !!(window.updateInfo.downloaded_dir)
-                        main: true
+                        enabled: !window.updateInfo.installing
+                        main: !window.updateInfo.can_install
                         text: window.t("Open Downloads", "Mở thư mục tải về")
                         onClicked: window.openLocalDir(window.updateInfo.downloaded_dir)
                     }
@@ -672,7 +706,7 @@ ApplicationWindow {
                         text: window.t("Release page", "Trang tải về")
                         onClicked: window.openRelease(window.updateInfo.url)
                     }
-                    Share { objectName: "updateDismiss"; enabled: !window.updateInfo.downloading; text: window.t("Later", "Để sau"); onClicked: window.updateDismissed = window.updateInfo.version }
+                    Share { objectName: "updateDismiss"; enabled: !window.updateInfo.downloading && !window.updateInfo.installing; text: window.t("Later", "Để sau"); onClicked: window.updateDismissed = window.updateInfo.version }
                 }
             }
 
@@ -1085,13 +1119,15 @@ ApplicationWindow {
                         }
                         Act {
                             objectName: "checkUpdate"
-                            enabled: !window.updateInfo.checking && !window.updateInfo.downloading
+                            enabled: !window.updateInfo.checking && !window.updateInfo.downloading && !window.updateInfo.installing
                             main: window.updateInfo.available === true
-                            text: window.updateInfo.downloaded_dir ? window.t("Open", "Mở")
+                            text: window.updateInfo.can_install ? window.t("Install", "Cài đặt")
+                                : window.updateInfo.downloaded_dir ? window.t("Open", "Mở")
                                 : window.updateInfo.available ? window.t("Download", "Tải về")
                                 : window.t("Check", "Kiểm tra")
                             onClicked: {
-                                if (window.updateInfo.downloaded_dir) window.openLocalDir(window.updateInfo.downloaded_dir);
+                                if (window.updateInfo.can_install) { window.updateDismissed = ""; bridge.installUpdate() }
+                                else if (window.updateInfo.downloaded_dir) window.openLocalDir(window.updateInfo.downloaded_dir);
                                 else if (window.updateInfo.available && window.updateInfo.can_download) { window.updateDismissed = ""; bridge.downloadUpdate() }
                                 else if (window.updateInfo.available) window.openRelease(window.updateInfo.url);
                                 else bridge.checkUpdate();

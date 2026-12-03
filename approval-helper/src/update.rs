@@ -32,6 +32,7 @@ const MAX_REDIRECTS: usize = 5;
 enum Command {
     Check,
     Download,
+    Install,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -52,7 +53,11 @@ struct State {
     progress: u8,
     downloaded_path: String,
     downloaded_dir: String,
+    downloaded_sha256: Option<[u8; 32]>,
+    signature_verified: bool,
     download_error: String,
+    installing: bool,
+    install_error: String,
 }
 
 static STATE: OnceLock<Mutex<State>> = OnceLock::new();
@@ -108,6 +113,7 @@ async fn handle_cmd(cmd: Command) {
     match cmd {
         Command::Check => run_check().await,
         Command::Download => run_download().await,
+        Command::Install => run_install().await,
     }
 }
 
@@ -115,7 +121,7 @@ async fn handle_cmd(cmd: Command) {
 pub fn check_now() {
     {
         let mut s = state().lock().unwrap_or_else(|p| p.into_inner());
-        if s.checking || s.downloading {
+        if s.checking || s.downloading || s.installing {
             return;
         }
         s.checking = true;
@@ -133,20 +139,41 @@ pub fn check_now() {
 pub fn download_now() {
     {
         let mut s = state().lock().unwrap_or_else(|p| p.into_inner());
-        if s.downloading || !s.available || s.asset_url.is_empty() {
+        if s.downloading || s.installing || !s.available || s.asset_url.is_empty() {
             return;
         }
         s.downloading = true;
         s.progress = 0;
         s.download_error.clear();
+        s.install_error.clear();
         s.downloaded_path.clear();
         s.downloaded_dir.clear();
+        s.downloaded_sha256 = None;
+        s.signature_verified = false;
     }
     if let Some(tx) = TRIGGER.get() {
         let _ = tx.send(Command::Download);
     } else {
         let mut s = state().lock().unwrap_or_else(|p| p.into_inner());
         s.downloading = false;
+    }
+}
+
+/// Launches the OS installer for a downloaded, Ed25519-verified update package.
+pub fn install_now() {
+    {
+        let mut s = state().lock().unwrap_or_else(|p| p.into_inner());
+        if s.installing || s.downloading || !s.signature_verified || s.downloaded_path.is_empty() {
+            return;
+        }
+        s.installing = true;
+        s.install_error.clear();
+    }
+    if let Some(tx) = TRIGGER.get() {
+        let _ = tx.send(Command::Install);
+    } else {
+        let mut s = state().lock().unwrap_or_else(|p| p.into_inner());
+        s.installing = false;
     }
 }
 
@@ -168,7 +195,10 @@ pub fn status_json() -> String {
         "progress": s.progress,
         "downloaded_path": s.downloaded_path,
         "downloaded_dir": s.downloaded_dir,
+        "can_install": s.signature_verified && !s.downloaded_path.is_empty(),
+        "installing": s.installing,
         "download_error": s.download_error,
+        "install_error": s.install_error,
     })
     .to_string()
 }
@@ -351,6 +381,7 @@ async fn run_download() {
 
         // 2. If a real release signing key is configured in this build, require
         //    a valid Ed25519 signature over SHA256SUMS bound to this version.
+        let mut sig_ok = false;
         if updater::verify::signing_configured(updater::verify::RELEASE_SIGNING_PUBLIC_KEY_B64) {
             if sig_url.is_empty() {
                 return Err("verify");
@@ -365,6 +396,7 @@ async fn run_download() {
             )
             .map_err(|_| "verify")?;
             updater::verify::check_sums_version(&sums, &version).map_err(|_| "verify")?;
+            sig_ok = true;
         }
 
         // 3. Download the platform package/installer with progress updates.
@@ -386,23 +418,105 @@ async fn run_download() {
             let _ = std::fs::remove_file(&tmp);
             return Err("write");
         }
-        Ok((dest, dir))
+        Ok((dest, dir, digest, sig_ok))
     })
     .await;
 
     match result {
-        Ok(Ok((dest, dir))) => {
+        Ok(Ok((dest, dir, digest, sig_ok))) => {
             info!("Downloaded verified update to {}", dest.display());
             let mut s = state().lock().unwrap_or_else(|p| p.into_inner());
             s.downloading = false;
             s.progress = 100;
             s.downloaded_path = dest.to_string_lossy().into_owned();
             s.downloaded_dir = dir.to_string_lossy().into_owned();
+            s.downloaded_sha256 = Some(digest);
+            s.signature_verified = sig_ok;
             s.download_error.clear();
         }
         Ok(Err(code)) => finish_download_err(code),
         Err(_) => finish_download_err("network"),
     }
+}
+
+fn verify_file_before_install(path: &Path, expected_sha256: &[u8; 32]) -> Result<(), &'static str> {
+    let meta = std::fs::symlink_metadata(path).map_err(|_| "verify")?;
+    if !meta.file_type().is_file() || meta.len() > MAX_ASSET_BYTES as u64 {
+        return Err("verify");
+    }
+    let bytes = std::fs::read(path).map_err(|_| "verify")?;
+    if updater::verify::sha256(&bytes) != *expected_sha256 {
+        return Err("verify");
+    }
+    Ok(())
+}
+
+async fn run_install() {
+    let (path_str, expected_sha256, sig_ok) = {
+        let s = state().lock().unwrap_or_else(|p| p.into_inner());
+        (s.downloaded_path.clone(), s.downloaded_sha256, s.signature_verified)
+    };
+    let Some(expected) = expected_sha256 else {
+        finish_install(Some("verify"));
+        return;
+    };
+    if !sig_ok || path_str.is_empty() {
+        finish_install(Some("verify"));
+        return;
+    }
+    let path = PathBuf::from(&path_str);
+    if verify_file_before_install(&path, &expected).is_err() {
+        finish_install(Some("verify"));
+        return;
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let status = tokio::process::Command::new("pkexec")
+            .arg("apt-get")
+            .arg("install")
+            .arg("-y")
+            .arg("--")
+            .arg(&path)
+            .status()
+            .await;
+        match status {
+            Ok(st) if st.success() => {
+                info!("Installed update from {}", path.display());
+                finish_install(None);
+            }
+            Ok(st) if matches!(st.code(), Some(126 | 127)) => {
+                finish_install(Some("cancelled"));
+            }
+            _ => {
+                finish_install(Some("failed"));
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        match tokio::process::Command::new(&path).spawn() {
+            Ok(_) => {
+                info!("Launched update installer {}", path.display());
+                finish_install(None);
+            }
+            Err(_) => {
+                finish_install(Some("failed"));
+            }
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        finish_install(Some("failed"));
+    }
+}
+
+fn finish_install(err: Option<&str>) {
+    let mut s = state().lock().unwrap_or_else(|p| p.into_inner());
+    s.installing = false;
+    s.install_error = err.unwrap_or("").to_string();
 }
 
 fn finish_download_err(code: &str) {
@@ -571,5 +685,18 @@ mod tests {
         assert!(!is_allowed_download_host("evil.example"));
         assert!(parse_https_url("http://github.com/a").is_err());
         assert!(parse_https_url("https://user@github.com/a").is_err());
+    }
+
+    #[test]
+    fn install_rechecks_file_hash_before_running() {
+        let dir = std::env::temp_dir().join(format!("pholink-upd-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("pholink_9.9.9_amd64.deb");
+        std::fs::write(&file, b"signed package bytes").unwrap();
+        let good = updater::verify::sha256(b"signed package bytes");
+        assert!(verify_file_before_install(&file, &good).is_ok());
+        std::fs::write(&file, b"tampered after download").unwrap();
+        assert_eq!(verify_file_before_install(&file, &good), Err("verify"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

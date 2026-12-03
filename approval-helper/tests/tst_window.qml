@@ -862,7 +862,7 @@ TestCase {
         const downloadsBefore = bridge.updateDownloads;
         button("updateDownload").clicked();
         compare(bridge.updateDownloads, downloadsBefore + 1);
-        // Once downloaded, Open Downloads opens the local Downloads folder.
+        // Once downloaded & signed, Install now calls bridge.installUpdate() and Open Downloads opens the folder.
         bridge.updateJson = JSON.stringify({
             current: "0.9.8",
             checking: false,
@@ -878,9 +878,15 @@ TestCase {
             progress: 100,
             downloaded_path: "/home/u/Downloads/pholink_0.9.9_amd64.deb",
             downloaded_dir: "/home/u/Downloads",
-            download_error: ""
+            can_install: true,
+            installing: false,
+            download_error: "",
+            install_error: ""
         });
-        tryVerify(() => button("updateOpenFolder").visible);
+        tryVerify(() => button("updateInstall").visible && button("updateOpenFolder").visible);
+        const installsBefore = bridge.updateInstalls;
+        button("updateInstall").clicked();
+        compare(bridge.updateInstalls, installsBefore + 1);
         const opened = [];
         window.openFolder = url => opened.push(url);
         button("updateOpenFolder").clicked();
